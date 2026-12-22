@@ -370,9 +370,7 @@ fn a_damaged_file_does_not_stop_the_program() {
 fn a_history_of_a_later_version_is_left_alone() {
     let mut bench = Bench::new();
     bench.copy("later");
-    let file = rusqlite::Connection::open(bench.places.history()).unwrap();
-    file.execute_batch("PRAGMA user_version = 99").unwrap();
-    drop(file);
+    bench.history.recent.pretend("user_version = 99");
     let before = fs::read(bench.places.history()).unwrap();
 
     assert!(matches!(
@@ -390,7 +388,7 @@ fn a_history_of_a_later_version_is_left_alone() {
 fn a_full_disk_refuses_the_copy_and_keeps_the_others() {
     let mut bench = Bench::new();
     bench.copy("before");
-    bench.history.recent.limit_pages(20);
+    bench.history.recent.pretend("max_page_count = 20");
     let arrival = bench.history.arrival();
     let large = Draft::of_text(vec![b'x'; 200_000]);
     assert_eq!(

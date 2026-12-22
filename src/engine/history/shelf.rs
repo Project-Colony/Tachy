@@ -313,11 +313,10 @@ impl Shelf {
         Ok(())
     }
 
-    /// Makes the file as large as it can be: a full disk, for the tests.
+    /// For the tests that need a full disk or a file of another version.
     #[cfg(test)]
-    pub fn limit_pages(&self, count: u32) {
-        let limit = format!("PRAGMA max_page_count = {count}");
-        self.0.query_row(&limit, [], |_| Ok(())).unwrap();
+    pub fn pretend(&self, pragma: &str) {
+        self.0.execute_batch(&format!("PRAGMA {pragma}")).unwrap();
     }
 
     fn give_room_back(&self) -> Result<()> {
