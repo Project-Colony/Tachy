@@ -588,7 +588,10 @@ fn a_card_is_taken_and_goes_to_the_front() {
     let first = world.copy(text("first")).id;
     let files = b"cut\nfile:///home/ada/a%20b";
     let files = world.copy(vec![("x-special/gnome-copied-files", bytes(files))]);
-    world.copy(text("last"));
+    let last = world.copy(text("last")).id;
+
+    world.ask(Request::Take(last));
+    assert_eq!(world.desktop.offers(), 0, "its program offers it already");
 
     let status = world.ask(Request::Take(first));
     assert_eq!(status.on_clipboard, Some(first));
@@ -662,6 +665,7 @@ fn what_is_deleted_leaves_the_clipboard_too() {
     assert!(world.desktop.is_empty(), "a deleted card is not given back");
 
     let card = world.copy(text("erased-marker")).id;
+    world.copy(text("other"));
     world.ask(Request::Take(card));
     world.ask(Request::Clear);
     until("the clipboard is empty", || {

@@ -266,6 +266,10 @@ impl Keeper {
     fn answer(&mut self, request: Request, asker: Asker) {
         let done = match request {
             Request::Status => Ok(()),
+            // The program that made the copy offers more types than a card has.
+            Request::Take(card) if self.on_clipboard() == Some(card) => {
+                self.history.renew(card).map_err(Refusal::from)
+            }
             Request::Take(card) => match self.offer(card, Some(asker.clone())) {
                 // Answered later, by `offer_shown`.
                 Ok(()) => return,
@@ -369,12 +373,16 @@ impl Keeper {
         }
     }
 
+    fn on_clipboard(&self) -> Option<CardId> {
+        match self.held {
+            Held::Ours(card) | Held::Kept { card, .. } if !self.is_empty => Some(card),
+            _ => None,
+        }
+    }
+
     fn status(&self) -> Status {
         Status {
-            on_clipboard: match self.held {
-                Held::Ours(card) | Held::Kept { card, .. } if !self.is_empty => Some(card),
-                _ => None,
-            },
+            on_clipboard: self.on_clipboard(),
             lock_unknown: self.settings.clear_on_lock && !self.lock_is_known,
             ..self.status.clone()
         }
