@@ -9,25 +9,38 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
-Tachy will keep the text, images and files you copy, and show them in a
-small popup where you can search, pin an entry and paste it again. It will
-skip the copies that a password manager marks as secret.
+Tachy keeps the text, images and files you copy, so that you can take them
+again later. It skips the copies that a password manager marks as secret.
 
-> **Status:** an empty base. Nothing described above works yet, and there is no
-> release. The program opens a window that says so; the only working part is
-> Preferences.
+> **Status:** in development, no release yet. The part that follows the
+> clipboard and keeps the history works. The window that shows the cards is not
+> written: `tachy` opens a page that only has Preferences.
 
 ## What it does
 
-For now, only this:
+`tachy daemon` follows the clipboard on Wayland desktops that have the
+`ext-data-control` or `wlr-data-control` protocol. Hyprland, Sway, niri, KDE
+Plasma and COSMIC list one of them; GNOME has neither, and the command says so
+there. The tests run it on a small Wayland desktop written for them.
 
-- A window with the program's name in the top-left corner. Click the name to
-  open or close Preferences; `Esc` closes it too.
-- Preferences: the Colony themes and accent colours, text size, high contrast,
-  a dyslexia-friendly font, reduced motion, and the interface language
-  (English, French or the system's). A change applies and is saved at once.
-- `tachy --version` and `tachy --help`, which print and exit without
-  opening a window. Any other argument is an error and exits with code 2.
+- Each copy becomes a card: a text, a link, a colour, a picture or a list of
+  files. The same content copied twice is one card, moved to the front.
+- A copy that carries `x-kde-passwordManagerHint` is not read at all. KeePassXC
+  sets this mark, and so do the private windows of Firefox. A program that does
+  not mark its secrets cannot be told from another one: its copies are kept.
+- When the program that made the last copy ends, Tachy offers this copy again.
+  It does not after a secret. On Hyprland a text comes back only if the program
+  that had the keyboard has ended: one that still runs has emptied the clipboard
+  on purpose.
+- By default the history keeps 200 cards for one day, 20 MB each and 200 MB in
+  all. Pinned cards are outside these limits.
+- `tachy pause` and `tachy resume` stop and start recording. A pause lasts until
+  you end it, even after a restart. `tachy clear` deletes everything but the
+  pinned cards.
+
+Click the program's name in the window to open Preferences: the Colony themes
+and accent colours, text size, high contrast, a dyslexia-friendly font, reduced
+motion, and the interface language (English, French or the system's).
 
 ## Installation
 
@@ -45,8 +58,9 @@ cargo build --release
 Requires Rust 1.100 or newer. The binary is `target/release/tachy`
 (`tachy.exe` on Windows).
 
-On Linux you also need a C compiler (gcc or clang), and no development package:
-Wayland, X11 and the graphics drivers are loaded when the program starts.
+You also need a C compiler, which builds the SQLite inside the program. On Linux
+no development package is needed: Wayland, X11 and the graphics drivers are
+loaded when the program starts.
 
 Before you open a pull request, run what CI runs:
 
@@ -102,14 +116,24 @@ network code and connects to no server.
 
 | Data | Stored or sent | Where, and why |
 |---|---|---|
+| What you copy | stored on this computer | `history/history.db` in the data folder, until it passes the limits or you delete it |
+| Pinned cards | stored on this computer | `pins.db` in the data folder, until you delete them |
+| The program that had the keyboard when you copied | stored on this computer | with the card, on Hyprland only: its name and the class of its window, never its title |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
-| Log | stored on this computer | `tachy.log` in the data folder: the version, then warnings and errors from the program and its graphics libraries. Each launch starts the file over |
+| Logs | stored on this computer | `tachy.log` and `daemon.log` in the data folder: the version, then warnings and errors. What you copy is never written there. Each launch starts its file over |
 
 | Platform | Config folder | Data folder |
 |---|---|---|
 | Linux | `~/.config/Colony/Tachy/` | `~/.local/share/Colony/Tachy/` |
 | Windows | `%LOCALAPPDATA%\Colony\Tachy\` | the same |
 | macOS | `~/Library/Application Support/Colony/Tachy/` | the same |
+
+The databases are not encrypted. Other users of the computer cannot read them;
+a program that runs under your account can. Deleted cards are overwritten in the
+file, but a file system that never writes in place, such as btrfs, can keep the
+old blocks until it needs the room. The `history` folder has a `CACHEDIR.TAG`, so
+that backup programs that know it, restic with `--exclude-caches` for one, leave
+the history out.
 
 The About category of Preferences shows both paths. Delete the preferences file
 to go back to the defaults.
