@@ -12,6 +12,12 @@ iced = "0.14.0"
 # The Colony theme, fonts, shared labels, paths and Preferences kit. It is
 # built on iced 0.14, so the two move together.
 colony-ui = "0.1.6"
+# Reads the colours of CSS: "#ff7c1e", "rgb(…)", "hsl(…)", "oklch(…)".
+csscolorparser = { version = "0.9.2", default-features = false }
+# The size and the small version of a copied picture.
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+# The history and the pinned cards, with SQLite built in.
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Reads the system language on Linux, Windows and macOS for the Automatic
@@ -19,6 +25,11 @@ serde_json = "1.0.157"
 sys-locale = "0.3.2"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+# Takes the accents off letters, for the search.
+unicode-normalization = "0.1.26"
+
+[dev-dependencies]
+tempfile = "3.27.0"
 
 [profile.release]
 lto = "thin"

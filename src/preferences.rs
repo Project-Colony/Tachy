@@ -1,6 +1,7 @@
 //! What the user chose in Preferences, where it is kept, and the page itself.
 
 use crate::app::Message;
+use crate::engine::Settings;
 use crate::i18n::{self, Locale, t, t_with};
 use crate::{NAME, logging};
 use colony_ui::preferences::StandardPreferences;
@@ -26,6 +27,8 @@ pub struct Prefs {
     pub standard: StandardPreferences,
     #[serde(default, deserialize_with = "lenient_language")]
     pub language: Language,
+    #[serde(default)]
+    pub history: Settings,
 }
 
 impl Prefs {
@@ -255,6 +258,7 @@ pub mod tests {
         prefs.standard.font_size = FontSize::Large;
         prefs.standard.text_size_a11y = TextSize::XLarge;
         prefs.standard.dyslexia_font = true;
+        prefs.history.clear_on_lock = true;
         prefs
     }
 
@@ -300,6 +304,7 @@ pub mod tests {
         assert_eq!(prefs.language, Language::Auto);
         assert_eq!(prefs.standard.selected_theme, "nord");
         assert_eq!(prefs.standard.font_size, FontSize::Default);
+        assert_eq!(prefs.history, Settings::default());
     }
 
     #[test]

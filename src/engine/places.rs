@@ -1,0 +1,87 @@
+//! Where Tachy keeps its files.
+
+use crate::NAME;
+use colony_ui::paths::locate;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct Places {
+    data: PathBuf,
+    /// The folder that ends with the session. `None` without a session.
+    session: Option<PathBuf>,
+}
+
+impl Places {
+    /// The places of this user, found without creating anything.
+    pub fn of_user() -> io::Result<Self> {
+        let session = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|folder| folder.is_absolute());
+        Ok(Self::new(locate::data_dir(NAME)?, session))
+    }
+
+    pub fn new(data: PathBuf, session: Option<PathBuf>) -> Self {
+        Self {
+            data,
+            session: session.map(|folder| folder.join(env!("CARGO_PKG_NAME"))),
+        }
+    }
+
+    /// The history has a folder of its own, which backups leave out.
+    pub fn history(&self) -> PathBuf {
+        self.data.join("history").join("history.db")
+    }
+
+    /// The pinned cards, outside that folder: they are worth a backup.
+    pub fn pins(&self) -> PathBuf {
+        self.data.join("pins.db")
+    }
+
+    /// This file exists while recording is paused, so that a pause outlives
+    /// the daemon.
+    pub fn paused(&self) -> PathBuf {
+        self.data.join("paused")
+    }
+
+    /// The socket that the daemon answers on.
+    pub fn socket(&self) -> Option<PathBuf> {
+        Some(self.session.as_ref()?.join("control.sock"))
+    }
+
+    /// The file that the one daemon keeps locked.
+    pub fn daemon_lock(&self) -> Option<PathBuf> {
+        Some(self.session.as_ref()?.join("daemon.lock"))
+    }
+}
+
+/// Creates the folder of `file`, which other users cannot open.
+pub fn create_private_folder_of(file: &Path) -> io::Result<()> {
+    let folder = file
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    fs::create_dir_all(folder)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Creates `file` if it is missing, and lets nobody else read it.
+pub fn create_private_file(file: &Path) -> io::Result<fs::File> {
+    let mut options = fs::File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let opened = options.open(file)?;
+    #[cfg(unix)]
+    {
+        // For a file that was there with other rights.
+        use std::os::unix::fs::PermissionsExt;
+        opened.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(opened)
+}

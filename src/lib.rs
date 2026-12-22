@@ -1,9 +1,10 @@
 //! Tachy: a clipboard history.
 //!
-//! [`cli`] is the command line, [`app`] the window.
+//! [`engine`] does the work and knows nothing of the window. [`cli`] is the command line, [`app`] the window.
 
 pub mod app;
 pub mod cli;
+pub mod engine;
 pub mod i18n;
 pub mod logging;
 pub mod preferences;
