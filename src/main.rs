@@ -13,7 +13,7 @@ fn main() -> ExitCode {
         return code;
     }
 
-    logging::init();
+    logging::init(logging::Log::Window);
     tracing::info!("{}", cli::VERSION_LINE);
 
     // The Colony fonts: JetBrainsMono Nerd Font for the interface and its

@@ -1,9 +1,10 @@
 //! What the user chose in Preferences, where it is kept, and the page itself.
 
+use crate::NAME;
 use crate::app::Message;
 use crate::engine::Settings;
 use crate::i18n::{self, Locale, t, t_with};
-use crate::{NAME, logging};
+use crate::logging::Log;
 use colony_ui::preferences::StandardPreferences;
 use colony_ui::theme::Palette;
 use colony_ui::widgets::{self, ABOUT_CATEGORY, PreferencesView, STANDARD_CATEGORIES};
@@ -27,6 +28,7 @@ pub struct Prefs {
     pub standard: StandardPreferences,
     #[serde(default, deserialize_with = "lenient_language")]
     pub language: Language,
+    /// Read by the daemon too, when it is told that it changed.
     #[serde(default)]
     pub history: Settings,
 }
@@ -217,7 +219,7 @@ fn about<'a>(typo: &Typography, file: Option<&Path>) -> Column<'a, Message> {
         ))
         .push(path_line(
             "preferences_about_log",
-            logging::file_path().map(|path| path.display().to_string()),
+            Log::Window.path().map(|path| path.display().to_string()),
         ))
 }
 
@@ -317,6 +319,6 @@ pub mod tests {
                 .unwrap()
                 .ends_with(program.join("preferences").join("preferences.json"))
         );
-        assert!(logging::file_path().unwrap().ends_with(program.join(log)));
+        assert!(Log::Window.path().unwrap().ends_with(program.join(log)));
     }
 }

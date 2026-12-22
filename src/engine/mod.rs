@@ -1,16 +1,34 @@
 //! What Tachy does, without any window: follows the clipboard, keeps the
 //! cards, gives them back.
 //!
-//! Nothing here knows of the window.
+//! `tachy daemon` ([`daemon`]) is the only one that writes to the databases
+//! and to the clipboard. The interface reads the cards through [`History`] and
+//! asks the daemon for everything else through [`control::ask`].
 
 pub mod card;
+pub mod control;
 pub mod files;
 pub mod history;
 pub mod picture;
 pub mod places;
+pub mod program;
 pub mod recognise;
 pub mod search;
+pub mod service;
 pub mod settings;
+
+#[cfg(target_os = "linux")]
+pub mod clipboard;
+#[cfg(target_os = "linux")]
+pub mod daemon;
+#[cfg(target_os = "linux")]
+mod hyprland;
+#[cfg(target_os = "linux")]
+mod lock;
+#[cfg(target_os = "linux")]
+mod origin;
+#[cfg(target_os = "linux")]
+pub mod paste;
 
 pub use card::{Card, CardId, Content, Face, Source};
 pub use history::{History, StorageProblem};

@@ -1,0 +1,997 @@
+//! The real `tachy daemon`, in a process of its own, on a small Wayland desktop
+//! that belongs to the test.
+#![cfg(target_os = "linux")]
+
+mod desktop;
+
+use desktop::{Copy, DISPLAY, Desktop, Hyprland, INSTANCE, Protocol, Reply};
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+use tachy::engine::control::{self, NotKept, Refusal, Request, Status};
+use tachy::engine::{Card, CardId, Content, Face, History, Places};
+use tempfile::TempDir;
+
+const SECRET: &str = "x-kde-passwordManagerHint";
+const TEXT: &str = "text/plain;charset=utf-8";
+/// Long enough to be sure that nothing more happens after a copy has gone.
+const LATER: Duration = Duration::from_millis(400);
+
+struct World {
+    folder: TempDir,
+    desktop: Desktop,
+    hyprland: Hyprland,
+    places: Places,
+    daemon: Option<Child>,
+}
+
+impl World {
+    /// A desktop, without the daemon yet.
+    fn quiet(protocol: Protocol) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let runtime = folder.path().join("run");
+        fs::create_dir(&runtime).unwrap();
+        Self {
+            desktop: Desktop::start(&runtime, protocol),
+            hyprland: Hyprland::start(&runtime),
+            places: Places::new(
+                folder.path().join("data/Colony/Tachy"),
+                Some(runtime.clone()),
+            ),
+            folder,
+            daemon: None,
+        }
+    }
+
+    fn new() -> Self {
+        let mut world = Self::quiet(Protocol::Ext);
+        world.start();
+        world
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    fn command(&self, argument: &str) -> Command {
+        let mut command = self.program(env!("CARGO_BIN_EXE_tachy"));
+        command.arg(argument);
+        command
+    }
+
+    /// Any program, on this desktop and with these folders only.
+    fn program(&self, name: &str) -> Command {
+        let mut command = Command::new(name);
+        command
+            .env_clear()
+            .env("LANG", "en_US.UTF-8")
+            .env("HOME", self.folder.path())
+            .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("XDG_DATA_HOME", self.path("data"))
+            .env("XDG_DATA_DIRS", self.path("share"))
+            .env("XDG_RUNTIME_DIR", self.path("run"))
+            .env("WAYLAND_DISPLAY", DISPLAY)
+            .env("HYPRLAND_INSTANCE_SIGNATURE", INSTANCE)
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!("unix:path={}", self.path("bus").display()),
+            )
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn start(&mut self) {
+        let daemon = self.command("daemon").stderr(Stdio::null()).spawn();
+        self.daemon = Some(daemon.unwrap());
+        until("the daemon answers", || {
+            control::ask(&self.places, Request::Status).ok()
+        });
+    }
+
+    /// As a crash would, so that nothing is tidied up.
+    fn stop(&mut self) {
+        if let Some(mut daemon) = self.daemon.take() {
+            daemon.kill().unwrap();
+            daemon.wait().unwrap();
+        }
+    }
+
+    fn preferences(&self, history: &str) {
+        let folder = self.path("config/Colony/Tachy/preferences");
+        fs::create_dir_all(&folder).unwrap();
+        let json = format!(r#"{{"history": {history}}}"#);
+        fs::write(folder.join("preferences.json"), json).unwrap();
+    }
+
+    fn ask(&self, request: Request) -> Status {
+        control::ask(&self.places, request).unwrap()
+    }
+
+    fn history(&self) -> History {
+        History::read(&self.places).unwrap().unwrap()
+    }
+
+    fn cards(&self) -> Vec<Card> {
+        self.history().cards().unwrap()
+    }
+
+    fn texts(&self) -> Vec<String> {
+        let history = self.history();
+        let cards = history.cards().unwrap();
+        cards
+            .iter()
+            .map(|card| match history.content(card.id).unwrap().unwrap() {
+                Content::Text(text) => String::from_utf8(text).unwrap(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// Copies, and waits for the card.
+    fn copy(&self, copy: Copy) -> Card {
+        let before = self.desktop.request_count();
+        self.desktop.copy(copy);
+        until("the copy is read", || {
+            (self.desktop.request_count() > before).then_some(())
+        });
+        let card = until("the copy is kept", || {
+            let status = self.ask(Request::Status);
+            status
+                .on_clipboard
+                .filter(|_| status.last_refused.is_none())
+        });
+        let cards = self.cards();
+        assert_eq!(cards[0].id, card);
+        cards.into_iter().next().unwrap()
+    }
+
+    /// Copies something that must not be kept, and waits for the reason.
+    fn copy_in_vain(&self, copy: Copy) -> NotKept {
+        self.desktop.copy(copy);
+        // The reason of the copy before it may still be there.
+        thread::sleep(Duration::from_millis(50));
+        until("the copy is refused", || {
+            self.ask(Request::Status).last_refused
+        })
+    }
+
+    fn is_on_the_disk(&self, sample: &str) -> bool {
+        fn is_in(folder: &Path, sample: &[u8]) -> bool {
+            fs::read_dir(folder).unwrap().any(|entry| {
+                let entry = entry.unwrap();
+                let kind = entry.file_type().unwrap();
+                if kind.is_dir() {
+                    return is_in(&entry.path(), sample);
+                }
+                kind.is_file()
+                    && fs::read(entry.path())
+                        .unwrap()
+                        .windows(sample.len())
+                        .any(|part| part == sample)
+            })
+        }
+        is_in(self.folder.path(), sample.as_bytes())
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn until<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(found) = found() {
+            return found;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "never: {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn bytes(text: impl AsRef<[u8]>) -> Reply {
+    Reply::Bytes(text.as_ref().to_vec())
+}
+
+fn text(text: &str) -> Copy {
+    vec![(TEXT, bytes(text))]
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut file = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba([10, 200, 30, 255]))
+        .write_to(&mut file, image::ImageFormat::Png)
+        .unwrap();
+    file.into_inner()
+}
+
+/// A program that has the keyboard, and can be ended.
+fn program() -> Child {
+    Command::new("sleep").arg("100").spawn().unwrap()
+}
+
+fn end(mut program: Child) {
+    program.kill().unwrap();
+    program.wait().unwrap();
+}
+
+#[test]
+fn every_kind_of_copy_becomes_a_card() {
+    for protocol in [Protocol::Ext, Protocol::Wlr] {
+        let mut world = World::quiet(protocol);
+        world.start();
+        assert!(world.cards().is_empty());
+
+        world.copy(text("cargo test\n--locked\n"));
+        world.copy(vec![
+            ("SAVE_TARGETS", Reply::Endless),
+            ("text/html", bytes("<a>")),
+            ("UTF8_STRING", bytes("https://github.com/Project-Colony")),
+        ]);
+        world.copy(text("#ff7c1e"));
+        let list = b"cut\nfile:///home/ada/a%20b.txt\nfile:///home/ada/c";
+        world.copy(vec![
+            ("text/plain", bytes("/home/ada/a b.txt")),
+            ("x-special/gnome-copied-files", bytes(list)),
+        ]);
+        world.copy(vec![
+            ("image/bmp", Reply::Endless),
+            ("image/png", bytes(png(64, 32))),
+            ("application/x-kde-suggestedfilename", bytes("capture.png")),
+        ]);
+
+        let faces: Vec<_> = world.cards().into_iter().map(|card| card.face).collect();
+        assert_eq!(
+            faces,
+            [
+                Face::Picture {
+                    name: Some("capture.png".into()),
+                    size: Some((64, 32))
+                },
+                Face::Files {
+                    count: 2,
+                    first: "a b.txt".into()
+                },
+                Face::Colour {
+                    text: "#ff7c1e".into(),
+                    rgba: [255, 124, 30, 255]
+                },
+                Face::Link {
+                    host: "github.com".into(),
+                    path: "Project-Colony".into()
+                },
+                Face::Text {
+                    start: "cargo test\n--locked".into(),
+                    lines: 2,
+                    cut: false
+                },
+            ],
+            "{protocol:?}"
+        );
+        assert_eq!(
+            world.desktop.requests(),
+            [
+                TEXT,
+                "UTF8_STRING",
+                TEXT,
+                "x-special/gnome-copied-files",
+                "application/x-kde-suggestedfilename",
+                "image/png"
+            ],
+            "nothing else is asked for"
+        );
+        assert_eq!(world.desktop.offers(), 0, "a living program keeps its copy");
+    }
+}
+
+#[test]
+fn a_secret_is_never_read_and_never_comes_back() {
+    let world = World::new();
+    world.copy(text("ordinary"));
+    world.desktop.requests();
+
+    let secret = vec![
+        (TEXT, bytes("hunter2-marker")),
+        ("image/png", bytes("hunter2-marker")),
+        (SECRET, bytes("secret")),
+    ];
+    assert_eq!(world.copy_in_vain(secret), NotKept::Secret);
+    assert_eq!(world.desktop.requests(), Vec::<String>::new());
+    assert_eq!(world.ask(Request::Status).on_clipboard, None);
+
+    // The password manager ends, or clears the clipboard. Neither the secret
+    // nor what was there before it may return.
+    world.desktop.empty();
+    thread::sleep(LATER);
+    assert!(world.desktop.is_empty());
+    assert_eq!(world.desktop.offers(), 0);
+    assert_eq!(world.texts(), ["ordinary"]);
+    assert!(!world.is_on_the_disk("hunter2-marker"));
+}
+
+#[test]
+fn a_secret_that_follows_a_slow_copy_wins() {
+    let world = World::new();
+    let slow = Reply::Slowly(Duration::from_millis(600), b"slow".to_vec());
+    world.desktop.copy(vec![(TEXT, slow)]);
+    thread::sleep(Duration::from_millis(100));
+    let secret = vec![(TEXT, bytes("hunter2")), (SECRET, bytes(""))];
+    assert_eq!(world.copy_in_vain(secret), NotKept::Secret);
+    world.desktop.empty();
+
+    // The slow copy enters the history, and does not go on the clipboard.
+    until("the slow copy is kept", || world.texts().first().cloned());
+    thread::sleep(LATER);
+    assert_eq!(world.texts(), ["slow"]);
+    assert_eq!(world.desktop.offers(), 0);
+    assert_eq!(
+        world.ask(Request::Status).last_refused,
+        Some(NotKept::Secret)
+    );
+}
+
+#[test]
+fn a_copy_stays_after_its_program_has_ended() {
+    let world = World::new();
+    let editor = program();
+    world.hyprland.focus("org.example.Editor", editor.id());
+    let card = world.copy(text("  kept as it is\n"));
+    assert_eq!(card.source.unwrap().name, "Editor");
+
+    end(editor);
+    world.desktop.empty();
+    until("the copy is back", || world.desktop.offered());
+    for name in ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"] {
+        assert_eq!(world.desktop.paste(name), b"  kept as it is\n", "{name}");
+    }
+    let status = world.ask(Request::Status);
+    assert_eq!(status.on_clipboard, Some(card.id));
+    assert_eq!(world.cards().len(), 1, "its own offer is not a new copy");
+
+    // Someone empties the clipboard on purpose: Tachy does not insist.
+    world.desktop.empty();
+    thread::sleep(LATER);
+    assert!(world.desktop.is_empty());
+}
+
+#[test]
+fn a_program_that_takes_its_copy_back_is_obeyed() {
+    let world = World::new();
+    let manager = program();
+    world.hyprland.focus("org.example.Vault", manager.id());
+    world.copy(text("unmarked password"));
+    world.desktop.empty();
+    // Longer than the time a program has to end.
+    thread::sleep(Duration::from_millis(2600));
+    assert!(world.desktop.is_empty());
+
+    // It ends later: still nothing.
+    end(manager);
+    thread::sleep(LATER);
+    assert_eq!(world.desktop.offers(), 0);
+}
+
+#[test]
+fn a_picture_comes_back_whatever_has_the_keyboard() {
+    let world = World::new();
+    let terminal = program();
+    world.hyprland.focus("kitty", terminal.id());
+    let picture = png(20, 20);
+    // A screenshot tool copies and ends.
+    world.copy(vec![("image/png", bytes(&picture))]);
+    world.desktop.empty();
+    until("the picture is back", || world.desktop.offered());
+    assert_eq!(world.desktop.paste("image/png"), picture);
+    end(terminal);
+}
+
+#[test]
+fn a_program_can_end_while_its_copy_is_read() {
+    let world = World::new();
+    let slow = Reply::Slowly(Duration::from_millis(300), png(9, 9));
+    world.desktop.copy(vec![("image/png", slow)]);
+    thread::sleep(Duration::from_millis(100));
+    world.desktop.empty();
+    until("the picture is back", || world.desktop.offered());
+    assert_eq!(world.desktop.paste("image/png"), png(9, 9));
+}
+
+#[test]
+fn the_end_of_one_program_says_nothing_of_the_next() {
+    let world = World::new();
+    world.copy(vec![("image/png", bytes(png(9, 9)))]);
+    world.desktop.empty();
+    // Before Tachy has made up its mind about the picture.
+    let manager = program();
+    world.hyprland.focus("org.example.Vault", manager.id());
+    world.copy(text("unmarked password"));
+    world.desktop.empty();
+    thread::sleep(LATER);
+    assert_eq!(world.desktop.offers(), 0);
+    end(manager);
+}
+
+/// The program that scripts and Lilypad copy with.
+#[test]
+fn wl_copy_is_understood() {
+    let world = World::new();
+    let wl_copy = |arguments: &[&str]| {
+        world
+            .program("/usr/bin/wl-copy")
+            .arg("--foreground")
+            .args(arguments)
+            .spawn()
+    };
+    let Ok(plain) = wl_copy(&["ordinary text"]) else {
+        println!("SKIPPED: wl-copy is not installed");
+        return;
+    };
+    until("the text is kept", || world.cards().pop());
+    assert_eq!(world.texts(), ["ordinary text"]);
+
+    let secret = wl_copy(&["--sensitive", "hunter2-marker"]).unwrap();
+    until("the secret is seen", || {
+        world.ask(Request::Status).last_refused
+    });
+    assert_eq!(
+        world.ask(Request::Status).last_refused,
+        Some(NotKept::Secret)
+    );
+    end(secret);
+    end(plain);
+    thread::sleep(LATER);
+    assert!(world.desktop.is_empty());
+    assert!(!world.is_on_the_disk("hunter2-marker"));
+
+    let last = wl_copy(&["last"]).unwrap();
+    until("the text is kept", || {
+        (world.cards().len() == 2).then_some(())
+    });
+    end(last);
+    until("the text is back", || {
+        world
+            .desktop
+            .offered()
+            .filter(|types| types.iter().any(|name| name.contains("tachy")))
+    });
+    assert_eq!(world.desktop.paste("text/plain"), b"last");
+}
+
+#[test]
+fn a_new_copy_stops_the_return_of_the_old_one() {
+    let world = World::new();
+    world.copy(vec![("image/png", bytes(png(9, 9)))]);
+    // GTK does this: it empties the clipboard just before it copies again.
+    world.desktop.empty();
+    thread::sleep(Duration::from_millis(20));
+    world.copy(text("newer"));
+    thread::sleep(LATER);
+    assert_eq!(world.desktop.offers(), 0);
+}
+
+#[test]
+fn blank_copies_are_ignored_and_bring_nothing_back() {
+    let world = World::new();
+    world.copy(text("before"));
+    // How Lilypad, then Bitwarden in a browser, clear the clipboard.
+    for blank in ["", "\0", " \n\t"] {
+        assert_eq!(world.copy_in_vain(text(blank)), NotKept::Blank);
+        world.desktop.empty();
+        thread::sleep(LATER);
+        assert!(world.desktop.is_empty());
+        world.copy(text("before"));
+    }
+    assert_eq!(
+        world.copy_in_vain(vec![("application/x-odd", bytes("x"))]),
+        NotKept::OtherKind
+    );
+    assert_eq!(world.texts(), ["before"]);
+}
+
+#[test]
+fn nothing_goes_on_the_clipboard_when_the_daemon_starts() {
+    let mut world = World::new();
+    world.copy(vec![("image/png", bytes(png(9, 9)))]);
+    world.stop();
+    world.desktop.empty();
+    world.start();
+    thread::sleep(LATER);
+    assert!(world.desktop.is_empty());
+    assert_eq!(world.desktop.offers(), 0);
+
+    // What was copied before the start is kept all the same.
+    world.stop();
+    world.desktop.copy(text("already there"));
+    world.start();
+    until("the present copy is kept", || {
+        (world.cards().len() == 2).then_some(())
+    });
+    assert_eq!(world.texts()[0], "already there");
+}
+
+#[test]
+fn a_stuck_program_delays_nobody() {
+    let world = World::new();
+    let stuck = Reply::Half(b"never finished".to_vec());
+    world.desktop.copy(vec![(TEXT, stuck.clone())]);
+    thread::sleep(Duration::from_millis(50));
+    let start = Instant::now();
+    world.copy(text("next"));
+    assert!(start.elapsed() < Duration::from_secs(1));
+
+    assert_eq!(world.copy_in_vain(vec![(TEXT, stuck)]), NotKept::NoAnswer);
+    world.desktop.empty();
+    thread::sleep(LATER);
+    assert_eq!(world.texts(), ["next"], "half a copy is not a copy");
+    assert_eq!(world.desktop.offers(), 0);
+}
+
+#[test]
+fn a_copy_over_the_limit_is_refused_at_once() {
+    let world = World::new();
+    world.preferences(r#"{"item_megabytes": 1}"#);
+    world.ask(Request::Reload);
+    assert_eq!(
+        world.copy_in_vain(vec![(TEXT, Reply::Endless)]),
+        NotKept::TooLarge(1_000_000)
+    );
+    world.copy(text("small"));
+    assert_eq!(world.texts(), ["small"]);
+}
+
+#[test]
+fn two_quick_copies_stay_in_order() {
+    let world = World::new();
+    let slow = Reply::Slowly(Duration::from_millis(200), b"first".to_vec());
+    world.desktop.copy(vec![(TEXT, slow)]);
+    thread::sleep(Duration::from_millis(20));
+    world.desktop.copy(text("second"));
+    until("both are kept", || (world.cards().len() == 2).then_some(()));
+    assert_eq!(world.texts(), ["second", "first"]);
+    let status = world.ask(Request::Status);
+    assert_eq!(status.on_clipboard, Some(world.cards()[0].id));
+}
+
+#[test]
+fn a_browser_picture_is_a_picture_and_a_spreadsheet_a_text() {
+    let world = World::new();
+    let picture = png(30, 10);
+    let card = world.copy(vec![
+        (
+            "text/html",
+            bytes(r#"<img src="https://example.org/a.png">"#),
+        ),
+        ("text/plain", bytes("https://example.org/a.png")),
+        ("image/png", bytes(&picture)),
+    ]);
+    assert!(matches!(card.face, Face::Picture { .. }));
+
+    world.desktop.requests();
+    let card = world.copy(vec![
+        ("text/html", bytes("<table><td>12</td></table>")),
+        ("text/plain", bytes("12")),
+        ("image/png", bytes(&picture)),
+    ]);
+    assert!(matches!(card.face, Face::Text { .. }));
+    assert_eq!(world.desktop.requests(), ["text/html", "text/plain"]);
+}
+
+#[test]
+fn a_card_is_taken_and_goes_to_the_front() {
+    let world = World::new();
+    let first = world.copy(text("first")).id;
+    let files = b"cut\nfile:///home/ada/a%20b";
+    let files = world.copy(vec![("x-special/gnome-copied-files", bytes(files))]);
+    world.copy(text("last"));
+
+    let status = world.ask(Request::Take(first));
+    assert_eq!(status.on_clipboard, Some(first));
+    assert_eq!(world.desktop.paste("text/plain"), b"first");
+    assert_eq!(world.cards()[0].id, first);
+
+    world.ask(Request::Take(files.id));
+    assert_eq!(world.desktop.paste("text/plain"), b"/home/ada/a b");
+    assert_eq!(
+        world.desktop.paste("x-special/gnome-copied-files"),
+        b"copy\nfile:///home/ada/a%20b",
+        "a cut does not move the files twice"
+    );
+    assert_eq!(
+        world.desktop.paste("text/uri-list"),
+        b"file:///home/ada/a%20b\r\n"
+    );
+    assert_eq!(world.cards().len(), 3);
+
+    let nobody: CardId = serde_json::from_str("7").unwrap();
+    for request in [
+        Request::Take(nobody),
+        Request::Pin(nobody),
+        Request::Delete(nobody),
+    ] {
+        let answer = control::ask(&world.places, request);
+        assert_eq!(answer, Err(Refusal::NoCard));
+    }
+}
+
+#[test]
+fn a_pause_reads_nothing_and_outlives_the_daemon() {
+    let mut world = World::new();
+    world.copy(vec![("image/png", bytes(png(9, 9)))]);
+    assert!(world.ask(Request::Pause).paused);
+    world.desktop.requests();
+    // The program ends during the pause.
+    world.desktop.empty();
+    thread::sleep(LATER);
+    assert_eq!(world.desktop.offers(), 0);
+
+    assert_eq!(world.copy_in_vain(text("private")), NotKept::Paused);
+    world.stop();
+    world.start();
+    assert!(world.ask(Request::Status).paused);
+    assert_eq!(world.copy_in_vain(text("private too")), NotKept::Paused);
+    assert_eq!(world.desktop.requests(), Vec::<String>::new());
+
+    assert!(!world.ask(Request::Resume).paused);
+    world.copy(text("public"));
+    assert_eq!(world.cards().len(), 2);
+    world.stop();
+    world.start();
+    assert!(!world.ask(Request::Status).paused);
+}
+
+#[test]
+fn what_is_deleted_leaves_the_clipboard_too() {
+    let world = World::new();
+    let pinned = world.copy(text("pinned")).id;
+    world.ask(Request::Pin(pinned));
+    let card = world.copy(text("erased-marker")).id;
+
+    // Offered by a living program: it is not for Tachy to take it away.
+    world.ask(Request::Delete(card));
+    assert!(!world.desktop.is_empty());
+    assert_eq!(world.ask(Request::Status).on_clipboard, None);
+    assert!(!world.is_on_the_disk("erased-marker"));
+    world.desktop.empty();
+    thread::sleep(LATER);
+    assert!(world.desktop.is_empty(), "a deleted card is not given back");
+
+    let card = world.copy(text("erased-marker")).id;
+    world.ask(Request::Take(card));
+    world.ask(Request::Clear);
+    until("the clipboard is empty", || {
+        world.desktop.is_empty().then_some(())
+    });
+    assert_eq!(world.texts(), ["pinned"]);
+
+    // A pinned card is still there, on the clipboard as well.
+    world.ask(Request::Take(pinned));
+    world.ask(Request::Clear);
+    assert_eq!(world.desktop.paste(TEXT), b"pinned");
+}
+
+#[test]
+fn clearing_forgets_a_copy_that_is_being_read() {
+    let world = World::new();
+    let slow = Reply::Slowly(Duration::from_millis(300), b"late-marker".to_vec());
+    world.desktop.copy(vec![(TEXT, slow)]);
+    thread::sleep(Duration::from_millis(100));
+    world.ask(Request::Clear);
+    thread::sleep(Duration::from_millis(500));
+    assert!(world.cards().is_empty());
+    assert!(!world.is_on_the_disk("late-marker"));
+}
+
+#[test]
+fn preferences_that_cannot_be_read_delete_nothing() {
+    let mut world = World::new();
+    world.preferences(r#"{"items": 2}"#);
+    world.ask(Request::Reload);
+    for number in ["1", "2", "3"] {
+        world.copy(text(number));
+    }
+    assert_eq!(world.texts(), ["3", "2"]);
+
+    world.preferences("{ damaged");
+    assert!(world.ask(Request::Reload).preferences_unread);
+    world.copy(text("4"));
+    assert_eq!(world.texts(), ["4", "3"], "the last known choice stays");
+
+    world.stop();
+    world.start();
+    assert!(world.ask(Request::Status).preferences_unread);
+    world.copy(text("5"));
+    assert_eq!(world.texts(), ["5", "4", "3"]);
+
+    world.preferences(r#"{"items": 1}"#);
+    assert!(!world.ask(Request::Reload).preferences_unread);
+    assert_eq!(world.texts(), ["5"], "a new limit counts at once");
+}
+
+fn run_to_its_end(mut command: Command) -> (ExitStatus, String) {
+    let output = command.stderr(Stdio::piped()).output().unwrap();
+    (output.status, String::from_utf8(output.stderr).unwrap())
+}
+
+#[test]
+fn there_is_one_daemon_at_a_time() {
+    let mut world = World::new();
+    let (status, message) = run_to_its_end(world.command("daemon"));
+    assert_eq!(status.code(), Some(3), "systemd does not try again");
+    assert!(message.contains("already"), "{message}");
+    world.copy(text("the first one still works"));
+
+    world.stop();
+    world.start();
+    assert_eq!(world.texts().len(), 1, "a killed daemon leaves no trace");
+}
+
+#[test]
+fn a_desktop_that_cannot_be_followed_is_named() {
+    let world = World::quiet(Protocol::None);
+    let (status, message) = run_to_its_end(world.command("daemon"));
+    assert_eq!(status.code(), Some(3));
+    assert!(message.contains("GNOME"), "{message}");
+
+    let mut elsewhere = world.command("daemon");
+    elsewhere.env("WAYLAND_DISPLAY", "nothing-here");
+    let (status, message) = run_to_its_end(elsewhere);
+    assert_eq!(status.code(), Some(1));
+    assert!(message.contains("No Wayland desktop"), "{message}");
+}
+
+#[test]
+fn the_short_commands_talk_to_the_daemon() {
+    let mut world = World::new();
+    world.copy(text("a"));
+    let run = |world: &World, argument| {
+        let output = world.command(argument).output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    };
+    assert_eq!(run(&world, "pause").0, Some(0));
+    assert!(world.ask(Request::Status).paused);
+    assert_eq!(run(&world, "resume").0, Some(0));
+    assert!(!world.ask(Request::Status).paused);
+    let (code, message) = run(&world, "clear");
+    assert_eq!(code, Some(0));
+    assert!(message.contains("history is empty"), "{message}");
+    assert!(world.cards().is_empty());
+
+    world.copy(text("b"));
+    world.stop();
+    let (code, _) = run(&world, "clear");
+    assert_eq!(code, Some(0), "it works without the daemon");
+    assert!(world.cards().is_empty());
+    let (status, message) = run_to_its_end(world.command("pause"));
+    assert_eq!(status.code(), Some(1));
+    assert!(message.contains("tachy daemon"), "{message}");
+}
+
+#[test]
+fn nonsense_on_the_socket_changes_nothing() {
+    let world = World::new();
+    for nonsense in [&b"\n"[..], b"{}\n", b"\"nothing\"\n", &[b'['; 5000], b""] {
+        let mut stream = UnixStream::connect(world.places.socket().unwrap()).unwrap();
+        let _ = stream.write_all(nonsense);
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let mut answer = Vec::new();
+        let _ = stream.read_to_end(&mut answer);
+        assert_eq!(answer, b"");
+    }
+    world.copy(text("still here"));
+}
+
+#[test]
+fn the_log_never_holds_a_copy() {
+    let mut world = World::new();
+    world.copy(text("private-marker"));
+    world.copy_in_vain(text(" "));
+    world.ask(Request::Clear);
+    assert!(!world.is_on_the_disk("private-marker"));
+    world.stop();
+    let log = fs::read_to_string(world.path("data/Colony/Tachy/daemon.log")).unwrap();
+    assert!(log.contains("following the clipboard"), "{log}");
+}
+
+#[test]
+#[ignore = "started by the next one, with the folder of its own session"]
+fn paste_here() {
+    use tachy::engine::paste::Target;
+    let target = Target::now().unwrap();
+    let face = |text: &str| Face::Text {
+        start: text.to_string(),
+        lines: 1,
+        cut: false,
+    };
+    println!("same window: {:?}", target.paste(&face("a")));
+    thread::sleep(Duration::from_millis(1500));
+    println!("other window: {:?}", target.paste(&face("a")));
+}
+
+#[test]
+fn a_paste_goes_to_the_window_that_was_there_or_nowhere() {
+    let world = World::quiet(Protocol::Ext);
+    world.hyprland.focus("com.mitchellh.ghostty", 1);
+    let helper = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "--nocapture", "paste_here"])
+        .env("XDG_RUNTIME_DIR", world.path("run"))
+        .env("HYPRLAND_INSTANCE_SIGNATURE", INSTANCE)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until("the shortcut is sent", || {
+        world.hyprland.orders.lock().unwrap().first().cloned()
+    });
+    *world.hyprland.window.lock().unwrap() =
+        r#"{"address": "0x77", "class": "firefox", "pid": 2}"#.to_string();
+    let output = helper.wait_with_output().unwrap();
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert!(output.contains("same window: Ok(())"), "{output}");
+    assert!(
+        output.contains("other window: Err(WindowChanged)"),
+        "{output}"
+    );
+    assert_eq!(
+        *world.hyprland.orders.lock().unwrap(),
+        [
+            "dispatch hl.dsp.send_shortcut({ mods = \"CTRL SHIFT\", key = \"V\", \
+             window = \"address:0x55d1f0\" })"
+        ]
+    );
+}
+
+/// logind, on a bus of its own. The program under test finds it through
+/// `DBUS_SYSTEM_BUS_ADDRESS`.
+mod logind {
+    use super::*;
+    use iced::futures::executor::block_on;
+    use zbus::{Connection, OwnedObjectPath};
+
+    pub struct Session {
+        user: u32,
+        locked: bool,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.login1.Session")]
+    impl Session {
+        #[zbus(property)]
+        fn user(&self) -> (u32, OwnedObjectPath) {
+            let path = format!("/org/freedesktop/login1/user/_{}", self.user);
+            (self.user, OwnedObjectPath::try_from(path).unwrap())
+        }
+
+        #[zbus(property)]
+        fn locked_hint(&self) -> bool {
+            self.locked
+        }
+    }
+
+    pub struct Bus {
+        daemon: Child,
+        connection: Connection,
+    }
+
+    impl Bus {
+        /// `None` where `dbus-daemon` is not installed.
+        pub fn start(socket: &Path) -> Option<Self> {
+            let address = format!("unix:path={}", socket.display());
+            let daemon = Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--nopidfile"])
+                .arg(format!("--address={address}"))
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            until("the bus is there", || socket.exists().then_some(()));
+            let connection = block_on(async {
+                zbus::connection::Builder::address(address.as_str())
+                    .name("org.freedesktop.login1")
+                    .build()
+                    .await
+            });
+            Some(Self {
+                daemon,
+                connection: connection.unwrap(),
+            })
+        }
+
+        pub fn add(&self, session: &str, user: u32) {
+            let session = path(session);
+            let object = Session {
+                user,
+                locked: false,
+            };
+            block_on(self.connection.object_server().at(session, object)).unwrap();
+        }
+
+        pub fn set_locked(&self, session: &str, locked: bool) {
+            block_on(async {
+                let server = self.connection.object_server();
+                let session = server.interface::<_, Session>(path(session)).await.unwrap();
+                session.get_mut().await.locked = locked;
+                let session_now = session.get().await;
+                session_now
+                    .locked_hint_changed(session.signal_emitter())
+                    .await
+                    .unwrap();
+            });
+        }
+
+        /// What `loginctl lock-session` makes logind send.
+        pub fn ask_to_lock(&self, session: &str) {
+            block_on(self.connection.emit_signal(
+                None::<&str>,
+                path(session),
+                "org.freedesktop.login1.Session",
+                "Lock",
+                &(),
+            ))
+            .unwrap();
+        }
+    }
+
+    fn path(session: &str) -> String {
+        format!("/org/freedesktop/login1/session/{session}")
+    }
+
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.daemon.kill();
+            let _ = self.daemon.wait();
+        }
+    }
+}
+
+#[test]
+fn a_lock_clears_the_history_if_the_user_wants_it() {
+    let mut world = World::quiet(Protocol::Ext);
+    let Some(bus) = logind::Bus::start(&world.path("bus")) else {
+        assert!(std::env::var_os("CI").is_none(), "dbus-daemon is missing");
+        println!("SKIPPED: dbus-daemon is not installed");
+        return;
+    };
+    let me = rustix::process::getuid().as_raw();
+    bus.add("_31", me + 1);
+    bus.add("_32", me);
+    world.start();
+    let pinned = world.copy(text("pinned")).id;
+    world.ask(Request::Pin(pinned));
+    world.copy(text("a"));
+
+    // Off by default.
+    bus.set_locked("_32", true);
+    thread::sleep(LATER);
+    assert_eq!(world.texts(), ["a", "pinned"]);
+
+    world.preferences(r#"{"clear_on_lock": true}"#);
+    assert!(!world.ask(Request::Reload).lock_unknown);
+    bus.set_locked("_32", false);
+    // Another user of the computer.
+    bus.set_locked("_31", true);
+    thread::sleep(LATER);
+    assert_eq!(world.texts(), ["a", "pinned"]);
+
+    bus.set_locked("_32", true);
+    until("the lock clears", || {
+        (world.cards().len() == 1).then_some(())
+    });
+    assert_eq!(world.texts(), ["pinned"]);
+
+    world.copy(text("b"));
+    bus.ask_to_lock("_32");
+    until("the lock clears", || {
+        (world.cards().len() == 1).then_some(())
+    });
+
+    drop(bus);
+    until("the end of the bus is seen", || {
+        world.ask(Request::Status).lock_unknown.then_some(())
+    });
+}

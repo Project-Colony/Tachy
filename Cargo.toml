@@ -28,8 +28,21 @@ tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 # Takes the accents off letters, for the search.
 unicode-normalization = "0.1.26"
 
+# The clipboard is followed on Linux only for now.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.6", features = ["event", "net", "process"] }
+wl-clipboard-rs = "0.9.5"
+# Says when the session is locked.
+zbus = "6.6.0"
+
 [dev-dependencies]
 tempfile = "3.27.0"
+
+# The tests talk to a small Wayland desktop of their own.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-protocols = { version = "0.32.13", features = ["server", "staging"] }
+wayland-protocols-wlr = { version = "0.3.12", features = ["server"] }
+wayland-server = "0.31.14"
 
 [profile.release]
 lto = "thin"
