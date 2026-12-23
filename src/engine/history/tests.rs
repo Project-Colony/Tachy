@@ -304,6 +304,8 @@ fn files_that_hold_nothing_yet_are_no_error() {
     assert!(History::read(&places).unwrap().is_none());
 }
 
+/// Windows does not delete a file that is open.
+#[cfg(unix)]
 #[test]
 fn a_history_whose_folder_was_deleted_starts_again() {
     let mut bench = Bench::new();
