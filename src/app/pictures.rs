@@ -981,6 +981,8 @@ fn pictures_of_the_formatting() {
         save(&mut driver, "formatted-pin");
         let mut close = close(formatted(), 0, WIDTH, HEIGHT);
         save(&mut close, "close-formatted");
+        close.app.prefs.enter_pastes = true;
+        save(&mut close, "close-formatted-enter-pastes");
     });
 }
 
@@ -1146,6 +1148,18 @@ fn pictures_of_the_preferences() {
             1920.0,
             1080.0,
             "preferences-shortcuts",
+        );
+        let pastes = || {
+            let mut app = design();
+            app.prefs.enter_pastes = true;
+            app
+        };
+        shot(pastes(), "main-enter-pastes");
+        sized(
+            page(pastes(), SHORTCUTS, &[]),
+            1160.0,
+            760.0,
+            "preferences-shortcuts-enter-pastes",
         );
         let stopped = refused(page(design(), 0, &[]), Refusal::NotRunning);
         sized(stopped, 1160.0, 760.0, "preferences-general-stopped");

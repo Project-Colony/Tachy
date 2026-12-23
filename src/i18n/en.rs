@@ -70,8 +70,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("pile_waits_one", "1 card in the pile"),
     ("pile_keys", "{keys} {does} the next one"),
     ("pile_in_hand", "Ctrl+N in {name}"),
-    ("pile_pastes", "pastes"),
-    ("pile_copies", "copies"),
+    ("pastes", "pastes"),
+    ("copies", "copies"),
     ("pile_left_one", "1 card is left in the pile."),
     (
         "cli_show_picture",
@@ -236,6 +236,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("search_one", "1 card"),
     ("search_many", "{count} cards"),
     ("hint_paste", "Enter copies, Shift+Enter pastes"),
+    ("hint_paste_first", "Enter pastes, Shift+Enter copies"),
     (
         "hint_several",
         "Ctrl+click or Shift+Right select several cards",
@@ -250,34 +251,40 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "lift_first",
         "1 selected card. Shift and an arrow add others",
     ),
-    ("lift_lines", "Enter copies {count} texts, each on its line"),
+    (
+        "lift_lines",
+        "Enter {enter} {count} texts, each on its line",
+    ),
     (
         "lift_spaces",
-        "Enter copies {count} texts, with spaces between",
+        "Enter {enter} {count} texts, with spaces between",
     ),
     (
         "lift_commas",
-        "Enter copies {count} texts, with commas between",
+        "Enter {enter} {count} texts, with commas between",
     ),
-    ("lift_tabs", "Enter copies {count} texts, with tabs between"),
+    (
+        "lift_tabs",
+        "Enter {enter} {count} texts, with tabs between",
+    ),
     (
         "lift_one_by_one",
-        "Enter copies the 1st of {count} texts, {keys} {does} the rest",
+        "Enter {enter} the 1st of {count} texts, {keys} {does} the rest",
     ),
     (
         "lift_pile",
-        "Enter copies the 1st of {count} cards, {keys} {does} the rest",
+        "Enter {enter} the 1st of {count} cards, {keys} {does} the rest",
     ),
     ("lift_to_pile", "Enter adds {count} cards to the open pile"),
     (
         "lift_apart",
-        "Enter copies this card alone. {count} selected cards wait",
+        "Enter {enter} this card alone. {count} selected cards wait",
     ),
     (
         "lift_apart_one",
-        "Enter copies this card alone. 1 selected card waits",
+        "Enter {enter} this card alone. 1 selected card waits",
     ),
-    ("lift_files", "Enter copies {count} files together"),
+    ("lift_files", "Enter {enter} {count} files together"),
     ("lift_lost", "{count} are gone and left out"),
     ("lift_lost_one", "1 is gone and left out"),
     ("lift_joint", "Separate differently (Ctrl+J)"),
@@ -293,7 +300,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "hint_search_few",
-        "Enter copies, Up enlarges, /image filters",
+        "Enter {does}, Up enlarges, /image filters",
     ),
     ("hint_filters", "/image  /link  /file  /colour  /pinned"),
     ("name_lead", "Name:"),
@@ -424,7 +431,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("change_untracked", "Without tracking"),
     ("change_quoted", "Quoted for a terminal"),
     ("act_copy", "Copy (Enter)"),
+    ("act_copy_shift", "Copy (Shift+Enter)"),
     ("act_copy_plain", "Without formatting (Ctrl+Enter)"),
+    (
+        "act_copy_plain_shift",
+        "Without formatting (Ctrl+Shift+Enter)",
+    ),
     ("act_edit", "Edit (Ctrl+E)"),
     ("act_save", "Save (Ctrl+S)"),
     ("act_open_link", "Open the link (Ctrl+O)"),
@@ -910,7 +922,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("privacy_formats", "Formatting of texts"),
     (
         "privacy_formats_desc",
-        "{name} keeps the HTML and RTF that come with a text, up to 1 MB each, to give them back with it. The HTML of a web page can hold things that the page does not show. {name} never draws it, and Ctrl+Enter copies the text without it.",
+        "{name} keeps the HTML and RTF that come with a text, up to 1 MB each, to give them back with it. The HTML of a web page can hold things that the page does not show. {name} never draws it, and Ctrl+Enter takes the text without it.",
     ),
     ("privacy_page", "Copies from a browser"),
     (
@@ -960,6 +972,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "shortcut_sharing_desc",
         "With this line, whoever watches your screen does not see the cards. They are missing from your own screenshots too.",
     ),
+    ("shortcut_enter", "Enter pastes"),
+    (
+        "shortcut_enter_desc",
+        "Enter, a digit and a click then paste the card into the window below. Shift+Enter and Shift+click only copy it. {name} pastes on Hyprland only.",
+    ),
     ("shortcut_keys", "In Tachy"),
     ("keys_letters", "Letters"),
     ("keys_letters_do", "Search, without capitals or accents"),
@@ -977,10 +994,19 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "keys_paste_do",
         "The same, then paste it into the window below",
     ),
+    (
+        "keys_enter_pastes",
+        "Copy the raised card, close, then paste it into the window below",
+    ),
+    ("keys_paste_copies", "Copy it and close, without pasting"),
     ("keys_plain", "Ctrl+Enter"),
     (
         "keys_plain_do",
         "Copy without the formatting of the text: bold, colours, links. With Shift too, paste it that way",
+    ),
+    (
+        "keys_plain_pastes",
+        "Paste without the formatting of the text: bold, colours, links. With Shift too, only copy it that way",
     ),
     ("keys_lift", "Shift+Left, Shift+Right"),
     (

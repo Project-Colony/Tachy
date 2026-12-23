@@ -84,8 +84,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("pile_waits_one", "1 carte en pile"),
     ("pile_keys", "{keys} {does} la suivante"),
     ("pile_in_hand", "Ctrl+N dans {name}"),
-    ("pile_pastes", "colle"),
-    ("pile_copies", "copie"),
+    ("pastes", "colle"),
+    ("copies", "copie"),
     ("pile_left_one", "Il reste 1 carte dans la pile."),
     (
         "cli_show_picture",
@@ -253,6 +253,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("search_one", "1 carte"),
     ("search_many", "{count} cartes"),
     ("hint_paste", "Entrée copie, Maj+Entrée colle"),
+    ("hint_paste_first", "Entrée colle, Maj+Entrée copie"),
     (
         "hint_several",
         "Ctrl+clic ou Maj+Droite choisissent plusieurs cartes",
@@ -270,26 +271,26 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "lift_first",
         "1 carte choisie. Maj et une flèche en ajoutent d’autres",
     ),
-    ("lift_lines", "Entrée copie {count} textes, un par ligne"),
+    ("lift_lines", "Entrée {enter} {count} textes, un par ligne"),
     (
         "lift_spaces",
-        "Entrée copie {count} textes, séparés par des espaces",
+        "Entrée {enter} {count} textes, séparés par des espaces",
     ),
     (
         "lift_commas",
-        "Entrée copie {count} textes, séparés par des virgules",
+        "Entrée {enter} {count} textes, séparés par des virgules",
     ),
     (
         "lift_tabs",
-        "Entrée copie {count} textes, séparés par des tabulations",
+        "Entrée {enter} {count} textes, séparés par des tabulations",
     ),
     (
         "lift_one_by_one",
-        "Entrée copie le 1er des {count} textes, {keys} {does} la suite",
+        "Entrée {enter} le 1er des {count} textes, {keys} {does} la suite",
     ),
     (
         "lift_pile",
-        "Entrée copie la 1re des {count} cartes, {keys} {does} la suite",
+        "Entrée {enter} la 1re des {count} cartes, {keys} {does} la suite",
     ),
     (
         "lift_to_pile",
@@ -297,13 +298,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "lift_apart",
-        "Entrée copie cette carte seule. {count} cartes choisies attendent",
+        "Entrée {enter} cette carte seule. {count} cartes choisies attendent",
     ),
     (
         "lift_apart_one",
-        "Entrée copie cette carte seule. 1 carte choisie attend",
+        "Entrée {enter} cette carte seule. 1 carte choisie attend",
     ),
-    ("lift_files", "Entrée copie {count} fichiers ensemble"),
+    ("lift_files", "Entrée {enter} {count} fichiers ensemble"),
     ("lift_lost", "{count} introuvables laissés de côté"),
     ("lift_lost_one", "1 introuvable laissé de côté"),
     ("lift_joint", "Séparer autrement (Ctrl+J)"),
@@ -319,7 +320,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "hint_search_few",
-        "Entrée copie, Haut agrandit, /image filtre",
+        "Entrée {does}, Haut agrandit, /image filtre",
     ),
     (
         "hint_filters",
@@ -456,7 +457,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("change_untracked", "Sans pistage"),
     ("change_quoted", "Protégé pour un terminal"),
     ("act_copy", "Copier (Entrée)"),
+    ("act_copy_shift", "Copier (Maj+Entrée)"),
     ("act_copy_plain", "Sans mise en forme (Ctrl+Entrée)"),
+    (
+        "act_copy_plain_shift",
+        "Sans mise en forme (Ctrl+Maj+Entrée)",
+    ),
     ("act_edit", "Modifier (Ctrl+E)"),
     ("act_save", "Enregistrer (Ctrl+S)"),
     ("act_open_link", "Ouvrir le lien (Ctrl+O)"),
@@ -972,7 +978,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("privacy_formats", "Mise en forme des textes"),
     (
         "privacy_formats_desc",
-        "{name} garde le HTML et le RTF qui accompagnent un texte, jusqu’à 1 Mo chacun, pour les rendre avec lui. Le HTML d’une page web peut contenir des choses que la page ne montre pas. {name} ne l’affiche jamais, et Ctrl+Entrée copie le texte sans lui.",
+        "{name} garde le HTML et le RTF qui accompagnent un texte, jusqu’à 1 Mo chacun, pour les rendre avec lui. Le HTML d’une page web peut contenir des choses que la page ne montre pas. {name} ne l’affiche jamais, et Ctrl+Entrée prend le texte sans lui.",
     ),
     ("privacy_page", "Copies faites dans un navigateur"),
     (
@@ -1022,6 +1028,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "shortcut_sharing_desc",
         "Avec cette ligne, ceux qui regardent votre écran ne voient pas les cartes. Elles manquent aussi sur vos propres captures d’écran.",
     ),
+    ("shortcut_enter", "Entrée colle"),
+    (
+        "shortcut_enter_desc",
+        "Entrée, un chiffre et un clic collent alors la carte dans la fenêtre du dessous. Maj+Entrée et Maj+clic la copient seulement. {name} ne colle que sur Hyprland.",
+    ),
     ("shortcut_keys", "Dans Tachy"),
     ("keys_letters", "Lettres"),
     ("keys_letters_do", "Chercher, sans majuscules ni accents"),
@@ -1039,10 +1050,19 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "keys_paste_do",
         "La même chose, puis coller dans la fenêtre du dessous",
     ),
+    (
+        "keys_enter_pastes",
+        "Copier la carte levée, fermer, puis la coller dans la fenêtre du dessous",
+    ),
+    ("keys_paste_copies", "La copier et fermer, sans coller"),
     ("keys_plain", "Ctrl+Entrée"),
     (
         "keys_plain_do",
         "Copier sans la mise en forme du texte\u{a0}: gras, couleurs, liens. Avec Maj en plus, le coller ainsi",
+    ),
+    (
+        "keys_plain_pastes",
+        "Coller sans la mise en forme du texte\u{a0}: gras, couleurs, liens. Avec Maj en plus, le copier ainsi seulement",
     ),
     ("keys_lift", "Maj+Gauche, Maj+Droite"),
     (

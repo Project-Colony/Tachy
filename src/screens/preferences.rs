@@ -2,7 +2,7 @@
 //! the privacy and the shortcuts.
 
 use crate::app::{self, App, Edit, Message, Turn, keys_label};
-use crate::desktop::shortcuts::Shortcut;
+use crate::desktop::shortcuts::{Desktop, Shortcut};
 use crate::engine::Settings;
 use crate::engine::control::{Request, Windows};
 use crate::engine::history::{MOST_PINNED_BYTES, MOST_PINS};
@@ -623,9 +623,23 @@ impl<'a> Page<'a> {
             ]
             .spacing(6)
         };
+        // Without a window below, nothing can be pasted for the moment.
+        let is_hyprland =
+            app.can_paste || matches!(app.desktop, Desktop::HyprlandLua | Desktop::HyprlandConf);
+        let pastes = app.prefs.enter_pastes;
+        let enter = is_hyprland.then(|| {
+            switch(
+                look,
+                t("shortcut_enter"),
+                &t_with("shortcut_enter_desc", &[("name", NAME)]),
+                pastes,
+                Some(Message::Edit(Edit::EnterPastes(!pastes))),
+            )
+        });
         let mut page = self
             .heading("preferences_cat_shortcuts", "shortcuts_desc")
-            .push(bind("shortcut_open", Shortcut::Toggle));
+            .push(bind("shortcut_open", Shortcut::Toggle))
+            .push(enter);
         let pile = |words: &str, shortcut| {
             let words = t_with(words, &[("keys", &keys_label(shortcut))]);
             column![self.say(words), self.sample(app.line_for(shortcut))].spacing(6)
@@ -658,6 +672,12 @@ impl<'a> Page<'a> {
             .iter()
             .filter(|(keys, _)| *keys != "keys_paste" || app.can_paste)
             .map(|(keys, action)| {
+                let action = match *keys {
+                    "keys_enter" if app.enter_pastes() => "keys_enter_pastes",
+                    "keys_paste" if app.enter_pastes() => "keys_paste_copies",
+                    "keys_plain" if app.enter_pastes() => "keys_plain_pastes",
+                    _ => action,
+                };
                 row![
                     words(look, t(keys), 13.0, self.ink.text).width(210.0 * self.typo.scale),
                     words(look, t(action), 13.0, self.ink.muted).width(Length::Fill),

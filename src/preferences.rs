@@ -27,6 +27,9 @@ pub struct Prefs {
     /// What stands between the texts that are taken together.
     #[serde(default, deserialize_with = "lenient")]
     pub joint: Joint,
+    /// Enter pastes and Shift+Enter copies, where Tachy can paste.
+    #[serde(default, deserialize_with = "lenient")]
+    pub enter_pastes: bool,
     /// Read by the daemon too, when it is told that it changed.
     #[serde(default)]
     pub history: Settings,
@@ -42,6 +45,7 @@ impl Default for Prefs {
             },
             language: Language::default(),
             joint: Joint::default(),
+            enter_pastes: false,
             history: Settings::default(),
         }
     }
@@ -176,6 +180,7 @@ pub mod tests {
         prefs.standard.font_size = FontSize::Large;
         prefs.standard.text_size_a11y = TextSize::XLarge;
         prefs.standard.dyslexia_font = true;
+        prefs.enter_pastes = true;
         prefs.history.clear_on_lock = true;
         prefs
     }
@@ -213,7 +218,7 @@ pub mod tests {
         let path = folder.0.join("preferences.json");
         fs::write(
             &path,
-            r#"{"language": 42, "selected_theme": "nord", "font_size": "huge", "unknown": true}"#,
+            r#"{"language": 42, "selected_theme": "nord", "font_size": "huge", "enter_pastes": "yes", "unknown": true}"#,
         )
         .unwrap();
 
@@ -222,6 +227,7 @@ pub mod tests {
         assert_eq!(prefs.language, Language::Auto);
         assert_eq!(prefs.standard.selected_theme, "nord");
         assert_eq!(prefs.standard.font_size, FontSize::Default);
+        assert!(!prefs.enter_pastes);
         assert_eq!(prefs.history, Settings::default());
     }
 

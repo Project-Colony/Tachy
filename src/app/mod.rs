@@ -1026,9 +1026,9 @@ impl App {
         let done = match touch {
             Touch::Step(_) => Task::none(),
             Touch::Raise(_) => self.read_details(),
-            Touch::Take { paste, .. } => {
+            Touch::Take { shift, .. } => {
                 let how = How {
-                    paste,
+                    paste: self.pastes_with(shift),
                     plain: false,
                 };
                 // One that is not lifted goes alone.
@@ -1113,6 +1113,25 @@ impl App {
             return None;
         }
         self.deck.chosen_card()
+    }
+
+    /// Whether Enter, a digit or a click pastes. With Shift they do the opposite.
+    fn pastes_with(&self, shift: bool) -> bool {
+        shift != self.prefs.enter_pastes
+    }
+
+    /// The same without Shift, on a desktop where Tachy can paste.
+    pub fn enter_pastes(&self) -> bool {
+        self.can_paste && self.pastes_with(false)
+    }
+
+    /// What Enter does, in a sentence.
+    fn enter_does(&self) -> &'static str {
+        t(if self.enter_pastes() {
+            "pastes"
+        } else {
+            "copies"
+        })
     }
 
     /// Puts the lifted cards on the clipboard, or the raised one, or does the raised
@@ -1498,12 +1517,18 @@ impl App {
             "hint_pin"
         } else if self.has_moved && !self.knows_several && self.count() > 1 {
             "hint_several"
+        } else if self.enter_pastes() {
+            "hint_paste_first"
         } else if self.can_paste {
             "hint_paste"
         } else {
             "hint_copy"
         };
-        quiet(key, None)
+        Notice {
+            words: t_with(key, &[("does", self.enter_does())]),
+            tone: Tone::Quiet,
+            actions: Vec::new(),
+        }
     }
 
     pub fn view(&self) -> Element<'_, Message> {

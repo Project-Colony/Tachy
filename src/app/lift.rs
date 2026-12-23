@@ -265,13 +265,15 @@ impl App {
     /// What Enter does with the lifted cards.
     pub(super) fn lift_line(&self) -> Option<Notice> {
         let count = self.lifted.len().to_string();
+        let enter = self.enter_does();
         let mut actions = Vec::new();
         if self.lifted.len() > 1 && !self.is_apart() && self.together() == Together::Texts {
             actions.push(("lift_joint", Message::ChangeJoint));
         }
         let words = match self.lifted.len() {
             0 => return None,
-            count if self.is_apart() => wording::cards("lift_apart", count),
+            1 if self.is_apart() => t_with("lift_apart_one", &[("enter", enter)]),
+            _ if self.is_apart() => t_with("lift_apart", &[("enter", enter), ("count", &count)]),
             1 => t("lift_first").to_string(),
             _ if self.is_a_pile() && self.pile().is_some() => {
                 actions.push(("pile_stop", Message::Ask(Request::EndPile)));
@@ -287,14 +289,22 @@ impl App {
                     "lift_pile"
                 };
                 let (keys, does) = self.how_to_take_next();
-                t_with(key, &[("count", &count), ("keys", &keys), ("does", does)])
+                let words = [
+                    ("enter", enter),
+                    ("count", &count),
+                    ("keys", &keys),
+                    ("does", does),
+                ];
+                t_with(key, &words)
             }
             _ => match self.together() {
                 Together::Texts | Together::Pile => {
-                    t_with(self.prefs.joint.words(), &[("count", &count)])
+                    let words = [("enter", enter), ("count", &count)];
+                    t_with(self.prefs.joint.words(), &words)
                 }
                 Together::Files { files, lost } => {
-                    let words = t_with("lift_files", &[("count", &(files - lost).to_string())]);
+                    let there = (files - lost).to_string();
+                    let words = t_with("lift_files", &[("enter", enter), ("count", &there)]);
                     match lost {
                         0 => words,
                         lost => format!("{words}, {}", wording::cards("lift_lost", lost)),
@@ -322,11 +332,7 @@ impl App {
         } else {
             t_with("pile_in_hand", &[("name", NAME)])
         };
-        let does = if self.can_paste {
-            "pile_pastes"
-        } else {
-            "pile_copies"
-        };
+        let does = if self.can_paste { "pastes" } else { "copies" };
         (keys, t(does))
     }
 

@@ -444,7 +444,10 @@ fn the_hint_of_a_search_names_no_card_that_has_no_number() {
         let _ = driver.app.update(index);
         driver.write("lilas");
         assert_eq!(driver.app.deck.found().len(), 1);
-        assert_eq!(words(&driver.app), t("hint_search_few"));
+        assert_eq!(
+            words(&driver.app),
+            "Entrée copie, Haut agrandit, /image filtre"
+        );
         let _ = driver.app.update(Message::ClearSearch);
         driver.write("o");
         assert!(driver.app.deck.found().len() - driver.app.deck.pins() > 1);

@@ -417,9 +417,15 @@ impl<'a> Sheet<'a> {
         // It says how to get tesseract when it is not there.
         let read = (!app.is_reading_text()).then_some(Message::ReadText);
         let moves = |steps| app.can_move_pin(steps).then_some(Message::MovePin(steps));
+        // These two copy, whatever Enter does.
+        let (copy, copy_plain) = if app.enter_pastes() {
+            ("act_copy_shift", "act_copy_plain_shift")
+        } else {
+            ("act_copy", "act_copy_plain")
+        };
         let others = [
             card.is_formatted
-                .then_some(("act_copy_plain", Some(Message::Take { plain: true }))),
+                .then_some((copy_plain, Some(Message::Take { plain: true }))),
             is_text.then_some(("act_edit", Some(Message::EditText))),
             (!is_files).then_some(("act_save", Some(Message::Save))),
             open.map(|label| (label, Some(Message::Open))),
@@ -435,7 +441,7 @@ impl<'a> Sheet<'a> {
             card.pinned.then(|| ("act_pin_left", moves(-1))),
             card.pinned.then(|| ("act_pin_right", moves(1))),
         ];
-        let copy = ("act_copy", Some(Message::Take { plain: false }));
+        let copy = (copy, Some(Message::Take { plain: false }));
         self.buttons(None, Some(copy), others.into_iter().flatten().collect())
     }
 

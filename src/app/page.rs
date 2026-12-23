@@ -62,6 +62,7 @@ pub enum Edit {
     Section(&'static str),
     Standard(Change),
     Language(Language),
+    EnterPastes(bool),
     /// New limits. The ones that delete cards ask first.
     Limits(Settings),
     AcceptLimits,
@@ -126,6 +127,10 @@ impl App {
                 self.prefs.language = language;
                 i18n::set_locale(language.locale());
                 self.save(|prefs, new| prefs.language = new.language);
+            }
+            Edit::EnterPastes(enter_pastes) => {
+                self.prefs.enter_pastes = enter_pastes;
+                self.save(|prefs, new| prefs.enter_pastes = new.enter_pastes);
             }
             Edit::Limits(settings) => {
                 let cards = self.deck.over(&settings, history::now());

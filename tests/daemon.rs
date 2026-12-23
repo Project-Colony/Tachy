@@ -127,9 +127,12 @@ impl World {
     }
 
     fn preferences(&self, history: &str) {
+        self.all_preferences(&format!(r#"{{"history": {history}}}"#));
+    }
+
+    fn all_preferences(&self, json: &str) {
         let folder = self.path("config/Colony/Tachy/preferences");
         fs::create_dir_all(&folder).unwrap();
-        let json = format!(r#"{{"history": {history}}}"#);
         fs::write(folder.join("preferences.json"), json).unwrap();
     }
 
@@ -1947,6 +1950,27 @@ fn shift_and_enter_paste_in_the_window_below() {
         orders.iter().any(|order| order.contains("CTRL")),
         "{orders:?}"
     );
+}
+
+#[test]
+fn enter_pastes_and_shift_enter_copies_when_the_user_wants_it() {
+    let world = World::new();
+    // The hand is found by the colours of this theme.
+    world.all_preferences(
+        r#"{"selected_theme": "stellar_blade", "selected_variant": "tachy", "enter_pastes": true}"#,
+    );
+    world.hyprland.focus("firefox", std::process::id());
+    for (shift, pastes) in [(true, 0), (false, 1)] {
+        world.copy(text("first"));
+        world.copy(text("second"));
+        let hand = world.open_hand();
+        world.press(screen::ENTER, shift);
+        ends_well(hand);
+        assert_eq!(world.desktop.paste(TEXT), b"first");
+        let orders = world.hyprland.orders.lock().unwrap();
+        let count = orders.iter().filter(|it| it.contains("CTRL")).count();
+        assert_eq!(count, pastes, "{orders:?}");
+    }
 }
 
 #[test]

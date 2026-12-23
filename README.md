@@ -83,6 +83,10 @@ it too.
 | Ctrl+, | open Preferences, as a click on the program's name does |
 | Escape | put the card back, then end the search, then clear the selection, then close |
 
+On Hyprland, "Enter pastes" in the Shortcuts category of Preferences swaps Enter
+and Shift+Enter. A digit and a click then paste too, and the lines of the hand name
+the new keys.
+
 The hand opens on the second card, because the first one is what a paste gives
 already. It needs the `wlr-layer-shell` protocol to stand over the windows.
 Without it, the hand is an ordinary window.

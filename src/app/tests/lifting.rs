@@ -127,7 +127,7 @@ fn escape_ends_the_search_then_puts_the_cards_back_then_closes() {
 fn the_line_says_what_enter_does_with_them() {
     with_globals(|| {
         let line = |ids: &[i64]| words(&with_lifted(demo::full_hand(), ids).app);
-        let of = |key: &str, count: &str| t_with(key, &[("count", count)]);
+        let of = |key: &str, count: &str| t_with(key, &[("enter", "copie"), ("count", count)]);
         assert_eq!(line(&[3]), t("lift_first"));
         assert_eq!(line(&[1, 3, 4]), of("lift_lines", "3"));
         // The way on is in the hand for whoever has no shortcut.
@@ -140,6 +140,14 @@ fn the_line_says_what_enter_does_with_them() {
         let lost = format!("{}, {}", of("lift_files", "10"), of("lift_lost", "2"));
         assert_eq!(line(&[16]), t("lift_first"));
         assert_eq!(line(&[16, 5]), lost.replace("10", "13"));
+
+        let pastes = |ids: &[i64]| {
+            let mut driver = with_lifted(demo::full_hand(), ids);
+            driver.app.prefs.enter_pastes = true;
+            words(&driver.app)
+        };
+        assert_eq!(pastes(&[1, 3]), "Entrée colle 2 textes, un par ligne");
+        assert_eq!(pastes(&[2, 1]), pile.replacen("copie", "colle", 1));
     });
 }
 

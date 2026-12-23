@@ -30,7 +30,7 @@ pub enum Touch {
     Step(i32),
     Take {
         card: u64,
-        paste: bool,
+        shift: bool,
     },
     Pin(u64),
     Delete(u64),
@@ -417,7 +417,7 @@ impl<'a, Message: 'a> Hand<'a, Message> {
             Part::Body if modifiers.command() && leaf.pinned.is_some() => Touch::Lift(card),
             Part::Body => Touch::Take {
                 card,
-                paste: modifiers.shift(),
+                shift: modifiers.shift(),
             },
             Part::Pin => Touch::Pin(card),
             Part::Delete => Touch::Delete(card),

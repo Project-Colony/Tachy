@@ -43,11 +43,14 @@ enum Deed {
     /// Another way to join the lifted texts.
     Joint,
     /// Takes the raised card.
-    Take(How),
+    Take {
+        shift: bool,
+        plain: bool,
+    },
     /// Takes the card with this number, from 0.
     TakeAt {
         place: usize,
-        paste: bool,
+        shift: bool,
     },
     Pin,
     /// Moves a pinned card by this many places.
@@ -133,10 +136,10 @@ fn deed(event: Event, is_searching: bool, verbatim: bool) -> Option<Deed> {
             Named::PageDown => Some(Deed::Step(PAGE)),
             Named::Home => Some(Deed::First),
             Named::End => Some(Deed::Last),
-            Named::Enter if !repeat => Some(Deed::Take(How {
-                paste: modifiers.shift(),
+            Named::Enter if !repeat => Some(Deed::Take {
+                shift: modifiers.shift(),
                 plain: modifiers.command(),
-            })),
+            }),
             Named::Delete if modifiers.shift() && !repeat => Some(Deed::Delete),
             Named::Backspace if modifiers.command() => Some(Deed::EraseWord),
             Named::Backspace => Some(Deed::EraseLetter),
@@ -179,7 +182,7 @@ fn deed(event: Event, is_searching: bool, verbatim: bool) -> Option<Deed> {
         if alone || (modifiers - Modifiers::SHIFT) == Modifiers::ALT {
             return Some(Deed::TakeAt {
                 place,
-                paste: modifiers.shift(),
+                shift: modifiers.shift(),
             });
         }
     }
@@ -253,7 +256,7 @@ impl App {
             return Task::none();
         }
         // Enter would take the card, and the letters would be lost.
-        if matches!(deed, Deed::Take(_)) && self.is_about_to_edit() {
+        if matches!(deed, Deed::Take { .. }) && self.is_about_to_edit() {
             return Task::none();
         }
         let had_question = !self.about_to_delete.is_empty() && self.notice.is_some();
@@ -299,19 +302,22 @@ impl App {
                 self.change_joint();
                 Task::none()
             }
-            Deed::Take(how) => self.take_raised(how),
+            Deed::Take { shift, plain } => self.take_raised(How {
+                paste: self.pastes_with(shift),
+                plain,
+            }),
             // Nobody sees the numbers then.
             Deed::TakeAt { .. } if !self.lifted().is_empty() => {
                 self.say(Tone::Quiet, t("lift_digit").to_string());
                 Task::none()
             }
-            Deed::TakeAt { place, paste } => {
+            Deed::TakeAt { place, shift } => {
                 // The pinned cards have no number.
                 let place = self.deck.pins() + place;
                 if place < self.count() {
                     self.raise(place);
                     self.take(How {
-                        paste,
+                        paste: self.pastes_with(shift),
                         plain: false,
                     })
                 } else {
@@ -419,7 +425,7 @@ impl App {
                 name
             }),
             Some(Deed::EraseWord) => self.write_name(without_last_word),
-            Some(Deed::Take(_)) => return self.keep_name(),
+            Some(Deed::Take { .. }) => return self.keep_name(),
             Some(Deed::Escape) => self.naming = None,
             _ => {}
         }
@@ -430,7 +436,7 @@ impl App {
         match deed(event, false, false) {
             Some(Deed::Focus { forward }) => return focus::step(forward, Message::Focused),
             Some(Deed::Step(steps)) => self.step_forgetting(steps),
-            Some(Deed::Take(_)) => return self.forget(),
+            Some(Deed::Take { .. }) => return self.forget(),
             Some(Deed::Escape | Deed::Forget) => self.forgetting = None,
             _ => {}
         }
@@ -491,7 +497,7 @@ mod tests {
     fn the_top_row_takes_a_card_on_every_keyboard() {
         let first = Some(Deed::TakeAt {
             place: 0,
-            paste: false,
+            shift: false,
         });
         for is_french in [true, false] {
             let key = |modifiers| first_digit(is_french, modifiers);
@@ -502,7 +508,7 @@ mod tests {
                 deed(key(Modifiers::ALT | Modifiers::SHIFT), true, false),
                 Some(Deed::TakeAt {
                     place: 0,
-                    paste: true
+                    shift: true
                 })
             );
             // While searching, and with Shift, it writes what it writes.
@@ -551,7 +557,7 @@ mod tests {
         const NONE: Modifiers = Modifiers::empty();
         const CTRL: Modifiers = Modifiers::COMMAND;
         let named = |key, code, modifiers| press(Key::Named(key), code, modifiers, None);
-        let take = |paste, plain| Deed::Take(How { paste, plain });
+        let take = |shift, plain| Deed::Take { shift, plain };
         for (key, code, modifiers, expected) in [
             (Named::ArrowLeft, Code::ArrowLeft, NONE, Deed::Step(-1)),
             (Named::ArrowRight, Code::ArrowRight, NONE, Deed::Step(1)),

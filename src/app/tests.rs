@@ -201,6 +201,49 @@ fn a_card_goes_to_the_window_below_only_when_it_was_asked() {
 }
 
 #[test]
+fn enter_can_paste_and_shift_enter_copy() {
+    with_globals(|| {
+        let on_enter = || {
+            let mut app = app(demo::hand());
+            app.prefs.enter_pastes = true;
+            on_screen(app)
+        };
+        let pastes = |act: &dyn Fn(&mut Driver)| {
+            let mut driver = on_enter();
+            act(&mut driver);
+            driver.app.pastes
+        };
+        let enter = |modifiers| {
+            pastes(&|driver| {
+                driver.press(Key::Named(Named::Enter), Code::Enter, modifiers);
+            })
+        };
+        let digit = |modifiers| {
+            pastes(&|driver| {
+                driver.press(Key::Character("é".into()), Code::Digit2, modifiers);
+            })
+        };
+        assert!(enter(Modifiers::empty()) && enter(Modifiers::COMMAND));
+        assert!(!enter(Modifiers::SHIFT) && !enter(Modifiers::COMMAND | Modifiers::SHIFT));
+        assert!(digit(Modifiers::empty()) && digit(Modifiers::ALT));
+        assert!(!digit(Modifiers::ALT | Modifiers::SHIFT));
+        assert!(pastes(&|driver| driver.click(620.0, 420.0)));
+        // The button says that it copies.
+        assert!(!pastes(&|driver| {
+            let _ = driver.app.update(Message::Take { plain: false });
+        }));
+
+        assert_eq!(words(&on_enter().app), t("hint_paste_first"));
+        // Where nothing can be pasted, the setting changes nothing.
+        let mut driver = on_enter();
+        driver.app.can_paste = false;
+        assert_eq!(words(&driver.app), t("hint_copy"));
+        driver.press(Key::Named(Named::Enter), Code::Enter, Modifiers::empty());
+        assert!(!driver.app.pastes);
+    });
+}
+
+#[test]
 fn a_card_that_cannot_be_taken_keeps_the_hand_open_and_says_why() {
     with_globals(|| {
         let mut driver = on_screen(app(demo::hand()));
