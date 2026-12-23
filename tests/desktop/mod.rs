@@ -186,6 +186,17 @@ impl Desktop {
         reader.read_to_end(&mut bytes).unwrap();
         bytes
     }
+
+    /// A program that asks for a type and reads nothing of it, for as long as this
+    /// lives.
+    pub fn ask_and_never_read(&self, mime_type: &str) -> std::io::PipeReader {
+        let (reader, writer) = std::io::pipe().unwrap();
+        match &self.state().selection {
+            Selection::Program(source) => source.send(mime_type, &writer),
+            _ => panic!("Tachy offers nothing"),
+        }
+        reader
+    }
 }
 
 impl State {

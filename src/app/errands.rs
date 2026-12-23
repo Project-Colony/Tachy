@@ -4,7 +4,11 @@
 use super::deck::{Detail, READY, Small};
 use super::lift::Joint;
 use super::programs::Errand;
+#[cfg(target_os = "linux")]
+use super::programs::copy_command;
 use super::{Message, close_up};
+#[cfg(target_os = "linux")]
+use super::{Notice, Tone};
 #[cfg(target_os = "linux")]
 use crate::desktop::hand_over::Gift;
 use crate::engine::change::Change;
@@ -171,7 +175,7 @@ fn detail(history: &History, id: CardId) -> Option<Detail> {
     })
 }
 
-pub fn small(file: &[u8]) -> Option<Small> {
+fn small(file: &[u8]) -> Option<Small> {
     let picture = image::load_from_memory(file).ok()?.into_rgba8();
     let (width, height) = picture.dimensions();
     Some(Small {
@@ -336,7 +340,7 @@ fn language() -> &'static str {
 /// The command that installs tesseract here. `None` when nobody knows it.
 #[cfg(target_os = "linux")]
 pub fn how_to_install_a_reader() -> Option<String> {
-    crate::engine::reader::install_command(language())
+    crate::engine::reader::install_command(language(), true)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -349,15 +353,29 @@ pub fn how_to_install_a_reader() -> Option<String> {
 pub fn read_text(places: &Places, card: CardId, tesseract: PathBuf, leash: Leash) -> Task<Message> {
     use crate::engine::reader::{self, Unread};
     let places = places.clone();
-    background::run(move || {
-        let read = |picture: Content| match picture {
-            Content::Picture { mime_type, bytes } => {
-                reader::read(&tesseract, &mime_type, bytes, language(), &leash)
-            }
-            _ => Err(Unread::NoPicture),
+    let read = move |leash: &Leash| {
+        let refuse = |words: String| Notice {
+            words,
+            tone: Tone::Warning,
+            actions: Vec::new(),
         };
-        let text = content_of(&places, card)
-            .and_then(|picture| read(picture).map_err(|reason| wording::unread(&reason)));
+        let content = content_of(&places, card).map_err(refuse)?;
+        let Content::Picture { mime_type, bytes } = content else {
+            return Err(refuse(wording::unread(&Unread::NoPicture)));
+        };
+        let text = reader::read(&tesseract, &mime_type, bytes, language(), leash);
+        text.map_err(|reason| {
+            let command = (reason == Unread::NoLanguage)
+                .then(|| reader::install_command(language(), false))
+                .flatten();
+            Notice {
+                actions: Vec::from_iter(command.map(copy_command)),
+                ..refuse(wording::unread(&reason))
+            }
+        })
+    };
+    background::run(move || {
+        let text = read(&leash);
         Message::HasRead((!leash.is_stopped()).then_some(text))
     })
 }
@@ -400,7 +418,7 @@ fn gift(
     cards: &[(CardId, String)],
     tools: Tools,
 ) -> Result<Gift, String> {
-    use crate::engine::{outbox, picture};
+    use crate::engine::picture;
     let missing = || t("lift_no_file").to_string();
     let mut files = FileList::default();
     let mut made = Vec::new();
@@ -426,12 +444,8 @@ fn gift(
             (_, Content::Picture { mime_type, bytes }) => (picture::extension(&mime_type), bytes),
             (_, Content::Text(text)) => ("txt", text),
         };
-        let name = format!("{}.{extension}", save::file_name(name, extension));
-        let file = outbox::write(places, &name, &bytes).map_err(|error| {
-            made.iter().for_each(|file: &PathBuf| outbox::remove(file));
-            t_with("save_failed", &[("reason", &wording::unwritten(&error))])
-        })?;
-        made.push(file);
+        let name = save::file_name(name, extension);
+        made.push((format!("{name}.{extension}"), bytes));
     }
     if errand == Errand::Show {
         let files = files.into_addresses();
@@ -439,12 +453,8 @@ fn gift(
             .then_some(Gift::Show(files))
             .ok_or_else(missing);
     }
-    let files: Vec<PathBuf> = files
-        .paths()
-        .flatten()
-        .chain(made.iter().cloned())
-        .collect();
-    if files.is_empty() {
+    let files: Vec<PathBuf> = files.paths().flatten().collect();
+    if files.is_empty() && made.is_empty() {
         return Err(missing());
     }
     Ok(Gift::Send {

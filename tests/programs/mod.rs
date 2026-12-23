@@ -175,6 +175,37 @@ fn a_picture_for_tetrapod_is_a_file_for_as_long_as_it_needs_it() {
     assert!(world.outbox().is_empty());
 }
 
+/// Only the files that Tetrapod gets are written.
+#[test]
+fn a_key_that_is_pressed_twice_sends_once_and_leaves_no_other_file() {
+    let world = World::new();
+    world.install("bin/tetrapod", "shift 2; echo \"$#\" >> \"$HOME/sent\"");
+    let hand = world.open_on(&png(2000, 1500));
+    world.press_with_control(screen::D);
+    world.press_with_control(screen::D);
+    ends_well(hand);
+    assert_eq!(world.written("sent"), b"1\n");
+    assert_eq!(world.outbox().len(), 1);
+}
+
+#[test]
+fn a_hand_without_a_daemon_removes_the_files_of_another_day() {
+    let mut world = World::new();
+    world.install("bin/tetrapod", "exit 0");
+    let hand = world.open_on(&png(40, 30));
+    world.stop();
+    world.press_with_control(screen::D);
+    ends_well(hand);
+    let outbox = world.outbox();
+    assert_eq!(outbox.len(), 1);
+    let folder = fs::File::open(outbox[0].parent().unwrap()).unwrap();
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(4000);
+    folder.set_modified(long_ago).unwrap();
+    let hand = world.open_hand();
+    world.close(hand);
+    assert!(world.outbox().is_empty());
+}
+
 #[test]
 fn lifted_cards_go_to_tetrapod_together() {
     let world = World::new();

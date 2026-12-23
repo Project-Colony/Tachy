@@ -115,20 +115,37 @@ fn the_formatting_of_a_spreadsheet_is_whole() {
 
 impl World {
     fn next(&self) -> Result<Status, Refusal> {
-        control::ask(&self.places, Request::Next)
+        control::ask(&self.places, Request::Next { plain: false })
     }
 
-    /// What was on the clipboard at each paste, in order.
-    fn pasted(&self) -> Vec<String> {
-        self.hyprland.pasted.lock().unwrap().clone()
+    /// Makes a pile of these cards, whose first one a `next` pastes.
+    fn pile_to_paste(&self, cards: &[CardId]) -> Status {
+        self.ask(Request::Pile {
+            cards: cards.to_vec(),
+            plain: false,
+            pastes: true,
+        })
+    }
+
+    /// What was on the clipboard at each of these pastes, in order.
+    fn pasted(&self, count: usize) -> Vec<String> {
+        until("everything is pasted", || {
+            let pasted = self.hyprland.pasted.lock().unwrap();
+            (pasted.len() >= count).then(|| pasted.clone())
+        })
     }
 
     /// From now on, each shortcut that Tachy sends reads the clipboard as a window
     /// does: a moment later.
     fn read_what_is_pasted(&self) {
+        self.read_what_is_pasted_after(60);
+    }
+
+    /// The same with a window that is busy for so many milliseconds.
+    fn read_what_is_pasted_after(&self, busy: u64) {
         let desktop = self.desktop.clone();
         *self.hyprland.pastes.lock().unwrap() = Some(Box::new(move || {
-            thread::sleep(Duration::from_millis(60));
+            thread::sleep(Duration::from_millis(busy));
             let text = desktop.paste_any();
             String::from_utf8_lossy(&text).into_owned()
         }));
@@ -162,7 +179,7 @@ fn a_pile_is_pasted_in_the_order_of_the_copies() {
         .map(|_| world.next().unwrap().pile.map(|pile| pile.left))
         .collect();
     assert_eq!(lefts, [Some(2), Some(1), None]);
-    assert_eq!(world.pasted(), ["one", "two", "one"]);
+    assert_eq!(world.pasted(3), ["one", "two", "one"]);
     assert_eq!(world.next(), Err(Refusal::NoPile));
     assert_eq!(
         world.desktop.paste(TEXT),
@@ -175,27 +192,112 @@ fn a_pile_is_pasted_in_the_order_of_the_copies() {
 }
 
 #[test]
-fn two_quick_orders_paste_two_cards() {
+fn quick_orders_wait_until_the_window_has_read_each_card() {
+    for busy in [60, 400, 1000] {
+        let world = World::new();
+        world.hyprland.focus("firefox", std::process::id());
+        world.read_what_is_pasted_after(busy);
+        let cards = ["one", "two", "three"].map(|word| world.copy(text(word)).id);
+        let status = world.pile_to_paste(&cards);
+        assert_eq!(status.on_clipboard, Some(cards[0]), "ready for Ctrl+V too");
+        thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| world.next().unwrap());
+                thread::sleep(Duration::from_millis(15));
+            }
+        });
+        assert_eq!(world.pasted(3), ["one", "two", "three"], "{busy} ms");
+    }
+}
+
+/// As Wine does: it takes each copy at once, and pastes that.
+#[test]
+fn a_window_that_never_asks_does_not_hold_the_pile() {
+    let world = World::new();
+    world.hyprland.focus("game.exe", std::process::id());
+    let cards = ["one", "two"].map(|word| world.copy(text(word)).id);
+    world.pile_to_paste(&cards);
+    let start = Instant::now();
+    world.next().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(1), "nobody waits");
+    let pile = world.ask(Request::Status).pile.unwrap();
+    assert_eq!((pile.left, pile.next), (1, Some(cards[1])));
+    world.next().unwrap();
+    assert_eq!(world.ask(Request::Status).pile, None);
+}
+
+#[test]
+fn a_program_that_never_reads_holds_no_other() {
+    let world = World::new();
+    let large = "x".repeat(2_000_000);
+    let card = world.copy(text(&large));
+    world.copy(text("newer"));
+    world.ask(Request::Take(card.id));
+    let _stuck = world.desktop.ask_and_never_read(TEXT);
+    assert_eq!(world.desktop.paste(TEXT).len(), large.len());
+}
+
+#[test]
+fn a_pile_is_pasted_without_its_formatting_on_demand() {
+    let world = World::new();
+    let cards = ["one", "two", "three"]
+        .map(|word| world.copy(formatted(word, &format!("<b>{word}</b>"))).id);
+    let has_html = |world: &World| {
+        let types = world.desktop.offered().unwrap();
+        types.iter().any(|name| name == HTML)
+    };
+    world.hyprland.focus("firefox", std::process::id());
+    world.pile_to_paste(&cards);
+    assert!(has_html(&world));
+    control::ask(&world.places, Request::Next { plain: true }).unwrap();
+    assert!(!has_html(&world));
+    world.next().unwrap();
+    assert_eq!(world.desktop.paste(HTML), b"<b>two</b>");
+    world.ask(Request::EndPile);
+
+    world.ask(Request::Pile {
+        cards: cards.to_vec(),
+        plain: true,
+        pastes: false,
+    });
+    for word in ["one", "two", "three"] {
+        assert!(!has_html(&world));
+        assert_eq!(world.desktop.paste(TEXT), word.as_bytes());
+        let _ = world.next();
+    }
+}
+
+/// Three copies wait already when the user chooses other cards in the hand.
+#[test]
+fn cards_that_are_chosen_join_the_pile_that_is_open() {
     let world = World::new();
     world.hyprland.focus("firefox", std::process::id());
     world.read_what_is_pasted();
-    let cards = ["one", "two", "three"].map(|word| world.copy(text(word)).id);
-    let status = world.ask(Request::Pile(cards.to_vec()));
-    assert_eq!(status.on_clipboard, Some(cards[0]), "ready for Ctrl+V too");
-    thread::scope(|scope| {
-        for _ in 0..3 {
-            scope.spawn(|| world.next().unwrap());
-            thread::sleep(Duration::from_millis(15));
-        }
+    let old = ["old", "older"].map(|word| world.copy(text(word)).id);
+    world.ask(Request::Collect);
+    world.copy(text("one"));
+    world.copy(text("two"));
+    let offers = world.desktop.offers();
+    let status = world.ask(Request::Pile {
+        cards: old.to_vec(),
+        plain: false,
+        pastes: false,
     });
-    assert_eq!(world.pasted(), ["one", "two", "three"]);
+    let pile = status.pile.unwrap();
+    assert_eq!((pile.left, pile.collects), (4, true));
+    assert_eq!(world.desktop.offers(), offers, "the clipboard stays");
+    world.copy(text("three"));
+    for _ in 0..5 {
+        world.next().unwrap();
+    }
+    assert_eq!(world.pasted(5), ["one", "two", "old", "older", "three"]);
 }
 
 #[test]
 fn a_window_that_is_gone_holds_the_pile() {
     let world = World::new();
     let cards = ["one", "two"].map(|word| world.copy(text(word)).id);
-    world.ask(Request::Pile(cards.to_vec()));
+    world.pile_to_paste(&cards);
     // Nothing has the keyboard.
     assert_eq!(world.next(), Err(Refusal::NoWindow));
     // The window closes while the card is on its way.
@@ -208,13 +310,13 @@ fn a_window_that_is_gone_holds_the_pile() {
     world.read_what_is_pasted();
     world.next().unwrap();
     world.next().unwrap();
-    assert_eq!(world.pasted(), ["one", "two"]);
+    assert_eq!(world.pasted(2), ["one", "two"]);
 
     // One step back, after the end too.
     let pile = world.ask(Request::Back).pile.unwrap();
     assert_eq!((pile.left, pile.next), (1, Some(cards[1])));
     world.next().unwrap();
-    assert_eq!(world.pasted(), ["one", "two", "two"]);
+    assert_eq!(world.pasted(3), ["one", "two", "two"]);
 }
 
 #[test]
@@ -273,7 +375,7 @@ fn a_slow_copy_keeps_its_place_in_the_pile() {
     });
     world.next().unwrap();
     world.next().unwrap();
-    assert_eq!(world.pasted(), ["slow", "quick"]);
+    assert_eq!(world.pasted(2), ["slow", "quick"]);
 }
 
 #[test]
@@ -285,11 +387,15 @@ fn elsewhere_the_pile_only_fills_the_clipboard() {
         daemon.env("XDG_CURRENT_DESKTOP", "sway");
     });
     let cards = ["one", "two"].map(|word| world.copy(text(word)).id);
-    world.ask(Request::Pile(cards.to_vec()));
-    for word in ["one", "two"] {
-        world.next().unwrap();
-        assert_eq!(world.desktop.paste_any(), word.as_bytes());
-    }
+    // The first one is there, and the user pastes it.
+    world.ask(Request::Pile {
+        cards: cards.to_vec(),
+        plain: false,
+        pastes: false,
+    });
+    assert_eq!(world.desktop.paste_any(), b"one");
+    world.next().unwrap();
+    assert_eq!(world.desktop.paste_any(), b"two");
     assert_eq!(world.next(), Err(Refusal::NoPile));
 }
 
@@ -349,7 +455,7 @@ fn a_tab_shows_the_pile_for_as_long_as_there_is_one() {
 
     // The next pile has one too, even right after.
     let card = world.cards()[0].id;
-    world.ask(Request::Pile(vec![card, card]));
+    world.pile_to_paste(&[card, card]);
     until("the tab is back", || world.hand());
     world.ask(Request::EndPile);
     world.ask(Request::Collect);
@@ -432,6 +538,54 @@ fn a_text_and_a_picture_become_a_pile_from_the_hand() {
     assert_eq!((pile.left, pile.collects), (1, false));
     world.next().unwrap();
     assert_eq!(world.desktop.paste_any(), b"one");
+}
+
+/// Without a line in the configuration of the desktop.
+#[test]
+fn a_pile_is_made_and_pasted_with_the_hand_alone() {
+    let world = World::new();
+    world.hyprland.focus("firefox", std::process::id());
+    world.read_what_is_pasted();
+    for word in ["three", "two"] {
+        world.copy(text(word));
+    }
+    world.copy(vec![("image/png", bytes(png(20, 20)))]);
+    world.copy(text("newer"));
+    let hand = world.open_hand();
+    world.press(screen::RIGHT, true);
+    world.press(screen::RIGHT, true);
+    world.press(screen::ENTER, false);
+    ends_well(hand);
+    // The user pastes this one.
+    assert_eq!(world.desktop.paste("image/png"), png(20, 20));
+    assert!(world.hyprland.orders.lock().unwrap().is_empty());
+    assert_eq!(world.ask(Request::Status).pile.unwrap().left, 2);
+    for (word, left) in [("two", Some(1)), ("three", None)] {
+        let hand = world.open_hand();
+        // It has to hear of the pile.
+        thread::sleep(LATER);
+        world.press_with_control(screen::N);
+        ends_well(hand);
+        assert_eq!(world.pasted(1).pop().unwrap(), word);
+        world.hyprland.pasted.lock().unwrap().clear();
+        let pile = world.ask(Request::Status).pile;
+        assert_eq!(pile.map(|pile| pile.left), left);
+    }
+}
+
+/// The hand and the tab name the shortcut from then on.
+#[test]
+fn the_shortcut_of_the_next_card_is_known_once_it_was_used() {
+    use tachy::engine::places::Known;
+    let world = World::new();
+    let run = |arguments: &[&str]| {
+        let mut command = world.command("next");
+        command.args(arguments).output().unwrap()
+    };
+    run(&[]);
+    assert!(!world.places.knows(Known::NextShortcut), "from a terminal");
+    run(&["--notify"]);
+    assert!(world.places.knows(Known::NextShortcut));
 }
 
 #[test]

@@ -20,6 +20,8 @@ const TWICE: Duration = Duration::from_millis(150);
 struct Item {
     /// `None` while the copy is being read.
     card: Option<CardId>,
+    /// It is pasted without the formatting of its text.
+    is_plain: bool,
     /// The number of the copy, and when it came.
     #[serde(skip)]
     copy: Option<(u64, Instant)>,
@@ -41,7 +43,10 @@ pub struct Pile {
 /// What comes next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Next {
-    Card(CardId),
+    Card {
+        card: CardId,
+        is_plain: bool,
+    },
     /// Its program is still sending it.
     Coming,
     Nothing,
@@ -60,16 +65,24 @@ impl Pile {
     }
 
     /// One of cards that were chosen.
-    pub fn of(cards: &[CardId], now: i64) -> Self {
-        let item = |card: &CardId| Item {
-            card: Some(*card),
-            copy: None,
-        };
-        Self {
-            items: cards.iter().map(item).collect(),
+    pub fn of(cards: &[CardId], is_plain: bool, now: i64) -> Self {
+        let mut pile = Self {
             collects: false,
             ..Self::collecting(now)
-        }
+        };
+        pile.add(cards, is_plain, now);
+        pile
+    }
+
+    /// Cards that were chosen come after those that wait already.
+    pub fn add(&mut self, cards: &[CardId], is_plain: bool, now: i64) {
+        let item = |card: &CardId| Item {
+            card: Some(*card),
+            is_plain,
+            copy: None,
+        };
+        self.items.extend(cards.iter().map(item));
+        self.touch(now);
     }
 
     pub fn collects(&self) -> bool {
@@ -94,6 +107,7 @@ impl Pile {
         if self.collects {
             self.items.push(Item {
                 card: None,
+                is_plain: false,
                 copy: Some((number, Instant::now())),
             });
         }
@@ -145,11 +159,13 @@ impl Pile {
     }
 
     pub fn next(&self, has: impl Fn(CardId) -> bool) -> Next {
-        match self.place(&has).map(|place| self.items[place].card) {
-            None => Next::Nothing,
-            Some(None) => Next::Coming,
-            Some(Some(card)) => Next::Card(card),
-        }
+        let Some(item) = self.place(&has).map(|place| &self.items[place]) else {
+            return Next::Nothing;
+        };
+        item.card.map_or(Next::Coming, |card| Next::Card {
+            card,
+            is_plain: item.is_plain,
+        })
     }
 
     /// How many are left to paste.
@@ -235,10 +251,17 @@ mod tests {
         numbers.iter().map(|number| CardId(*number)).collect()
     }
 
+    fn next(card: i64) -> Next {
+        Next::Card {
+            card: CardId(card),
+            is_plain: false,
+        }
+    }
+
     /// Pastes to the end.
     fn dealt(mut pile: Pile, has: impl Fn(CardId) -> bool) -> Vec<i64> {
         let mut numbers = Vec::new();
-        while let Next::Card(card) = pile.next(&has) {
+        while let Next::Card { card, .. } = pile.next(&has) {
             pile.deal(card, &has, 0);
             numbers.push(card.number());
         }
@@ -282,7 +305,7 @@ mod tests {
             pile.leave_out(&reason, 9);
         }
         assert_eq!((pile.left_out(), pile.until()), (2, 9 + LIFE));
-        let mut chosen = Pile::of(&cards(&[1]), 0);
+        let mut chosen = Pile::of(&cards(&[1]), false, 0);
         chosen.leave_out(&NotKept::Secret, 9);
         chosen.expect(1);
         assert_eq!((chosen.left_out(), chosen.left(all)), (0, 1));
@@ -290,27 +313,46 @@ mod tests {
 
     #[test]
     fn a_step_back_gives_the_last_one_again_even_at_the_end() {
-        let mut pile = Pile::of(&cards(&[1, 2, 3]), 0);
+        let mut pile = Pile::of(&cards(&[1, 2, 3]), false, 0);
         assert!(!pile.step_back(all, 0));
         for card in cards(&[1, 2, 3]) {
             pile.deal(card, all, 0);
         }
         assert!(pile.is_over(all));
         assert!(pile.step_back(all, 5));
-        assert_eq!(pile.next(all), Next::Card(CardId(3)));
+        assert_eq!(pile.next(all), next(3));
         assert!(!pile.is_over(all));
         // The one that would be next is not the one that was pasted.
         pile.deal(CardId(1), all, 0);
-        assert_eq!(pile.next(all), Next::Card(CardId(3)));
+        assert_eq!(pile.next(all), next(3));
     }
 
     #[test]
     fn a_card_that_is_gone_is_passed_over() {
         let without_two = |card: CardId| card.number() != 2;
-        let pile = Pile::of(&cards(&[2, 1, 2, 3, 2]), 0);
+        let pile = Pile::of(&cards(&[2, 1, 2, 3, 2]), false, 0);
         assert_eq!(pile.left(without_two), 2);
         assert_eq!(dealt(pile.clone(), without_two), [1, 3]);
         assert_eq!(dealt(pile, all), [2, 1, 2, 3, 2], "it came back");
+    }
+
+    #[test]
+    fn chosen_cards_join_a_pile_that_collects() {
+        let mut pile = Pile::collecting(0);
+        pile.expect(1);
+        pile.arrived(1, Some(CardId(1)), 0);
+        pile.add(&cards(&[7, 8]), true, 50);
+        assert_eq!((pile.left(all), pile.until()), (3, 50 + LIFE));
+        pile.expect(2);
+        pile.arrived(2, Some(CardId(2)), 50);
+        assert_eq!(pile.next(all), next(1), "as it was copied");
+        pile.deal(CardId(1), all, 50);
+        let plain = Next::Card {
+            card: CardId(7),
+            is_plain: true,
+        };
+        assert_eq!(pile.next(all), plain);
+        assert_eq!(dealt(pile, all), [7, 8, 2]);
     }
 
     #[test]

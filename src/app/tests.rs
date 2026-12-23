@@ -10,6 +10,7 @@ use super::{App, Edit, HISTORY, How, Message, Tone, Turn, Wanted};
 use crate::engine::StorageProblem;
 use crate::engine::control::{Became, HiddenCard, LastCopy, NotKept, Refusal, Request, Status};
 use crate::engine::history;
+use crate::engine::places::Known;
 use crate::engine::search::Words;
 use crate::engine::service::State as Service;
 use crate::engine::{Card, Places};
@@ -285,7 +286,7 @@ fn a_daemon_that_does_not_know_a_request_can_be_restarted() {
         let refused = Message::Answered(Request::Skip, Err(old));
         let line = with(app(demo::hand()), [refused]).state_line();
         assert!(line.words.contains("0.1.0"), "{}", line.words);
-        assert!(matches!(line.action, Some((_, Message::Restart))));
+        assert!(matches!(line.actions[..], [(_, Message::Restart)]));
     });
 }
 
@@ -458,7 +459,7 @@ fn the_line_says_what_goes_on_and_offers_what_can_be_done() {
             let app = with(app(demo::hand()), [Message::Heard(Ok(current(status)))]);
             app.state_line()
         };
-        let asks = |status: Status| match line(status).action {
+        let asks = |status: Status| match line(status).actions.pop() {
             Some((_, Message::Ask(request))) => Some(request),
             _ => None,
         };
@@ -532,7 +533,7 @@ fn a_daemon_that_does_not_follow_any_more_is_found_out() {
         assert_eq!(absent(&hand).unwrap().0, t("absent_behind"));
         let line = hand.state_line();
         assert_eq!(line.words, t("state_behind"));
-        assert!(matches!(line.action, Some((_, Message::Restart))));
+        assert!(matches!(line.actions[..], [(_, Message::Restart)]));
 
         let hand = with(hand, [Message::Restart]);
         assert_eq!(words(&hand), t("state_restarting"));
@@ -581,7 +582,7 @@ fn cards_that_cannot_be_read_can_be_asked_for_again() {
         let mut driver = on_screen(with(opening(OVERLAY), broken()));
         assert!(!driver.app.shows_steps(), "there may be cards");
         assert_eq!(words(&driver.app), t("state_unread"));
-        assert!(driver.app.state_line().action.is_some());
+        assert!(driver.app.state_line().actions.len() == 1);
         driver.named(Named::Enter, Code::Enter);
         assert_eq!(driver.app.reading, super::Reading::Coming);
         let app = with(driver.app, [Message::Read(Ok(Some(demo::hand())))]);
@@ -666,16 +667,17 @@ fn the_shortcut_is_proposed_until_its_line_is_copied() {
     with_globals(|| {
         let folder = tempfile::tempdir().unwrap();
         let places = Places::new(folder.path().join("data"), None);
-        assert!(!places.has_shortcut());
+        assert!(!places.knows(Known::Shortcut));
         let mut app = app(demo::hand());
         app.places = Some(places.clone());
         app.lacks_shortcut = true;
         let line = app.state_line();
         assert_eq!(line.words, t("state_no_shortcut"));
-        let (_, copy) = line.action.unwrap();
+        let (_, copy) = line.actions[0].clone();
         let app = with(app, [copy, Message::DismissNotice]);
         assert_eq!(words(&app), t("hint_paste"));
-        assert!(places.has_shortcut(), "and it is not proposed next time");
+        let is_known = places.knows(Known::Shortcut);
+        assert!(is_known, "and it is not proposed next time");
     });
 }
 
@@ -819,7 +821,10 @@ fn a_change_is_saved_at_once_and_a_broken_file_is_left_alone() {
 #[cfg(target_os = "linux")]
 mod with_a_daemon {
     use super::*;
-    use crate::engine::control;
+    use crate::engine::card::Draft;
+    use crate::engine::files::FileList;
+    use crate::engine::history::Home;
+    use crate::engine::{CardId, History, Settings, control};
     use iced::Task;
     use iced::futures::StreamExt;
     use iced::futures::executor::block_on;
@@ -934,6 +939,110 @@ mod with_a_daemon {
                 assert_eq!(run(&mut app, task), ends, "{expected:?}");
                 assert_eq!(asked.lock().unwrap().drain(..).next(), Some(expected));
             }
+        });
+    }
+
+    /// A history of these copies, and the hand that shows them. The first two are
+    /// lifted, and the last one is seen from close.
+    fn beside_two_lifted(places: &Places, seen: Draft) -> (App, Vec<CardId>) {
+        let mut history = History::open(places, Home::Disk).unwrap();
+        let limits = Settings::default().limits();
+        let texts = ["one", "two"].map(|text| Draft::of_text(text.into()));
+        let ids: Vec<CardId> = (texts.into_iter().chain([seen]))
+            .map(|draft| {
+                let arrival = history.arrival();
+                history.add(&draft, arrival, &limits).unwrap()
+            })
+            .collect();
+        let mut app = app(history.cards().unwrap());
+        app.places = Some(places.clone());
+        for card in &ids {
+            let _ = app.go_to(app.place_of(card.number() as u64).unwrap());
+            if card != &ids[2] {
+                let _ = app.lift_raised();
+            }
+        }
+        let _ = app.look_closer();
+        (app, ids)
+    }
+
+    #[test]
+    fn the_buttons_of_a_card_that_is_not_lifted_are_for_it_alone() {
+        use crate::app::programs::Errand;
+        use crate::desktop::hand_over::Gift;
+        with_globals(|| {
+            let folder = tempfile::tempdir().unwrap();
+            let places = Places::new(folder.path().join("data"), Some(folder.path().into()));
+            let asked = daemon(&places, Ok(Status::default()));
+            let draft = || Draft::of_text(b"secret of nobody else".to_vec());
+            let (_, ids) = beside_two_lifted(&places, draft());
+            let seen = ids[2];
+            let enter = |modifiers| {
+                Message::Key(keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::Enter),
+                    modified_key: Key::Named(Named::Enter),
+                    physical_key: Physical::Code(Code::Enter),
+                    location: Location::Standard,
+                    modifiers,
+                    text: None,
+                    repeat: false,
+                })
+            };
+            for (message, expected) in [
+                (Message::Take { plain: false }, Request::Take(seen)),
+                (Message::Take { plain: true }, Request::TakePlain(seen)),
+                // The keys that the buttons name.
+                (enter(Modifiers::empty()), Request::Take(seen)),
+                (enter(Modifiers::COMMAND), Request::TakePlain(seen)),
+                (
+                    Message::Touch(crate::ui::hand::Touch::Pin(seen.number() as u64)),
+                    Request::Pin(vec![seen]),
+                ),
+                (
+                    Message::Touch(crate::ui::hand::Touch::Delete(seen.number() as u64)),
+                    Request::Delete(vec![seen]),
+                ),
+            ] {
+                let (mut app, _) = beside_two_lifted(&places, draft());
+                assert_eq!(
+                    words(&app),
+                    "Entrée copie cette carte seule. 2 cartes choisies attendent"
+                );
+                let task = app.update(message);
+                assert!(app.joined.is_none(), "{expected:?}");
+                run(&mut app, task);
+                assert_eq!(asked.lock().unwrap().drain(..).next(), Some(expected));
+            }
+
+            // What another device would get.
+            let send = |lifts_it_too: bool| {
+                let (mut app, _) = beside_two_lifted(&places, draft());
+                app.tools.tetrapod = Some("/t".into());
+                if lifts_it_too {
+                    let _ = app.lift_raised();
+                }
+                let task = app.update(Message::Errand(Errand::Send));
+                assert!(run(&mut app, task));
+                let Some(Gift::Send { made, .. }) = app.ending().gift.take() else {
+                    panic!("nothing is sent");
+                };
+                let texts = made
+                    .into_iter()
+                    .map(|(_, bytes)| String::from_utf8(bytes).unwrap());
+                texts.collect::<Vec<_>>()
+            };
+            assert_eq!(send(false), ["secret of nobody else"]);
+            assert_eq!(send(true), ["one", "two", "secret of nobody else"]);
+
+            // Its files, although the lifted cards are texts.
+            let address = format!("file://{}", folder.path().join("data").display());
+            let list = FileList::from_uri_list(address.as_bytes());
+            let (mut app, _) = beside_two_lifted(&places, Draft::of_files(list));
+            app.tools.has_file_manager = true;
+            let task = app.update(Message::Errand(Errand::Show));
+            assert!(run(&mut app, task));
+            let gift = app.ending().gift.take();
+            assert!(matches!(gift, Some(Gift::Show(files)) if files == [address]));
         });
     }
 }

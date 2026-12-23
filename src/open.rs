@@ -3,6 +3,7 @@
 use crate::app::{self, App, Ending, Message, Setup, SharedEnding, Surface};
 use crate::desktop::alone::{self, Claim};
 use crate::engine::Places;
+use crate::engine::places::Known;
 use crate::i18n::t;
 use crate::{NAME, background, cli, logging};
 #[cfg(target_os = "linux")]
@@ -10,7 +11,7 @@ use crate::{
     desktop::backdrop::{Backdrop, Veil},
     desktop::{hand_over, notification, overlay},
     engine::control::{self, Request},
-    engine::{clipboard, daemon::Stop, paste::Target},
+    engine::{clipboard, daemon::Stop, outbox, paste::Target},
     wording,
 };
 use iced::{Size, Task};
@@ -83,7 +84,7 @@ pub fn hand(by_shortcut: bool, started: Instant) -> ExitCode {
         return refuse(t("hand_cannot_open"));
     }
     if let Some(places) = places.as_ref().filter(|_| by_shortcut) {
-        places.remember_shortcut();
+        places.remember(Known::Shortcut);
     }
     let ending = std::mem::take(&mut *ending.lock().unwrap_or_else(PoisonError::into_inner));
     around.finish(ending, places.as_ref());
@@ -235,8 +236,12 @@ impl Around {
 
     fn finish(self, ending: Ending, places: Option<&Places>) {
         drop(self.backdrop);
+        if let Some(places) = places {
+            // No daemon has to run for the files of another day to go.
+            outbox::clean(places, false);
+        }
         if let Some(places) = places.filter(|_| ending.deals)
-            && let Err(refusal) = control::ask(places, Request::Next)
+            && let Err(refusal) = control::ask(places, Request::Next { plain: false })
         {
             tracing::warn!("the first card of the pile is not pasted: {refusal:?}");
             notification::show(wording::refusal(&refusal));
@@ -254,9 +259,9 @@ impl Around {
             notification::show(t("open_failed").to_string());
         }
         // It can last as long as the other program.
-        let gift = ending.gift.map(|gift| {
+        let gift = ending.gift.zip(places.cloned()).map(|(gift, places)| {
             thread::spawn(move || {
-                if let Err(words) = gift.give() {
+                if let Err(words) = gift.give(&places) {
                     notification::show(words);
                 }
             })

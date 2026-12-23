@@ -2,8 +2,8 @@
 //! folder of the session, which is memory, and nobody else can read them.
 //!
 //! A Tetrapod that runs already takes the names of the files and answers at once:
-//! nothing says when it has sent them. They stay for an hour then, and the daemon
-//! removes them.
+//! nothing says when it has sent them. They stay for an hour then. The daemon removes
+//! them, or the next hand when no daemon runs.
 
 use super::places::{Places, create_private_file, create_private_folder_of};
 use std::fs;

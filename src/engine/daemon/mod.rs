@@ -72,6 +72,8 @@ enum Event {
         result: Result<(), Refusal>,
         asker: Asker,
     },
+    /// The window has read it, so that another card can take its place.
+    Taken,
 }
 
 /// Whoever waits for an answer.

@@ -87,14 +87,14 @@ fn languages(list: &str, first: &str) -> Vec<String> {
     languages.map(str::to_string).collect()
 }
 
-/// The command that installs tesseract with a language, on the distributions that
-/// are known.
-pub fn install_command(language: &str) -> Option<String> {
+/// The command that installs a language of tesseract, and tesseract itself when it
+/// is missing, on the distributions that are known.
+pub fn install_command(language: &str, with_tesseract: bool) -> Option<String> {
     let release = std::fs::read_to_string("/etc/os-release").ok()?;
-    install_command_for(&release, language)
+    install_command_for(&release, language, with_tesseract)
 }
 
-fn install_command_for(release: &str, language: &str) -> Option<String> {
+fn install_command_for(release: &str, language: &str, with_tesseract: bool) -> Option<String> {
     let value = |key: &str| {
         let mut lines = release.lines();
         let value = lines.find_map(|line| line.strip_prefix(key)?.strip_prefix('='));
@@ -103,13 +103,18 @@ fn install_command_for(release: &str, language: &str) -> Option<String> {
     // The distribution itself, then those that it comes from.
     let known = std::iter::once(value("ID")).chain(value("ID_LIKE").split_whitespace());
     let mut commands = known.filter_map(|id| {
-        let (command, data) = match id {
-            "arch" => ("sudo pacman -S tesseract", "tesseract-data-"),
-            "debian" | "ubuntu" => ("sudo apt install tesseract-ocr", "tesseract-ocr-"),
-            "fedora" => ("sudo dnf install tesseract", "tesseract-langpack-"),
+        let (install, program, data) = match id {
+            "arch" => ("sudo pacman -S", "tesseract", "tesseract-data-"),
+            "debian" | "ubuntu" => ("sudo apt install", "tesseract-ocr", "tesseract-ocr-"),
+            "fedora" => ("sudo dnf install", "tesseract", "tesseract-langpack-"),
             _ => return None,
         };
-        Some(format!("{command} {data}{language}"))
+        let data = format!("{data}{language}");
+        Some(if with_tesseract {
+            format!("{install} {program} {data}")
+        } else {
+            format!("{install} {data}")
+        })
     });
     commands.next()
 }
@@ -151,7 +156,18 @@ mod tests {
             ("ID=nixos\n", None),
             ("", None),
         ] {
-            assert_eq!(install_command_for(release, "fra").as_deref(), expected);
+            assert_eq!(
+                install_command_for(release, "fra", true).as_deref(),
+                expected
+            );
+        }
+        for (release, expected) in [
+            ("ID=arch", "sudo pacman -S tesseract-data-fra"),
+            ("ID=debian", "sudo apt install tesseract-ocr-fra"),
+            ("ID=fedora", "sudo dnf install tesseract-langpack-fra"),
+        ] {
+            let command = install_command_for(release, "fra", false);
+            assert_eq!(command.as_deref(), Some(expected), "the language alone");
         }
     }
 }

@@ -69,6 +69,8 @@ enum Deed {
     /// The text of a picture becomes a card.
     ReadText,
     Errand(Errand),
+    /// The next card of the pile.
+    TakeNext,
     Picture(Move),
     Write(String),
     EraseLetter,
@@ -163,6 +165,7 @@ fn deed(event: Event, is_searching: bool, verbatim: bool) -> Option<Deed> {
             Some('a') if !repeat => Some(Deed::Errand(Errand::Annotate)),
             Some('d') if !repeat => Some(Deed::Errand(Errand::Send)),
             Some('r') if !repeat => Some(Deed::Errand(Errand::Show)),
+            Some('n') if !repeat => Some(Deed::TakeNext),
             Some(',') if !repeat => Some(Deed::Preferences),
             _ => zoom_of(&key, physical_key).map(Deed::Picture),
         };
@@ -334,6 +337,7 @@ impl App {
             Deed::Open => self.open_page(),
             Deed::ReadText => self.read_text(),
             Deed::Errand(errand) => self.run_errand(errand),
+            Deed::TakeNext => self.take_next(),
             Deed::Picture(change) => self.zoom(change),
             Deed::Write(text) => self.search(format!("{}{text}", self.deck.typed())),
             Deed::EraseLetter => {
@@ -632,6 +636,7 @@ mod tests {
             ("a", Code::KeyQ, Deed::Errand(Errand::Annotate)),
             ("d", Code::KeyD, Deed::Errand(Errand::Send)),
             ("r", Code::KeyR, Deed::Errand(Errand::Show)),
+            ("n", Code::KeyN, Deed::TakeNext),
             (",", Code::KeyM, Deed::Preferences),
             (",", Code::Comma, Deed::Preferences),
         ] {

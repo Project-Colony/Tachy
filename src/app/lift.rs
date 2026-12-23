@@ -2,12 +2,16 @@
 //! go together after that: joined in one copy, or one by one from a pile.
 
 use super::deck::Detail;
-use super::{App, How, Message, Notice, Tone, errands};
-use crate::engine::control::Request;
+use super::{App, How, Message, Notice, Tone, errands, keys_label};
+use crate::NAME;
+use crate::desktop::shortcuts::Shortcut;
+use crate::engine::control::{PileNow, Refusal, Request};
+use crate::engine::places::Known;
 use crate::engine::{Card, CardId, Face};
 use crate::i18n::{t, t_with};
 use crate::wording;
 use iced::Task;
+use iced::time::Instant;
 use serde::{Deserialize, Serialize};
 
 /// What stands between two texts.
@@ -94,9 +98,16 @@ impl App {
         place.map(|place| place + 1)
     }
 
+    /// Whether a card that is not one of the lifted ones is seen from close. Its
+    /// buttons say the keys that press them, so they all are for this card alone.
+    pub(super) fn is_apart(&self) -> bool {
+        self.close_up.is_some()
+            && (self.raised_card()).is_some_and(|card| !self.lifted.contains(&card.id))
+    }
+
     /// What a key does something to: the lifted cards, or the raised one.
     pub(super) fn targets(&self) -> Vec<CardId> {
-        if self.lifted.is_empty() {
+        if self.lifted.is_empty() || self.is_apart() {
             self.raised_card().map(|card| card.id).into_iter().collect()
         } else {
             self.lifted.clone()
@@ -121,6 +132,7 @@ impl App {
             return Task::none();
         };
         self.has_moved = true;
+        self.knows_to_lift();
         if self.lifted.contains(&card) {
             self.lifted.retain(|lifted| *lifted != card);
         } else {
@@ -136,6 +148,7 @@ impl App {
         let Some(from) = self.raised_card().map(|card| card.id) else {
             return self.step_by(steps);
         };
+        self.knows_to_lift();
         let step = self.step_by(steps);
         let to = self.raised_card().map_or(from, |card| card.id);
         if let [.., before, last] = self.lifted[..]
@@ -151,6 +164,13 @@ impl App {
             }
         }
         Task::batch([step, self.read_details()])
+    }
+
+    fn knows_to_lift(&mut self) {
+        if !self.knows_several {
+            self.knows_several = true;
+            self.learn(Known::Several);
+        }
     }
 
     fn together(&self) -> Together {
@@ -190,14 +210,16 @@ impl App {
             return self.take_card(card, how);
         }
         self.pastes = how.paste && self.can_paste;
-        let is_pile = match self.together() {
-            Together::Texts => self.prefs.joint == Joint::OneByOne,
-            Together::Files { .. } => false,
-            Together::Pile => true,
-        };
-        if is_pile {
-            return self.ask_or_wait(Request::Pile(self.lifted.clone()));
+        if self.is_a_pile() {
+            // The next one of a pile that is there is another card.
+            self.pastes &= self.pile().is_none();
+            return self.ask_or_wait(Request::Pile {
+                cards: self.lifted.clone(),
+                plain: how.plain,
+                pastes: self.pastes,
+            });
         }
+        self.preparing = Some(Instant::now());
         let first = self.lifted.first().and_then(|card| self.deck.get(*card));
         self.joined = first.map(|card| card.face.clone());
         let places = self.places.as_ref();
@@ -206,8 +228,18 @@ impl App {
         })
     }
 
+    /// Whether the lifted cards are pasted one by one.
+    fn is_a_pile(&self) -> bool {
+        match self.together() {
+            Together::Texts => self.prefs.joint == Joint::OneByOne,
+            Together::Files { .. } => false,
+            Together::Pile => true,
+        }
+    }
+
     /// The joined cards make a new one, which goes on the clipboard.
     pub(super) fn take_joined(&mut self, joined: Result<Request, String>) -> Task<Message> {
+        self.preparing = None;
         // Something else was done since.
         if self.joined.is_none() {
             return Task::none();
@@ -224,7 +256,7 @@ impl App {
 
     /// Ctrl+J, and the button that says it.
     pub(super) fn change_joint(&mut self) {
-        if self.lifted.len() > 1 && self.together() == Together::Texts {
+        if self.lifted.len() > 1 && !self.is_apart() && self.together() == Together::Texts {
             self.prefs.joint = self.prefs.joint.next();
             self.save(|prefs, new| prefs.joint = new.joint);
         }
@@ -233,17 +265,34 @@ impl App {
     /// What Enter does with the lifted cards.
     pub(super) fn lift_line(&self) -> Option<Notice> {
         let count = self.lifted.len().to_string();
-        let count = [("count", count.as_str())];
-        let mut action = None;
+        let mut actions = Vec::new();
+        if self.lifted.len() > 1 && !self.is_apart() && self.together() == Together::Texts {
+            actions.push(("lift_joint", Message::ChangeJoint));
+        }
         let words = match self.lifted.len() {
             0 => return None,
+            count if self.is_apart() => wording::cards("lift_apart", count),
             1 => t("lift_first").to_string(),
-            _ => match self.together() {
-                Together::Texts => {
-                    action = Some(("lift_joint", Message::ChangeJoint));
-                    t_with(self.prefs.joint.words(), &count)
+            _ if self.is_a_pile() && self.pile().is_some() => {
+                actions.push(("pile_stop", Message::Ask(Request::EndPile)));
+                t_with("lift_to_pile", &[("count", &count)])
+            }
+            _ if self.is_a_pile() => {
+                if !self.knows_next && actions.is_empty() {
+                    actions.push(("pile_shortcut", Message::ShowShortcuts));
                 }
-                Together::Pile => t_with("lift_pile", &count),
+                let key = if self.together() == Together::Texts {
+                    self.prefs.joint.words()
+                } else {
+                    "lift_pile"
+                };
+                let (keys, does) = self.how_to_take_next();
+                t_with(key, &[("count", &count), ("keys", &keys), ("does", does)])
+            }
+            _ => match self.together() {
+                Together::Texts | Together::Pile => {
+                    t_with(self.prefs.joint.words(), &[("count", &count)])
+                }
                 Together::Files { files, lost } => {
                     let words = t_with("lift_files", &[("count", &(files - lost).to_string())]);
                     match lost {
@@ -256,8 +305,81 @@ impl App {
         Some(Notice {
             words,
             tone: Tone::Quiet,
-            action,
+            actions,
         })
+    }
+
+    /// The cards that wait to be pasted one by one.
+    fn pile(&self) -> Option<&PileNow> {
+        self.status()?.pile.as_ref()
+    }
+
+    /// The keys that give the next card of a pile, and what they do with it. The key
+    /// of the hand is there for whoever has no shortcut.
+    fn how_to_take_next(&self) -> (String, &'static str) {
+        let keys = if self.knows_next {
+            keys_label(Shortcut::Next)
+        } else {
+            t_with("pile_in_hand", &[("name", NAME)])
+        };
+        let does = if self.can_paste {
+            "pile_pastes"
+        } else {
+            "pile_copies"
+        };
+        (keys, t(does))
+    }
+
+    /// How many cards wait, and how to get the next one.
+    pub(super) fn pile_line(&self, pile: &PileNow) -> Notice {
+        let stop = ("pile_stop", Message::Ask(Request::EndPile));
+        if pile.left == 0 {
+            // It collects.
+            return Notice {
+                words: wording::pile_left(Some(pile)),
+                tone: Tone::Quiet,
+                actions: vec![stop],
+            };
+        }
+        let mut words = wording::cards("pile_waits", pile.left);
+        let mut actions = Vec::new();
+        if self.knows_next {
+            let (keys, does) = self.how_to_take_next();
+            let how = t_with("pile_keys", &[("keys", &keys), ("does", does)]);
+            words = format!("{words}. {how}");
+        }
+        let next = if self.can_paste {
+            "pile_paste_next"
+        } else {
+            "pile_copy_next"
+        };
+        actions.push((next, Message::TakeNext));
+        if !self.knows_next {
+            actions.push(("pile_shortcut", Message::ShowShortcuts));
+        }
+        actions.push(stop);
+        Notice {
+            words,
+            tone: Tone::Quiet,
+            actions,
+        }
+    }
+
+    /// The next card of the pile, in the window below or on the clipboard.
+    pub(super) fn take_next(&mut self) -> Task<Message> {
+        let refusal = match self.pile() {
+            None => Refusal::NoPile,
+            Some(pile) if pile.next.is_none() => Refusal::PileComing,
+            // The window has the keyboard once the hand is gone.
+            Some(_) if self.can_paste => {
+                self.ending().deals = true;
+                self.copied = None;
+                return self.leave();
+            }
+            Some(_) => return self.ask(Request::Next { plain: false }),
+        };
+        self.say(Tone::Warning, wording::refusal(&refusal));
+        Task::none()
     }
 }
 

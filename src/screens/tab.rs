@@ -1,9 +1,11 @@
 //! The tab of the pile: how many cards are left, and the next one.
 
-use crate::app::{name_of, sign_of};
+use crate::NAME;
+use crate::app::{keys_label, name_of, sign_of};
+use crate::desktop::shortcuts::Shortcut;
 use crate::engine::{Card, Face};
 use crate::i18n::{t, t_with};
-use crate::tab::{Message, News};
+use crate::tab::{Message, News, SIGN, SIGN_RADIUS};
 use crate::ui::Look;
 use crate::ui::controls::{bold, words};
 use crate::ui::fit::fit;
@@ -12,12 +14,10 @@ use colony_ui::contrast_on;
 use colony_ui::fonts::icon_font;
 use iced::alignment::Vertical;
 use iced::widget::{Column, column, container, image, row, space, text};
-use iced::{Color, ContentFit, Element, Length, Padding, Rectangle, border};
+use iced::{Color, ContentFit, Element, Length, Padding, border};
 
 const SIDE: f32 = 14.0;
 const DISC: f32 = 28.0;
-/// What stands for the next card.
-const SIGN: iced::Size = iced::Size::new(46.0, 32.0);
 
 pub fn view<'a>(news: &'a News, look: &Look) -> Element<'a, Message> {
     let look = *look;
@@ -40,14 +40,20 @@ pub fn view<'a>(news: &'a News, look: &Look) -> Element<'a, Message> {
             .align_x(iced::alignment::Horizontal::Right)
             .width(look.px(86.0))
     });
+    let next = if news.has_shortcut {
+        t_with("tab_next", &[("keys", &keys_label(Shortcut::Next))])
+    } else {
+        t_with("tab_next_in_hand", &[("name", NAME)])
+    };
     let (lead, title) = match &news.card {
-        Some((card, _)) => (t("tab_next"), title_of(card)),
-        None if is_empty => (t("tab_open"), t("tab_open_words").to_string()),
-        None => (t("tab_next"), t("tab_coming").to_string()),
+        Some((card, _)) => (next, title_of(card)),
+        None if is_empty => (t("tab_open").to_string(), t("tab_open_words").to_string()),
+        None => (next, t("tab_coming").to_string()),
     };
     let taken = SIDE * 2.0 + DISC + 12.0 * 2.0 + SIGN.width;
     let taken = taken + if left_out.is_some() { 98.0 } else { 0.0 };
     let room = (crate::tab::size().width - look.px(taken)).max(1.0);
+    let lead = fit(&lead, look.typo.regular, look.size(11.0), room, 1);
     let title = fit(&title, look.typo.bold, look.size(14.0), room, 1);
     let lines = column![
         words(&look, lead, 11.0, ink.muted).wrapping(one_line),
@@ -81,24 +87,13 @@ fn sign<'a>(news: &'a News, look: &Look) -> Element<'a, Message> {
             .center_x(size.0)
             .center_y(size.1)
             .clip(true)
-            .style(move |_theme| filled(fill, look.px(5.0)))
+            .style(move |_theme| filled(fill, look.px(SIGN_RADIUS)))
             .into()
     };
     match &news.card {
-        Some((_, Some(small))) => {
-            // Cut here: the software renderer does not cut a picture that goes over
-            // its place.
-            let scale = (SIGN.width / small.size.width).max(SIGN.height / small.size.height);
-            let part = (SIGN.width / scale, SIGN.height / scale);
-            let picture = image(small.picture.clone())
-                .crop(Rectangle {
-                    x: ((small.size.width - part.0) / 2.0) as u32,
-                    y: 0,
-                    width: part.0 as u32,
-                    height: part.1 as u32,
-                })
+        Some((_, Some(picture))) => {
+            let picture = image(picture.clone())
                 .content_fit(ContentFit::Fill)
-                .border_radius(look.px(5.0))
                 .width(size.0)
                 .height(size.1);
             framed(picture.into(), look.card)

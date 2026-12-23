@@ -53,11 +53,19 @@ pub enum Request {
     Resume,
     /// Every copy joins a pile from now on: [`Status::pile`].
     Collect,
-    /// Makes a pile of these cards, and puts the first one on the clipboard.
-    Pile(Vec<CardId>),
+    /// Makes a pile of these cards, and puts the first one on the clipboard. The
+    /// next one is the second, unless a [`Request::Next`] `pastes` the first. When a
+    /// pile is there, they join it and the clipboard stays as it is.
+    Pile {
+        cards: Vec<CardId>,
+        plain: bool,
+        pastes: bool,
+    },
     /// Puts the next card of the pile on the clipboard, and pastes it in the window
     /// that has the keyboard where Tachy can.
-    Next,
+    Next {
+        plain: bool,
+    },
     /// The card that was pasted last is the next one again.
     Back,
     EndPile,
@@ -74,7 +82,7 @@ impl Request {
         Duration::from_secs(match self {
             Self::Forget { .. } | Self::Clear | Self::Reload => 600,
             // Others can come before it, each with a large picture.
-            Self::Next => 20,
+            Self::Next { .. } => 20,
             _ => 6,
         })
     }

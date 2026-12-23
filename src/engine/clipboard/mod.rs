@@ -5,9 +5,11 @@
 mod choice;
 mod offer;
 mod read;
+mod source;
 mod watch;
 
 pub use offer::{Prepared, clear, hold, offer, prepare};
+pub use source::Asked;
 pub use watch::{Shared, Watch, Watched, start};
 
 use super::registry::interfaces;

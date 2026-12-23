@@ -25,7 +25,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 --content      Add what each card holds (list)\n\
          \x20 --notify       Answer with a notification (pause, skip, resume, forget),\n\
          \x20                or when it fails (collect, next, back)\n\
-         \x20 --plain        Leave the formatting of the text out (take)\n\
+         \x20 --plain        Leave the formatting of the text out (take, next)\n\
          \x20 --stop         End the pile (collect)\n\
          \x20 --pins         Erase the pinned cards of that time too (forget)\n\
          \x20 -h, --help     Print this help and exit\n\
@@ -55,13 +55,23 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("cli_next", "The next card is on the clipboard."),
     ("pile_over", "The pile is empty."),
     ("pile_left", "{count} cards are left in the pile."),
-    ("tab_next", "Next to paste"),
+    ("tab_next", "Next to paste with {keys}"),
+    ("tab_next_in_hand", "Next to paste: Ctrl+N in {name}"),
     ("tab_open", "A pile is open"),
     ("tab_open_words", "Every copy joins it"),
     ("tab_coming", "still arriving"),
     ("tab_left_out", "{count} left out"),
     ("tab_left_out_one", "1 left out"),
     ("pile_stop", "End the pile"),
+    ("pile_paste_next", "Paste the next one (Ctrl+N)"),
+    ("pile_copy_next", "Copy the next one (Ctrl+N)"),
+    ("pile_shortcut", "See the shortcut"),
+    ("pile_waits", "{count} cards in the pile"),
+    ("pile_waits_one", "1 card in the pile"),
+    ("pile_keys", "{keys} {does} the next one"),
+    ("pile_in_hand", "Ctrl+N in {name}"),
+    ("pile_pastes", "pastes"),
+    ("pile_copies", "copies"),
     ("pile_left_one", "1 card is left in the pile."),
     (
         "cli_show_picture",
@@ -226,6 +236,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("search_one", "1 card"),
     ("search_many", "{count} cards"),
     ("hint_paste", "Enter copies, Shift+Enter pastes"),
+    (
+        "hint_several",
+        "Ctrl+click or Shift+Right select several cards",
+    ),
     ("hint_pin", "F2 names it, Ctrl+Shift+Left or Right moves it"),
     ("hint_name", "Enter keeps the name, Escape changes nothing"),
     ("hint_copy", "Enter copies"),
@@ -234,7 +248,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_close", "Escape closes"),
     (
         "lift_first",
-        "1 lifted card. Shift and an arrow lift others",
+        "1 selected card. Shift and an arrow add others",
     ),
     ("lift_lines", "Enter copies {count} texts, each on its line"),
     (
@@ -248,19 +262,28 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("lift_tabs", "Enter copies {count} texts, with tabs between"),
     (
         "lift_one_by_one",
-        "Enter makes a pile of {count} texts, to paste one by one",
+        "Enter copies the 1st of {count} texts, {keys} {does} the rest",
     ),
     (
         "lift_pile",
-        "Enter makes a pile of {count} cards, to paste one by one",
+        "Enter copies the 1st of {count} cards, {keys} {does} the rest",
+    ),
+    ("lift_to_pile", "Enter adds {count} cards to the open pile"),
+    (
+        "lift_apart",
+        "Enter copies this card alone. {count} selected cards wait",
+    ),
+    (
+        "lift_apart_one",
+        "Enter copies this card alone. 1 selected card waits",
     ),
     ("lift_files", "Enter copies {count} files together"),
     ("lift_lost", "{count} are gone and left out"),
     ("lift_lost_one", "1 is gone and left out"),
-    ("lift_joint", "Other way (Ctrl+J)"),
+    ("lift_joint", "Separate differently (Ctrl+J)"),
     (
         "lift_digit",
-        "Cards are lifted: Enter takes them, Escape puts them back.",
+        "Cards are selected: Enter takes them, Escape clears the selection.",
     ),
     ("lift_no_file", "None of these files is there any more."),
     ("hint_search_end", "Escape ends the search"),
@@ -454,6 +477,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("read_going_on", "Reading the text of the picture…"),
     ("read_stop", "Stop (Escape)"),
+    ("preparing", "Preparing the cards…"),
     (
         "read_install",
         "tesseract, which reads the text of pictures, is missing: {command}",
@@ -464,7 +488,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "unread_no_language",
-        "tesseract has no language to read in. Install the data of yours, \"tesseract-data-eng\" for example.",
+        "tesseract has no language to read in. Install the data of yours, then try again.",
     ),
     ("unread_no_text", "No text was found in this picture."),
     (
@@ -919,7 +943,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "shortcut_pile_desc",
-        "For a form with several fields: the first shortcut opens a pile, and every copy joins it. The second one pastes the next card into the window that has the keyboard. A tab at the bottom of the screen shows what is left. The pile ends when it is empty, or after 5 minutes without use.",
+        "For a form with several fields: the first shortcut opens a pile, and every copy joins it. The second one pastes the next card into the window that has the keyboard. A tab at the bottom of the screen shows what is left. Cards that you select in Tachy make a pile too when they cannot be joined. The pile ends when it is empty, or after 5 minutes without use.",
     ),
     (
         "shortcut_pile_elsewhere",
@@ -961,17 +985,22 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_lift", "Shift+Left, Shift+Right"),
     (
         "keys_lift_do",
-        "Lift the neighbouring cards too, to take them together. Their numbers give the order. Going back puts them back",
+        "Select the neighbouring cards too, to take them together. Their numbers give the order. Going back takes them out of the selection",
     ),
     ("keys_lift_one", "Ctrl+Space, Ctrl+click"),
     (
         "keys_lift_one_do",
-        "Lift one card, or put it back. Pinning and deleting then act on all the lifted cards",
+        "Select one card, or take it out of the selection. Pinning and deleting then act on all the selected cards",
     ),
     ("keys_joint", "Ctrl+J"),
     (
         "keys_joint_do",
-        "Join the lifted texts another way: on lines, with spaces, commas or tabs, or paste them one by one",
+        "Separate the selected texts differently: on lines, with spaces, commas or tabs, or paste them one by one",
+    ),
+    ("keys_next", "Ctrl+N"),
+    (
+        "keys_next_do",
+        "Paste the next card of the pile, or copy it where Tachy cannot paste by itself",
     ),
     ("keys_digit", "1 to 9"),
     (
@@ -1023,7 +1052,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_send", "Ctrl+D"),
     (
         "keys_send_do",
-        "Send to another device with Tetrapod, if it is installed. The lifted cards go together",
+        "Send to another device with Tetrapod, if it is installed. The selected cards go together",
     ),
     ("keys_show", "Ctrl+R"),
     ("keys_show_do", "Show copied files in the file manager"),
@@ -1035,7 +1064,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_pin", "Ctrl+P"),
     (
         "keys_pin_do",
-        "Pin the raised card or the lifted ones, or unpin them",
+        "Pin the raised card or the selected ones, or unpin them",
     ),
     ("keys_move_pin", "Ctrl+Shift+Left, Right"),
     ("keys_move_pin_do", "Move a pinned card among the others"),
@@ -1047,7 +1076,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_delete", "Shift+Delete"),
     (
         "keys_delete_do",
-        "Delete the raised card or the lifted ones. They are erased after 10 seconds",
+        "Delete the raised card or the selected ones. They are erased after 10 seconds",
     ),
     ("keys_undo", "Ctrl+Z"),
     (
@@ -1068,7 +1097,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_escape", "Escape"),
     (
         "keys_escape_do",
-        "Put the enlarged card back, end the search, put the lifted cards down, then close",
+        "Put the enlarged card back, end the search, clear the selection, then close",
     ),
     (
         "preferences_about_desc",

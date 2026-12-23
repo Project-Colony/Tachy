@@ -179,8 +179,15 @@ impl Screen {
     }
 
     fn named(&self, name: &str) -> Option<&Shown> {
-        let mut shown = self.surfaces.values();
-        shown.find(|shown| shown.role.as_ref().is_some_and(|role| role.1 == name))
+        let shown = self.surfaces.values();
+        let mut shown =
+            shown.filter(|shown| shown.role.as_ref().is_some_and(|role| role.1 == name));
+        let first = shown.next()?;
+        // The tab of a pile has the name of the hand, and never the keyboard.
+        let hand = std::iter::once(first)
+            .chain(shown)
+            .find(|it| it.is_exclusive);
+        hand.or(Some(first))
     }
 
     pub fn picture(&self, name: &str) -> Option<Picture> {

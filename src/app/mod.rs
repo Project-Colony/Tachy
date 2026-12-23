@@ -25,10 +25,11 @@ pub use leaves::keys_label;
 pub use page::{Edit, HISTORY, PRIVACY, Page, SHORTCUTS};
 
 use crate::desktop::hand_over::Gift;
-use crate::desktop::shortcuts::Desktop;
+use crate::desktop::shortcuts::{Desktop, Shortcut};
 use crate::engine::change::Change;
 use crate::engine::control::{Answer, Forgot, Refusal, Request, Status};
 use crate::engine::history::Space;
+use crate::engine::places::Known;
 use crate::engine::programs::Programs;
 use crate::engine::search::{self, Index};
 use crate::engine::service::State as Service;
@@ -56,6 +57,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 /// For what the first picture needs. Without it, the hand opens on outlines.
 const EARLY: Duration = Duration::from_millis(100);
+/// What takes no longer than this is not announced.
+const SOON: Duration = Duration::from_millis(300);
 
 /// Where the hand is drawn.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -135,7 +138,9 @@ impl Turn {
 pub struct Notice {
     pub words: String,
     pub tone: Tone,
-    pub action: Option<(&'static str, Message)>,
+    /// The buttons beside it, the main one first: the key of their words, and what
+    /// they do.
+    pub actions: Vec<(&'static str, Message)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +170,10 @@ pub struct App {
     chosen_step: Option<usize>,
     /// Nothing opens the hand yet but a click somewhere.
     lacks_shortcut: bool,
+    /// A shortcut pastes the next card of a pile.
+    knows_next: bool,
+    /// Several cards were chosen once.
+    knows_several: bool,
     /// The user moved in the hand: no card rises by itself any more.
     has_moved: bool,
 
@@ -196,6 +205,8 @@ pub struct App {
     /// They are being joined in one copy, whose card the hand leaves with. The face
     /// of the first one tells how it is pasted.
     joined: Option<Face>,
+    /// Since when cards are read to be joined, or for another program.
+    preparing: Option<Instant>,
     /// The last minutes are about to be erased.
     pub(crate) forgetting: Option<Forgetting>,
     /// A card is being named.
@@ -317,13 +328,16 @@ pub enum Message {
     /// Makes a card of the text of the raised picture.
     ReadText,
     StopReading,
-    /// The text, or a sentence that says why there is none. `None` when it was
-    /// stopped.
-    HasRead(Option<Result<String, String>>),
+    /// The text, or what says why there is none. `None` when it was stopped.
+    HasRead(Option<Result<String, Notice>>),
     Errand(Errand),
     /// What the other program gets, once the hand is closed. Or a sentence that says
     /// why not.
     Ready(Result<Gift, String>),
+    /// The next card of the pile.
+    TakeNext,
+    /// Opens the page with the lines for the desktop.
+    ShowShortcuts,
 
     ClearSearch,
     /// Reads the cards once more.
@@ -366,13 +380,16 @@ impl App {
         // Before the notice below, so it is written in the chosen language.
         prefs.apply();
 
-        let lacks_shortcut = !setup.by_shortcut
-            && (setup.places.as_ref()).is_some_and(|places| !places.has_shortcut());
+        let knows = |what| (setup.places.as_ref()).is_none_or(|places| places.knows(what));
+        let lacks_shortcut = !setup.by_shortcut && !knows(Known::Shortcut);
+        let (knows_next, knows_several) = (knows(Known::NextShortcut), knows(Known::Several));
         let mut app = Self {
             prefs_path,
             desktop: Desktop::current(),
             program: crate::engine::program::path().unwrap_or_else(|_| crate::cli::BINARY.into()),
             lacks_shortcut,
+            knows_next,
+            knows_several,
             ..Self::new(prefs, setup)
         };
         if let Some(error) = error {
@@ -417,6 +434,8 @@ impl App {
             is_new: false,
             chosen_step: None,
             lacks_shortcut: false,
+            knows_next: false,
+            knows_several: true,
             has_moved: false,
             daemon: None,
             service: None,
@@ -432,6 +451,7 @@ impl App {
             about_to_delete: Vec::new(),
             lifted: Vec::new(),
             joined: None,
+            preparing: None,
             forgetting: None,
             naming: None,
             is_moving_pin: false,
@@ -499,6 +519,8 @@ impl App {
                 | Message::ReadText
                 | Message::StopReading
                 | Message::Errand(_)
+                | Message::TakeNext
+                | Message::ShowShortcuts
                 | Message::Answer(_)
         ) {
             self.is_on_button = false;
@@ -616,6 +638,11 @@ impl App {
             Message::HasRead(text) => return self.has_read(text),
             Message::Errand(errand) => return self.run_errand(errand),
             Message::Ready(gift) => return self.hand_over(gift),
+            Message::TakeNext => return self.take_next(),
+            Message::ShowShortcuts => {
+                self.page.category = page::SHORTCUTS;
+                return self.toggle_page();
+            }
 
             Message::ClearSearch => return self.search(String::new()),
             Message::Retry => {
@@ -628,7 +655,11 @@ impl App {
             Message::Copy(text) => {
                 self.say(Tone::Quiet, t("copied_line").to_string());
                 if text == self.toggle_line() {
-                    self.has_shortcut();
+                    self.learn(Known::Shortcut);
+                    self.lacks_shortcut = false;
+                } else if text == self.line_for(Shortcut::Next) {
+                    self.learn(Known::NextShortcut);
+                    self.knows_next = true;
                 }
                 self.copied = Some(text.clone());
                 return iced::clipboard::write(text);
@@ -650,19 +681,18 @@ impl App {
         Task::batch([self.read_again(), self.measure()])
     }
 
-    /// The user is not told of the shortcut any more.
-    fn has_shortcut(&mut self) {
+    /// The next hands do not explain it any more.
+    fn learn(&self, what: Known) {
         if let Some(places) = &self.places {
-            places.remember_shortcut();
+            places.remember(what);
         }
-        self.lacks_shortcut = false;
     }
 
     fn say(&mut self, tone: Tone, words: String) {
         self.notice = Some(Notice {
             words,
             tone,
-            action: None,
+            actions: Vec::new(),
         });
     }
 
@@ -766,11 +796,12 @@ impl App {
                 self.daemon = Some(answer);
                 return card.map_or(Task::none(), |card| self.taken(card));
             }
-            (Request::Pile(_), Ok(_)) => {
+            (Request::Pile { .. }, Ok(_)) => {
                 self.ending().deals = std::mem::take(&mut self.pastes);
                 self.copied = None;
                 return self.leave();
             }
+            (Request::Next { .. }, Ok(_)) => return self.leave(),
             (Request::Make(text), Ok(status)) => {
                 next.push(self.made(text, status.on_clipboard));
             }
@@ -788,7 +819,7 @@ impl App {
                 | Request::TakePlain(_)
                 | Request::Make(_)
                 | Request::MakeFiles(_)
-                | Request::Pile(_),
+                | Request::Pile { .. },
                 Err(Refusal::NotRunning),
             ) if self.can_start() => {
                 next.push(self.start());
@@ -799,17 +830,17 @@ impl App {
                 self.pastes = false;
                 self.joined = None;
                 self.leaves_after = false;
-                let action = match refusal {
-                    Refusal::NotRunning if self.can_start() => Some(("start", Message::Start)),
+                let actions = match refusal {
+                    Refusal::NotRunning if self.can_start() => vec![("start", Message::Start)],
                     Refusal::OtherVersion(_) if self.has_service() => {
-                        Some(("restart", Message::Restart))
+                        vec![("restart", Message::Restart)]
                     }
-                    _ => None,
+                    _ => Vec::new(),
                 };
                 self.notice = Some(Notice {
                     words: wording::refusal(refusal),
                     tone: Tone::Error,
-                    action,
+                    actions,
                 });
             }
             _ => {}
@@ -1087,7 +1118,7 @@ impl App {
     /// Puts the lifted cards on the clipboard, or the raised one, or does the raised
     /// step.
     fn take(&mut self, how: How) -> Task<Message> {
-        if !self.lifted.is_empty() {
+        if !self.lifted.is_empty() && !self.is_apart() {
             return self.take_lifted(how);
         }
         if let Some(step) = self.raised_step() {
@@ -1297,7 +1328,7 @@ impl App {
         Some(Notice {
             words,
             tone: Tone::Warning,
-            action: None,
+            actions: Vec::new(),
         })
     }
 
@@ -1308,7 +1339,7 @@ impl App {
             return Notice {
                 words: t(working).to_string(),
                 tone: Tone::Warning,
-                action: None,
+                actions: Vec::new(),
             };
         }
         if let Some(notice) = &self.notice {
@@ -1320,13 +1351,17 @@ impl App {
         let warn = |words: String, action| Notice {
             words,
             tone: Tone::Warning,
-            action,
+            actions: Vec::from_iter(action),
         };
         let quiet = |words: &str, action| Notice {
             words: t(words).to_string(),
             tone: Tone::Quiet,
-            action,
+            actions: Vec::from_iter(action),
         };
+        let is_long = |since: Instant| since.elapsed() > SOON;
+        if self.preparing.is_some_and(is_long) {
+            return quiet("preparing", None);
+        }
         if let Some(forgetting) = self.forgetting.as_ref().filter(|_| !self.page.open) {
             return self.forgetting_line(forgetting);
         }
@@ -1347,7 +1382,7 @@ impl App {
             return Notice {
                 words,
                 tone: Tone::Quiet,
-                action: Some(("edit_undo", Message::Ask(Request::Undo))),
+                actions: vec![("edit_undo", Message::Ask(Request::Undo))],
             };
         }
         if let Some(turn) = self.turn {
@@ -1398,13 +1433,7 @@ impl App {
                     return warn(words, Some(("understood", understood)));
                 }
                 if let Some(pile) = &status.pile {
-                    let words = wording::pile_left(Some(pile));
-                    let stop = Message::Ask(Request::EndPile);
-                    return Notice {
-                        words,
-                        tone: Tone::Quiet,
-                        action: Some(("pile_stop", stop)),
-                    };
+                    return self.pile_line(pile);
                 }
                 if status.skips {
                     let cancel = Some(("cancel", Message::Ask(Request::Resume)));
@@ -1440,7 +1469,7 @@ impl App {
             return Notice {
                 words: String::new(),
                 tone: Tone::Quiet,
-                action: None,
+                actions: Vec::new(),
             };
         }
         if self.lacks_shortcut && !self.shows_steps() && self.status().is_some() {
@@ -1467,6 +1496,8 @@ impl App {
             "hint_close_up"
         } else if self.raised_card().is_some_and(|card| card.pinned) {
             "hint_pin"
+        } else if self.has_moved && !self.knows_several && self.count() > 1 {
+            "hint_several"
         } else if self.can_paste {
             "hint_paste"
         } else {

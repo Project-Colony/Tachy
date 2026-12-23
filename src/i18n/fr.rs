@@ -27,7 +27,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 --content      Ajoute le contenu de chaque carte (list)\n\
          \x20 --notify       Répond par une notification (pause, skip, resume, forget),\n\
          \x20                ou en cas d’échec (collect, next, back)\n\
-         \x20 --plain        Laisse de côté la mise en forme du texte (take)\n\
+         \x20 --plain        Laisse de côté la mise en forme du texte (take, next)\n\
          \x20 --stop         Met fin à la pile (collect)\n\
          \x20 --pins         Efface aussi les cartes épinglées de ce moment (forget)\n\
          \x20 -h, --help     Affiche cette aide et quitte\n\
@@ -56,7 +56,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("cli_taken", "La carte est dans le presse-papiers."),
     (
         "cli_collects",
-        "Une pile est ouverte : chaque copie s’y ajoute. « {bin} next » les colle une par une, « {bin} collect --stop » y met fin.",
+        "Une pile est ouverte\u{a0}: chaque copie s’y ajoute. «\u{a0}{bin} next\u{a0}» les colle une par une, «\u{a0}{bin} collect --stop\u{a0}» y met fin.",
     ),
     (
         "cli_pile_ended",
@@ -66,13 +66,26 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("cli_next", "La carte suivante est dans le presse-papiers."),
     ("pile_over", "La pile est vide."),
     ("pile_left", "Il reste {count} cartes dans la pile."),
-    ("tab_next", "À coller ensuite"),
+    ("tab_next", "À coller ensuite avec {keys}"),
+    (
+        "tab_next_in_hand",
+        "À coller ensuite\u{a0}: Ctrl+N dans {name}",
+    ),
     ("tab_open", "Une pile est ouverte"),
     ("tab_open_words", "Chaque copie s’y ajoute"),
     ("tab_coming", "encore en route"),
     ("tab_left_out", "{count} écartées"),
     ("tab_left_out_one", "1 écartée"),
     ("pile_stop", "Finir la pile"),
+    ("pile_paste_next", "Coller la suivante (Ctrl+N)"),
+    ("pile_copy_next", "Copier la suivante (Ctrl+N)"),
+    ("pile_shortcut", "Voir le raccourci"),
+    ("pile_waits", "{count} cartes en pile"),
+    ("pile_waits_one", "1 carte en pile"),
+    ("pile_keys", "{keys} {does} la suivante"),
+    ("pile_in_hand", "Ctrl+N dans {name}"),
+    ("pile_pastes", "colle"),
+    ("pile_copies", "copie"),
     ("pile_left_one", "Il reste 1 carte dans la pile."),
     (
         "cli_show_picture",
@@ -161,7 +174,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "refusal_no_pile",
-        "Aucune pile n’attend : il n’y a rien à coller.",
+        "Aucune pile n’attend\u{a0}: il n’y a rien à coller.",
     ),
     (
         "refusal_pile_coming",
@@ -241,6 +254,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("search_many", "{count} cartes"),
     ("hint_paste", "Entrée copie, Maj+Entrée colle"),
     (
+        "hint_several",
+        "Ctrl+clic ou Maj+Droite choisissent plusieurs cartes",
+    ),
+    (
         "hint_pin",
         "F2 la nomme, Ctrl+Maj+Gauche ou Droite la déplace",
     ),
@@ -251,7 +268,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_close", "Échap ferme"),
     (
         "lift_first",
-        "1 carte soulevée. Maj et une flèche en soulèvent d’autres",
+        "1 carte choisie. Maj et une flèche en ajoutent d’autres",
     ),
     ("lift_lines", "Entrée copie {count} textes, un par ligne"),
     (
@@ -268,19 +285,31 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "lift_one_by_one",
-        "Entrée met {count} textes en pile, à coller un par un",
+        "Entrée copie le 1er des {count} textes, {keys} {does} la suite",
     ),
     (
         "lift_pile",
-        "Entrée met {count} cartes en pile, à coller une par une",
+        "Entrée copie la 1re des {count} cartes, {keys} {does} la suite",
+    ),
+    (
+        "lift_to_pile",
+        "Entrée ajoute {count} cartes à la pile ouverte",
+    ),
+    (
+        "lift_apart",
+        "Entrée copie cette carte seule. {count} cartes choisies attendent",
+    ),
+    (
+        "lift_apart_one",
+        "Entrée copie cette carte seule. 1 carte choisie attend",
     ),
     ("lift_files", "Entrée copie {count} fichiers ensemble"),
     ("lift_lost", "{count} introuvables laissés de côté"),
     ("lift_lost_one", "1 introuvable laissé de côté"),
-    ("lift_joint", "Autrement (Ctrl+J)"),
+    ("lift_joint", "Séparer autrement (Ctrl+J)"),
     (
         "lift_digit",
-        "Des cartes sont soulevées : Entrée les prend, Échap les repose.",
+        "Des cartes sont choisies\u{a0}: Entrée les prend, Échap annule le choix.",
     ),
     ("lift_no_file", "Plus aucun de ces fichiers n’est là."),
     ("hint_search_end", "Échap finit la recherche"),
@@ -492,6 +521,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("read_going_on", "Lecture du texte de l’image…"),
     ("read_stop", "Arrêter (Échap)"),
+    ("preparing", "Préparation des cartes…"),
     (
         "read_install",
         "Il manque tesseract, qui lit le texte des images\u{a0}: {command}",
@@ -502,7 +532,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "unread_no_language",
-        "tesseract n’a aucune langue pour lire. Installez les données de la vôtre, « tesseract-data-fra » par exemple.",
+        "tesseract n’a aucune langue pour lire. Installez les données de la vôtre, puis réessayez.",
     ),
     (
         "unread_no_text",
@@ -519,7 +549,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("unread_stopped", "La lecture a été arrêtée."),
     (
         "unread_failed",
-        "tesseract n’a pas pu lire cette image. Détail : {detail}",
+        "tesseract n’a pas pu lire cette image. Détail\u{a0}: {detail}",
     ),
     (
         "annotate_only_pictures",
@@ -975,14 +1005,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "shortcut_pile_desc",
-        "Pour un formulaire de plusieurs champs : le premier raccourci ouvre une pile, et chaque copie s’y ajoute. Le second colle la carte suivante dans la fenêtre qui a le clavier. Un onglet en bas de l’écran montre ce qui reste. La pile finit quand elle est vide, ou après 5 minutes sans servir.",
+        "Pour un formulaire de plusieurs champs\u{a0}: le premier raccourci ouvre une pile, et chaque copie s’y ajoute. Le second colle la carte suivante dans la fenêtre qui a le clavier. Un onglet en bas de l’écran montre ce qui reste. Des cartes choisies dans Tachy font une pile aussi quand elles ne vont pas ensemble. La pile finit quand elle est vide, ou après 5 minutes sans servir.",
     ),
     (
         "shortcut_pile_elsewhere",
         "Tachy ne colle seul que sur Hyprland. Ici, le second raccourci met la carte dans le presse-papiers et c’est vous qui la collez.",
     ),
-    ("shortcut_collect", "{keys} ouvre la pile :"),
-    ("shortcut_next", "{keys} colle la carte suivante :"),
+    ("shortcut_collect", "{keys} ouvre la pile\u{a0}:"),
+    ("shortcut_next", "{keys} colle la carte suivante\u{a0}:"),
     (
         "shortcut_line_too",
         "{keys}\u{a0}: cette ligne va dans le même fichier. Une notification répond au raccourci.",
@@ -1012,22 +1042,27 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_plain", "Ctrl+Entrée"),
     (
         "keys_plain_do",
-        "Copier sans la mise en forme du texte : gras, couleurs, liens. Avec Maj en plus, le coller ainsi",
+        "Copier sans la mise en forme du texte\u{a0}: gras, couleurs, liens. Avec Maj en plus, le coller ainsi",
     ),
     ("keys_lift", "Maj+Gauche, Maj+Droite"),
     (
         "keys_lift_do",
-        "Soulever aussi les cartes voisines, pour les prendre ensemble. Leurs numéros donnent l’ordre. Revenir en arrière les repose",
+        "Choisir aussi les cartes voisines, pour les prendre ensemble. Leurs numéros donnent l’ordre. Revenir en arrière les enlève du choix",
     ),
     ("keys_lift_one", "Ctrl+Espace, Ctrl+clic"),
     (
         "keys_lift_one_do",
-        "Soulever une carte, ou la reposer. Épingler et supprimer agissent alors sur toutes les cartes soulevées",
+        "Choisir une carte, ou l’enlever du choix. Épingler et supprimer agissent alors sur toutes les cartes choisies",
     ),
     ("keys_joint", "Ctrl+J"),
     (
         "keys_joint_do",
-        "Joindre autrement les textes soulevés : par lignes, avec des espaces, des virgules ou des tabulations, ou les coller un par un",
+        "Séparer autrement les textes choisis\u{a0}: par lignes, avec des espaces, des virgules ou des tabulations, ou les coller un par un",
+    ),
+    ("keys_next", "Ctrl+N"),
+    (
+        "keys_next_do",
+        "Coller la carte suivante de la pile, ou la copier là où Tachy ne colle pas seul",
     ),
     ("keys_digit", "1 à 9"),
     (
@@ -1082,7 +1117,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_send", "Ctrl+D"),
     (
         "keys_send_do",
-        "Envoyer à un autre appareil avec Tetrapod, s’il est installé. Les cartes soulevées partent ensemble",
+        "Envoyer à un autre appareil avec Tetrapod, s’il est installé. Les cartes choisies partent ensemble",
     ),
     ("keys_show", "Ctrl+R"),
     (
@@ -1097,7 +1132,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_pin", "Ctrl+P"),
     (
         "keys_pin_do",
-        "Épingler la carte levée ou les cartes soulevées, ou les détacher",
+        "Épingler la carte levée ou les cartes choisies, ou les détacher",
     ),
     ("keys_move_pin", "Ctrl+Maj+Gauche, Droite"),
     (
@@ -1112,7 +1147,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_delete", "Maj+Suppr"),
     (
         "keys_delete_do",
-        "Supprimer la carte levée ou les cartes soulevées. Elles sont effacées après 10 secondes",
+        "Supprimer la carte levée ou les cartes choisies. Elles sont effacées après 10 secondes",
     ),
     ("keys_undo", "Ctrl+Z"),
     (
@@ -1133,7 +1168,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_escape", "Échap"),
     (
         "keys_escape_do",
-        "Reposer la carte agrandie, finir la recherche, reposer les cartes soulevées, puis fermer",
+        "Reposer la carte agrandie, finir la recherche, annuler le choix des cartes, puis fermer",
     ),
     (
         "preferences_about_desc",

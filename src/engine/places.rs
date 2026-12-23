@@ -6,6 +6,18 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// What the hand explains until the user knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Known {
+    /// The line of the shortcut that opens the hand was copied, or the shortcut was
+    /// used.
+    Shortcut,
+    /// The same for the one that pastes the next card of a pile.
+    NextShortcut,
+    /// Several cards were chosen once.
+    Several,
+}
+
 #[derive(Debug, Clone)]
 pub struct Places {
     data: PathBuf,
@@ -81,25 +93,28 @@ impl Places {
         self.data.join("openings")
     }
 
-    /// This file exists once the user has the line of the shortcut, or has used
-    /// the shortcut.
-    fn shortcut(&self) -> PathBuf {
-        self.data.join("shortcut")
+    /// This file exists once the user knows it.
+    fn known(&self, what: Known) -> PathBuf {
+        self.data.join(match what {
+            Known::Shortcut => "shortcut",
+            Known::NextShortcut => "next-shortcut",
+            Known::Several => "several",
+        })
     }
 
     /// When nobody can tell, the user is left in peace.
-    pub fn has_shortcut(&self) -> bool {
-        self.shortcut().try_exists().unwrap_or(true)
+    pub fn knows(&self, what: Known) -> bool {
+        self.known(what).try_exists().unwrap_or(true)
     }
 
-    pub fn remember_shortcut(&self) {
-        if self.has_shortcut() {
+    pub fn remember(&self, what: Known) {
+        if self.knows(what) {
             return;
         }
-        let file = self.shortcut();
+        let file = self.known(what);
         let written = create_private_folder_of(&file).and_then(|()| create_private_file(&file));
         if let Err(error) = written {
-            tracing::warn!("the shortcut will be proposed again: {error}");
+            tracing::warn!("{what:?} will be explained again: {error}");
         }
     }
 

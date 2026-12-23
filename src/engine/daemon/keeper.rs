@@ -6,7 +6,7 @@ mod dealer;
 use super::{Asker, Event, ReadSettings};
 use crate::engine::card::name;
 use crate::engine::card::{CardId, Content, Draft};
-use crate::engine::clipboard::{self, Shared, Watch, Watched};
+use crate::engine::clipboard::{self, Asked, Shared, Watch, Watched};
 use crate::engine::control::{
     Became, Deleted, Emptied, Forgot, HiddenCard, LastCopy, NotKept, Refusal, Request, Status,
 };
@@ -107,10 +107,10 @@ impl Wish {
         }
     }
 
-    fn in_a_row(card: CardId) -> Self {
+    fn in_a_row(card: CardId, is_plain: bool) -> Self {
         Self {
             is_in_a_row: true,
-            ..Self::new(card, false)
+            ..Self::new(card, is_plain)
         }
     }
 }
@@ -161,6 +161,8 @@ pub struct Keeper {
     /// too.
     erased_up_to: u64,
     offered: Option<Offered>,
+    /// When a program read what Tachy offers.
+    asked: Asked,
     /// The last one is brought back first.
     removed: Vec<Removed>,
     last_offer: u64,
@@ -180,8 +182,8 @@ pub struct Keeper {
     pile: Option<Pile>,
     /// One of them is on its way to a window.
     is_dealing: bool,
-    /// Who asked for the next ones meanwhile.
-    waiting: VecDeque<Asker>,
+    /// Who asked for the next ones meanwhile, and whether without the formatting.
+    waiting: VecDeque<(Asker, bool)>,
 }
 
 impl Keeper {
@@ -208,6 +210,7 @@ impl Keeper {
             reading: BTreeMap::new(),
             erased_up_to: 0,
             offered: None,
+            asked: Asked::default(),
             removed: Vec::new(),
             last_offer: 0,
             rest_until: 0,
@@ -274,6 +277,7 @@ impl Keeper {
                 result,
                 asker,
             } => self.dealt(card, result, &asker),
+            Event::Taken => self.taken(),
             Event::Lock(lock) => self.lock(lock),
             Event::Asked(request, asker) => self.answer(request, asker),
         }
@@ -518,7 +522,7 @@ impl Keeper {
         };
         offered.is_sent = true;
         offered.until = Instant::now() + OFFERING;
-        if let Err(error) = clipboard::offer(offer, number) {
+        if let Err(error) = clipboard::offer(offer, number, &self.asked) {
             tracing::error!("cannot offer a card: {error}");
             no_answer(self.offered.take());
         }
@@ -618,11 +622,15 @@ impl Keeper {
             Request::Skip => self.set_pause(Pause::NextCopy),
             Request::Resume => self.set_pause(Pause::No),
             Request::Collect => self.collect(),
-            Request::Pile(cards) => match self.start_pile(&cards, asker.clone()) {
+            Request::Pile {
+                cards,
+                plain,
+                pastes,
+            } => match self.pile_up(&cards, plain, pastes, asker.clone()) {
                 Ok(()) => return,
                 refused => refused,
             },
-            Request::Next => return self.deal(asker),
+            Request::Next { plain } => return self.deal(asker, plain),
             Request::Back => self.step_back(),
             Request::EndPile => {
                 self.end_pile();

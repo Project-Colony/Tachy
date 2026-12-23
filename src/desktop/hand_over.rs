@@ -4,7 +4,9 @@
 use super::file_manager;
 use crate::engine::outbox;
 use crate::engine::page::web_address;
+use crate::engine::places::Places;
 use crate::i18n::{t, t_with};
+use crate::wording;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -21,11 +23,13 @@ pub enum Gift {
         photogenic: PathBuf,
         picture: Vec<u8>,
     },
-    /// Files for Tetrapod. Those that were `made` for it are removed after that.
+    /// Files for Tetrapod. Those that are `made` for it, each of a name and its bytes,
+    /// are written when it is their turn only: a hand that closes before leaves
+    /// nothing behind.
     Send {
         tetrapod: PathBuf,
         files: Vec<PathBuf>,
-        made: Vec<PathBuf>,
+        made: Vec<(String, Vec<u8>)>,
     },
     /// Addresses of files, for the file manager.
     Show(Vec<String>),
@@ -45,7 +49,7 @@ enum Started {
 impl Gift {
     /// Returns once the program has what it needs, which can be when it ends. The
     /// error is a sentence.
-    pub fn give(self) -> Result<(), String> {
+    pub fn give(self, places: &Places) -> Result<(), String> {
         match self {
             Self::Annotate {
                 photogenic,
@@ -61,15 +65,16 @@ impl Gift {
                 files,
                 made,
             } => {
+                let made = write(places, &made)?;
                 let mut command = Command::new(tetrapod);
-                command.args(["send", "--"]).args(&files);
+                command.args(["send", "--"]).args(&files).args(&made);
                 match start(&mut command, None) {
                     Ok(Started::Runs(mut window)) if !made.is_empty() => {
                         let _ = window.wait();
                         made.iter().for_each(|file| outbox::remove(file));
                     }
-                    // Another Tetrapod has the names now, and needs the files: the
-                    // daemon removes them later.
+                    // Another Tetrapod has the names now, and needs the files: they
+                    // are removed later.
                     Ok(_) => {}
                     Err(error) => {
                         made.iter().for_each(|file| outbox::remove(file));
@@ -84,6 +89,22 @@ impl Gift {
             }),
         }
     }
+}
+
+/// All of the files, or none.
+fn write(places: &Places, made: &[(String, Vec<u8>)]) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    for (name, bytes) in made {
+        match outbox::write(places, name, bytes) {
+            Ok(file) => files.push(file),
+            Err(error) => {
+                files.iter().for_each(|file: &PathBuf| outbox::remove(file));
+                let reason = wording::unwritten(&error);
+                return Err(t_with("save_failed", &[("reason", &reason)]));
+            }
+        }
+    }
+    Ok(files)
 }
 
 fn failed(program: &str, error: &io::Error) -> String {

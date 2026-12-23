@@ -7,6 +7,7 @@ use crate::engine::control::Request;
 use crate::engine::{Card, CardId, Face};
 use crate::i18n::{t, t_with};
 use iced::Task;
+use iced::time::Instant;
 
 /// Something that needs another program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +15,11 @@ pub enum Errand {
     Annotate,
     Send,
     Show,
+}
+
+/// The button that copies the command of a package.
+pub fn copy_command(command: String) -> (&'static str, Message) {
+    ("copy_command", Message::Copy(command))
 }
 
 impl App {
@@ -49,19 +55,22 @@ impl App {
         self.notice = Some(Notice {
             words,
             tone: Tone::Warning,
-            action: command.map(|command| ("copy_command", Message::Copy(command))),
+            actions: Vec::from_iter(command.map(copy_command)),
         });
     }
 
-    /// The text of the picture, or a sentence that says why there is none. `None`
+    /// The text of the picture, or what says why there is none. `None`
     /// when nobody wants it any more.
-    pub(super) fn has_read(&mut self, text: Option<Result<String, String>>) -> Task<Message> {
+    pub(super) fn has_read(&mut self, text: Option<Result<String, Notice>>) -> Task<Message> {
         let Some(text) = text.filter(|_| self.reading_text.take().is_some()) else {
             return Task::none();
         };
         match text {
             Ok(text) => self.ask_or_wait(Request::Make(text)),
-            Err(reason) => self.refuse_errand(reason),
+            Err(notice) => {
+                self.notice = Some(notice);
+                Task::none()
+            }
         }
     }
 
@@ -87,7 +96,8 @@ impl App {
             Errand::Annotate => self.raised_card().map(|card| card.id).into_iter().collect(),
             Errand::Send | Errand::Show => self.targets(),
         };
-        if targets.is_empty() {
+        // The first one is still being prepared: a second would send it all twice.
+        if targets.is_empty() || self.preparing.is_some() {
             return Task::none();
         }
         let is = |test: fn(&Face) -> bool| self.cards_of(&targets).all(|card| test(&card.face));
@@ -109,6 +119,7 @@ impl App {
             .cards_of(&targets)
             .map(|card: &Card| (card.id, name_of(card)))
             .collect();
+        self.preparing = Some(Instant::now());
         let (places, tools) = (self.places.as_ref(), self.tools.clone());
         places.map_or(Task::none(), |places| {
             errands::prepare(places, errand, cards, tools)
@@ -122,6 +133,7 @@ impl App {
 
     /// The other program starts once the hand is gone.
     pub(super) fn hand_over(&mut self, gift: Result<Gift, String>) -> Task<Message> {
+        self.preparing = None;
         match gift {
             Ok(gift) => {
                 self.ending().gift = Some(gift);
@@ -136,7 +148,7 @@ impl App {
         self.reading_text.as_ref().map(|_| Notice {
             words: t("read_going_on").to_string(),
             tone: Tone::Quiet,
-            action: Some(("read_stop", Message::StopReading)),
+            actions: vec![("read_stop", Message::StopReading)],
         })
     }
 }
@@ -181,13 +193,17 @@ mod tests {
             assert_eq!(app.state_line().words, t("read_going_on"));
             app = with(app, [Message::StopReading, Message::HasRead(None)]);
             assert!(!app.is_reading_text());
-            app = with(app, [Message::HasRead(Some(Err("late".into())))]);
+            let refused = |words: &str| {
+                Message::HasRead(Some(Err(Notice {
+                    words: words.into(),
+                    tone: Tone::Warning,
+                    actions: Vec::new(),
+                })))
+            };
+            app = with(app, [refused("late")]);
             assert!(app.notice.is_none());
 
-            app = with(
-                app,
-                [Message::ReadText, Message::HasRead(Some(Err("why".into())))],
-            );
+            app = with(app, [Message::ReadText, refused("why")]);
             assert_eq!(app.state_line().words, "why");
             assert!(!app.is_reading_text());
         });

@@ -259,6 +259,13 @@ impl Shelf {
         Ok(self.database.query_row(query, [card.0], |row| row.get(0))?)
     }
 
+    /// Of every card.
+    pub fn ids(&self) -> Result<Vec<CardId>> {
+        let mut query = self.database.prepare("SELECT id FROM seen")?;
+        let ids = query.query_map([], |row| row.get(0).map(CardId))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The card with the same content. SQLite knows the length of each content
     /// without reading it, so few are compared.
     pub fn same(&self, mime_type: &str, bytes: &[u8]) -> Result<Option<CardId>> {

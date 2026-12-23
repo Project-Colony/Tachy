@@ -6,6 +6,7 @@ mod report;
 #[cfg(target_os = "linux")]
 use crate::engine::control::Emptied;
 use crate::engine::control::{self, Forgot, Refusal, Request, Windows};
+use crate::engine::places::Known;
 use crate::engine::service::NO_NEW_TRY;
 use crate::engine::{History, Places, Settings, StorageProblem, history, program};
 use crate::i18n::{self, t, t_with};
@@ -66,11 +67,17 @@ pub fn answer(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode, Win
         Command::Collect { notify, .. } => deal(Request::Collect, notify, |_| {
             t_with("cli_collects", &[("bin", BINARY)])
         }),
-        Command::Next { notify } => deal(Request::Next, notify, |status| {
-            let is_pasted = status.windows == Some(Windows::Known);
-            let done = t(if is_pasted { "cli_pasted" } else { "cli_next" });
-            format!("{done} {}", wording::pile_left(status.pile.as_ref()))
-        }),
+        Command::Next { plain, notify } => {
+            if notify && let Ok(places) = Places::of_user() {
+                // Only a shortcut asks for it.
+                places.remember(Known::NextShortcut);
+            }
+            deal(Request::Next { plain }, notify, |status| {
+                let is_pasted = status.windows == Some(Windows::Known);
+                let done = t(if is_pasted { "cli_pasted" } else { "cli_next" });
+                format!("{done} {}", wording::pile_left(status.pile.as_ref()))
+            })
+        }
         Command::Back { notify } => deal(Request::Back, notify, |status| {
             wording::pile_left(status.pile.as_ref())
         }),

@@ -136,6 +136,8 @@ pub struct Pose {
     pub going: f32,
     /// From 0 to 1: how much it stands out to be taken with others.
     pub lifted: f32,
+    /// Others are taken together, and Enter leaves this one out.
+    pub is_left_out: bool,
     /// How many pinned cards there are, for the one that is above the others.
     pub stack: Option<usize>,
     /// From 0 to 1: how much it has risen.
@@ -571,7 +573,14 @@ impl Pen<'_> {
         let width = 1.0 + (look.px(3.0).round() - 1.0) * pose.risen;
         let width = if look.strong { width.max(1.5) } else { width };
         let width = width.max(1.0 + look.px(1.0) * pose.going.max(pose.lifted));
-        let edge = mix(quiet, look.accent, pose.risen.max(pose.lifted));
+        let raised = if pose.is_left_out {
+            // As thick, or nobody would see where the arrows are.
+            mix(self.fill, self.ink.text, 0.55)
+        } else {
+            look.accent
+        };
+        let edge = mix(quiet, raised, pose.risen);
+        let edge = mix(edge, look.accent, pose.lifted);
         let quad = Quad {
             bounds: pose.shown.expand(width / 2.0),
             border: border::rounded(radius.min(pose.shown.width / 2.0))

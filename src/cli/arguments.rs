@@ -40,6 +40,7 @@ pub enum Command {
         notify: bool,
     },
     Next {
+        plain: bool,
         notify: bool,
     },
     Back {
@@ -74,7 +75,8 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Command {
     let known: &[&str] = match name.as_str() {
         "status" => &["--json"],
         "list" => &["--json", "--content"],
-        "pause" | "skip" | "resume" | "next" | "back" => &["--notify"],
+        "pause" | "skip" | "resume" | "back" => &["--notify"],
+        "next" => &["--plain", "--notify"],
         "collect" => &["--stop", "--notify"],
         "forget" => &["--pins", "--notify"],
         "take" => &["--plain"],
@@ -140,6 +142,7 @@ fn command(
             notify: has("--notify"),
         },
         "next" => Command::Next {
+            plain: has("--plain"),
             notify: has("--notify"),
         },
         "back" => Command::Back {
@@ -212,6 +215,7 @@ mod tests {
     fn only_the_known_arguments_are_accepted() {
         let pause = |seconds, notify| Command::Pause { seconds, notify };
         let collect = |stop, notify| Command::Collect { stop, notify };
+        let next = |plain, notify| Command::Next { plain, notify };
         let take = |card, plain| Command::Take {
             card: id(card),
             plain,
@@ -235,7 +239,9 @@ mod tests {
             ("collect", collect(false, false)),
             ("collect --stop", collect(true, false)),
             ("collect --notify", collect(false, true)),
-            ("next --notify", Command::Next { notify: true }),
+            ("next --notify", next(false, true)),
+            ("next --plain", next(true, false)),
+            ("back --plain", Command::Unknown("--plain".into())),
             ("back", Command::Back { notify: false }),
             ("next 2", Command::Unknown("2".into())),
             ("forget 15m", forget(900, false, false)),

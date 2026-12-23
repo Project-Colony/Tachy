@@ -10,7 +10,9 @@ use crate::engine::files::{Seen, State};
 use crate::engine::{Card, Face, notation};
 use crate::i18n::{t, t_with};
 use crate::ui::Look;
-use crate::ui::controls::{bold, choice, notation as notation_row, outline, pill, words};
+use crate::ui::controls::{
+    bold, choice, notation as notation_row, outline, pill, without_keys, words,
+};
 use crate::ui::files::Rows;
 use crate::ui::fit::{fit, measure};
 use crate::ui::lens::Lens;
@@ -474,11 +476,6 @@ impl<'a> Sheet<'a> {
         let buttons = self.buttons(None, Some(("edit_keep", keep)), others);
         column![self.title(t("edit_title"), about), editor, buttons]
     }
-}
-
-/// "Copy" of "Copy (Enter)".
-fn without_keys(label: &'static str) -> &'static str {
-    label.split(" (").next().unwrap_or(label)
 }
 
 /// The keys of the editor. What is left alone goes to the hand: Escape, Tab.

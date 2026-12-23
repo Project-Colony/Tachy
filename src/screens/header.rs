@@ -5,7 +5,7 @@ use crate::app::forget::{Answer, Forgetting, Span};
 use crate::app::{App, Message, Notice, Tone};
 use crate::i18n::{t, t_with};
 use crate::ui::Look;
-use crate::ui::controls::{bold, choice, cross, danger, name, pill, words};
+use crate::ui::controls::{bold, choice, cross, danger, name, outline, pill, without_keys, words};
 use crate::ui::fit::{fit, measure};
 use crate::ui::plan::{self, MARGIN};
 use iced::alignment::Vertical;
@@ -25,14 +25,72 @@ const GAP: f32 = 26.0;
 /// The least that a search needs, with its button and its count.
 const NARROWEST_SEARCH: f32 = 230.0;
 
+/// Between the buttons of the state line.
+const BUTTON_GAP: f32 = 12.0;
+/// Buttons that are wanted now, and are nowhere else.
+const WANTED: [&str; 5] = [
+    "edit_undo",
+    "forget_close",
+    "pile_stop",
+    "pile_paste_next",
+    "pile_copy_next",
+];
+
+/// How many lines these buttons take.
+fn lines_of(buttons: &[f32], room: f32, gap: f32) -> usize {
+    let mut lines = 1;
+    let mut left = room;
+    for width in buttons {
+        if *width > left && left < room {
+            lines += 1;
+            left = room;
+        }
+        left -= width + gap;
+    }
+    lines
+}
+
+/// The room that the buttons of the state line take.
+struct Buttons {
+    labels: Vec<&'static str>,
+    each: Vec<f32>,
+    /// With the space before each one.
+    width: f32,
+}
+
+impl Buttons {
+    fn new(notice: &Notice, look: &Look, label: fn(&'static str) -> &'static str) -> Self {
+        let labels: Vec<_> = notice
+            .actions
+            .iter()
+            .map(|(key, _)| label(t(key)))
+            .collect();
+        let long = |words: &str, font| measure(words, font, look.size(12.0), f32::INFINITY).width;
+        let each = labels.iter().enumerate().map(|(place, label)| match place {
+            0 => long(label, look.typo.bold) + look.px(32.0),
+            _ => long(label, look.typo.regular) + look.px(24.0),
+        });
+        let each: Vec<f32> = each.collect();
+        Self {
+            labels,
+            width: each.iter().map(|width| width + look.px(BUTTON_GAP)).sum(),
+            each,
+        }
+    }
+}
+
 pub struct Header {
     notice: Notice,
+    /// The words of its buttons.
+    labels: Vec<&'static str>,
     margin: f32,
     /// What the search can take.
     search: f32,
     /// What the state line can take.
     state: f32,
     is_below: bool,
+    /// The buttons have lines of their own, under the words.
+    has_buttons_below: bool,
     second_line: f32,
     /// The answers of the line that erases the last minutes, when there are any.
     answers: Option<Answers>,
@@ -134,9 +192,8 @@ fn label(answer: Answer, is_short: bool) -> &'static str {
 impl Header {
     pub fn new(app: &App, look: &Look, width: f32) -> Self {
         let mut notice = app.state_line();
-        // These have a button that is wanted now, and nowhere else, or say what Enter
-        // does with several cards.
-        let is_wanted = matches!(notice.action, Some(("edit_undo" | "forget_close", _)))
+        // The others say what Enter does with several cards.
+        let is_wanted = (notice.actions.first()).is_some_and(|(label, _)| WANTED.contains(label))
             || !app.lifted().is_empty()
             || app.is_reading_text();
         let is_hint = notice.tone == Tone::Quiet && app.notice.is_none() && !is_wanted;
@@ -151,19 +208,18 @@ impl Header {
         };
         // The name, its gear, and the line after it.
         let name = long(NAME, look.typo.bold, 18.0) + look.px(28.0 + AFTER_NAME + GAP);
-        let button = notice.action.as_ref().map_or(0.0, |(label, _)| {
-            long(t(label), look.typo.bold, 12.0) + look.px(32.0 + 12.0)
-        });
-        let state_of = |words: &str| long(words, look.typo.regular, STATE) + button + look.px(20.0);
+        let mut buttons = Buttons::new(&notice, look, |label| label);
+        let state_of = |words: &str, buttons: &Buttons| {
+            long(words, look.typo.regular, STATE) + buttons.width + look.px(20.0)
+        };
         let rest = (room - name).max(1.0);
-        if matches!(notice.action, Some(("edit_undo", _))) && !app.page.open {
+        if matches!(notice.actions[..], [("edit_undo", _)]) && !app.page.open {
             // Whoever deletes a password may have copied more of them.
             let more = format!("{} {}", notice.words, t("state_deleted_more"));
-            if rest - state_of(&more) >= look.px(NARROWEST_SEARCH) {
+            if rest - state_of(&more, &buttons) >= look.px(NARROWEST_SEARCH) {
                 notice.words = more;
             }
         }
-        let state = state_of(&notice.words);
         let forgetting = app.forgetting.as_ref().filter(|_| !app.page.open);
         let answers =
             forgetting.map(|forgetting| Answers::new(forgetting, look, rest - look.px(GAP), room));
@@ -175,39 +231,63 @@ impl Header {
         };
         let answers = answers.map(|(answers, _)| answers);
 
+        let mut state = state_of(&notice.words, &buttons);
+        if rest - state < least {
+            buttons = Buttons::new(&notice, look, without_keys);
+            state = state_of(&notice.words, &buttons);
+        }
         let is_below = rest - state < least;
         // A hint that does not fit is left out. The rest is always said.
         if is_below && is_hint {
             notice.words.clear();
-            notice.action = None;
+            notice.actions.clear();
             return Self {
                 notice,
+                labels: Vec::new(),
                 margin,
                 search: rest,
                 state: 0.0,
                 is_below: false,
+                has_buttons_below: false,
                 second_line: under,
                 answers,
             };
         }
         let state_room = if is_below { room } else { state };
+        // Several buttons would leave a few letters on each line of the words.
+        let has_buttons_below = is_below && buttons.width > room * 0.55;
         let lines = if is_below {
+            let beside = if has_buttons_below {
+                0.0
+            } else {
+                buttons.width
+            };
             let words = measure(
                 &notice.words,
                 look.typo.regular,
                 look.size(STATE),
-                (room - button).max(1.0),
+                (room - beside).max(1.0),
             );
-            words.height.max(look.px(28.0)) + look.px(6.0)
+            let button = look.px(28.0);
+            let words = words.height;
+            look.px(6.0)
+                + if has_buttons_below {
+                    let gap = look.px(BUTTON_GAP / 2.0);
+                    words + lines_of(&buttons.each, room, gap) as f32 * (button + gap)
+                } else {
+                    words.max(button)
+                }
         } else {
             0.0
         };
         Self {
             notice,
+            labels: buttons.labels,
             margin,
             search: if is_below { rest } else { rest - state },
             state: state_room,
             is_below,
+            has_buttons_below,
             second_line: lines + under,
             answers,
         }
@@ -377,23 +457,27 @@ impl Header {
         } else {
             text::Wrapping::None
         };
-        let button = self
-            .notice
-            .action
-            .as_ref()
-            .map(|(label, message)| match *label {
-                "forget_enter" => danger(look, t(label), message.clone()),
-                _ => pill(look, t(label), Some(message.clone())),
-            });
+        let buttons = self.notice.actions.iter().zip(&self.labels).enumerate();
+        let buttons = buttons.map(|(place, ((key, message), label))| match (place, *key) {
+            (_, "forget_enter") => danger(look, label, message.clone()).into(),
+            (0, _) => pill(look, label, Some(message.clone())).into(),
+            _ => outline(look, label, Some(message.clone())).into(),
+        });
         let words = words(look, self.notice.words.clone(), STATE, color).wrapping(wrapping);
-        let words = if self.is_below && button.is_some() {
+        if self.has_buttons_below {
+            let gap = look.px(BUTTON_GAP / 2.0);
+            let buttons = Row::with_children(buttons).spacing(gap).wrap();
+            let lines = column![words, buttons.vertical_spacing(gap)].spacing(gap);
+            return lines.width(self.state).into();
+        }
+        let words = if self.is_below && !self.notice.actions.is_empty() {
             container(words).width(Length::Fill)
         } else {
             container(words)
         };
         let line = row![words]
-            .push(button)
-            .spacing(look.px(12.0))
+            .extend(buttons)
+            .spacing(look.px(BUTTON_GAP))
             .align_y(Vertical::Center);
         container(line).max_width(self.state).into()
     }
@@ -418,6 +502,14 @@ fn end_of(query: &str, look: &Look, room: f32) -> String {
 mod tests {
     use super::*;
     use crate::app::demo::with_globals;
+
+    #[test]
+    fn buttons_wrap_as_they_are_drawn() {
+        assert_eq!(lines_of(&[100.0], 50.0, 6.0), 1, "nowhere else to go");
+        assert_eq!(lines_of(&[100.0, 94.0], 200.0, 6.0), 1);
+        assert_eq!(lines_of(&[100.0, 95.0], 200.0, 6.0), 2);
+        assert_eq!(lines_of(&[150.0, 90.0, 150.0], 200.0, 6.0), 3);
+    }
 
     #[test]
     fn a_long_search_shows_its_end() {

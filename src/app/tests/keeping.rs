@@ -198,8 +198,8 @@ fn a_deleted_card_can_come_back_and_rises_then() {
             line.words
         );
         assert!(matches!(
-            line.action,
-            Some((_, Message::Ask(Request::Undo)))
+            line.actions[..],
+            [(_, Message::Ask(Request::Undo))]
         ));
 
         let back = Message::Answered(Request::Undo, Ok(Status::default()));
@@ -349,7 +349,7 @@ fn keeping_the_only_cards_of_that_time_closes_the_line() {
             driver
         };
         let mut driver = ask();
-        let (nothing, _) = driver.app.state_line().action.unwrap();
+        let (nothing, _) = driver.app.state_line().actions[0];
         assert_eq!(
             nothing, "forget_close",
             "it erases nothing and does not say so"
@@ -361,7 +361,7 @@ fn keeping_the_only_cards_of_that_time_closes_the_line() {
         let mut driver = ask();
         driver.named(Named::ArrowRight, Code::ArrowRight);
         assert_eq!(words(&driver.app), t("forget_pins_one"));
-        let (erase, _) = driver.app.state_line().action.unwrap();
+        let (erase, _) = driver.app.state_line().actions[0];
         assert_eq!(erase, "forget_enter");
         driver.named(Named::Enter, Code::Enter);
         assert_eq!(words(&driver.app), t("working_forget"));

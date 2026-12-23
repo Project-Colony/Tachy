@@ -23,7 +23,7 @@ const CHROMIUM_PAGE: &str = "chromium/x-source-url";
 /// Types asked for in one copy. A program answers each one, some of them slowly.
 const MOST: usize = 5;
 /// The first one that is offered is read. The last two are names of X11.
-const TEXTS: [&str; 5] = [
+pub(super) const TEXTS: [&str; 5] = [
     "text/plain;charset=utf-8",
     "UTF8_STRING",
     "text/plain",

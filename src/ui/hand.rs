@@ -300,6 +300,9 @@ impl<'a, Message: 'a> Hand<'a, Message> {
             folded: spot.folded,
             going: spot.going,
             lifted: spot.lifted,
+            is_left_out: !self.is_close
+                && !leaf.is_lifted
+                && self.leaves.iter().any(|leaf| leaf.is_lifted),
             stack: (index + 1 == self.pins).then_some(self.pins),
             risen: spot.risen,
             grown: spot.grown,

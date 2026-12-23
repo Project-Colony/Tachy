@@ -196,7 +196,7 @@ impl App {
         let warn = |words: String, action| Notice {
             words,
             tone: Tone::Warning,
-            action,
+            actions: Vec::from_iter(action),
         };
         if let Some(takes_pins) = forgetting.takes_pins {
             // What Enter does with the present answer.
@@ -213,7 +213,7 @@ impl App {
                     return Notice {
                         words: format!("{}, {}", kept(), t("forget_nothing_else")),
                         tone: Tone::Quiet,
-                        action: Some(("forget_close", Message::Forget)),
+                        actions: vec![("forget_close", Message::Forget)],
                     };
                 }
             };
@@ -234,7 +234,7 @@ impl App {
         Notice {
             words: t("forget_nothing").to_string(),
             tone: Tone::Quiet,
-            action: None,
+            actions: Vec::new(),
         }
     }
 }

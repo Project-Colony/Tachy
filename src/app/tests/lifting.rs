@@ -4,10 +4,13 @@ use super::{on_screen, words};
 use crate::app::demo::{self, app, id, with, with_globals};
 use crate::app::driver::Driver;
 use crate::app::lift::Joint;
-use crate::app::{Message, Tone};
-use crate::engine::Card;
-use crate::engine::control::{Deleted, Request, Status};
+use crate::app::programs::Errand;
+use crate::app::{App, Message, SHORTCUTS, Tone};
+use crate::desktop::shortcuts::Shortcut;
+use crate::engine::control::{Deleted, PileNow, Request, Status};
 use crate::engine::history;
+use crate::engine::places::Known;
+use crate::engine::{Card, Places};
 use crate::i18n::{t, t_with};
 use iced::keyboard::key::{Code, Named};
 use iced::keyboard::{self, Key, Modifiers};
@@ -127,9 +130,11 @@ fn the_line_says_what_enter_does_with_them() {
         let of = |key: &str, count: &str| t_with(key, &[("count", count)]);
         assert_eq!(line(&[3]), t("lift_first"));
         assert_eq!(line(&[1, 3, 4]), of("lift_lines", "3"));
-        assert_eq!(line(&[2, 1]), of("lift_pile", "2"), "a picture and a text");
-        assert_eq!(line(&[2, 11]), of("lift_pile", "2"), "two pictures");
-        assert_eq!(line(&[5, 1]), of("lift_pile", "2"), "files and a text");
+        // The way on is in the hand for whoever has no shortcut.
+        let pile = "Entrée copie la 1re des 2 cartes, Ctrl+N dans Tachy colle la suite";
+        assert_eq!(line(&[2, 1]), pile, "a picture and a text");
+        assert_eq!(line(&[2, 11]), pile, "two pictures");
+        assert_eq!(line(&[5, 1]), pile, "files and a text");
         assert_eq!(line(&[5, 15]), of("lift_files", "4"));
         // Two of the twelve are gone.
         let lost = format!("{}, {}", of("lift_files", "10"), of("lift_lost", "2"));
@@ -243,5 +248,140 @@ fn cards_that_were_deleted_together_come_back_together() {
         let app = with(app, [back, Message::Read(Ok(Some(demo::hand())))]);
         assert_eq!(words(&app), "2 cartes sont revenues.");
         assert_eq!(app.raised_card().unwrap().id, id(1));
+    });
+}
+
+/// The keys of the buttons that stand beside the line.
+fn buttons(app: &App) -> Vec<&'static str> {
+    let actions = app.state_line().actions.into_iter();
+    actions.map(|(key, _)| key).collect()
+}
+
+fn with_a_pile(app: App, left: usize) -> App {
+    let pile = PileNow {
+        next: (left > 0).then(|| id(1)),
+        left,
+        ..PileNow::default()
+    };
+    let status = Status {
+        version: env!("CARGO_PKG_VERSION").into(),
+        pile: Some(pile),
+        ..Status::default()
+    };
+    with(app, [Message::Heard(Ok(status))])
+}
+
+#[test]
+fn a_pile_names_the_way_to_its_next_card() {
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::new(folder.path().join("data"), None);
+        let mut hand = with_a_pile(app(demo::hand()), 2);
+        hand.places = Some(places.clone());
+        assert_eq!(words(&hand), "2 cartes en pile");
+        assert_eq!(
+            buttons(&hand),
+            ["pile_paste_next", "pile_shortcut", "pile_stop"]
+        );
+        // The button opens the page that has the line.
+        let hand = with(hand, [Message::ShowShortcuts]);
+        assert!(hand.page.open && hand.page.category == SHORTCUTS);
+        let line = hand.line_for(Shortcut::Next);
+        let copied = [
+            Message::Copy(line),
+            Message::TogglePreferences,
+            Message::DismissNotice,
+        ];
+        let hand = with(hand, copied);
+        assert!(places.knows(Known::NextShortcut));
+        let said = "2 cartes en pile. Super+Ctrl+N colle la suivante";
+        assert_eq!(words(&hand), said);
+        assert_eq!(buttons(&hand), ["pile_paste_next", "pile_stop"]);
+        let mut chosen = with_lifted(demo::hand(), &[1, 2]);
+        chosen.app.knows_next = true;
+        let said = "Entrée copie la 1re des 2 cartes, Super+Ctrl+N colle la suite";
+        assert_eq!(words(&chosen.app), said);
+
+        // Where the user pastes, only copying is promised.
+        let mut elsewhere = with_a_pile(app(demo::hand()), 1);
+        elsewhere.can_paste = false;
+        assert_eq!(buttons(&elsewhere)[0], "pile_copy_next");
+        assert_eq!(buttons(&with_a_pile(app(demo::hand()), 0)), ["pile_stop"]);
+    });
+}
+
+#[test]
+fn the_next_card_of_the_pile_is_pasted_once_the_hand_is_gone() {
+    with_globals(|| {
+        let next = |app: App| {
+            let mut driver = on_screen(app);
+            driver.press(Key::Character("n".into()), Code::KeyN, CTRL);
+            (
+                driver.app.ending().deals,
+                driver.app.is_leaving,
+                words(&driver.app),
+            )
+        };
+        let (deals, leaves, _) = next(with_a_pile(app(demo::hand()), 2));
+        assert!(deals && leaves);
+        let (deals, leaves, said) = next(app(demo::hand()));
+        assert!(!deals && !leaves);
+        assert!(said.contains("Aucune pile"), "{said}");
+    });
+}
+
+#[test]
+fn cards_join_the_pile_that_waits_and_the_line_says_so() {
+    with_globals(|| {
+        let driver = with_lifted(demo::hand(), &[1, 2]);
+        let hand = with_a_pile(driver.app, 3);
+        let said = "Entrée ajoute 2 cartes à la pile ouverte";
+        assert_eq!(words(&hand), said);
+        assert_eq!(buttons(&hand), ["pile_stop"]);
+        // Shift+Enter: nothing is pasted, the first card is not theirs.
+        let mut driver = on_screen(hand);
+        press(&mut driver, Named::Enter, Code::Enter, SHIFT);
+        assert!(!driver.app.pastes);
+    });
+}
+
+#[test]
+fn several_cards_are_mentioned_until_they_were_chosen_once() {
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::new(folder.path().join("data"), None);
+        let mut hand = app(demo::hand());
+        hand.places = Some(places.clone());
+        hand.knows_several = false;
+        assert_eq!(
+            words(&hand),
+            t("hint_paste"),
+            "the line of the design first"
+        );
+        let mut driver = on_screen(hand);
+        right(&mut driver, Modifiers::empty());
+        assert_eq!(words(&driver.app), t("hint_several"));
+        press(&mut driver, Named::Space, Code::Space, CTRL);
+        press(&mut driver, Named::Space, Code::Space, CTRL);
+        assert_eq!(words(&driver.app), t("hint_paste"));
+        assert!(places.knows(Known::Several));
+    });
+}
+
+#[test]
+fn an_errand_is_prepared_once_and_said_when_it_lasts() {
+    with_globals(|| {
+        let mut hand = app(demo::hand());
+        hand.tools.tetrapod = Some("/t".into());
+        let send = || Message::Errand(Errand::Send);
+        let mut hand = with(hand, [send()]);
+        let since = hand.preparing.unwrap();
+        assert_eq!(words(&hand), t("hint_paste"), "most of them take a moment");
+        hand = with(hand, [send()]);
+        assert_eq!(hand.preparing, Some(since), "the second key does nothing");
+        hand.preparing = since.checked_sub(iced::time::Duration::from_secs(1));
+        assert_eq!(words(&hand), t("preparing"));
+        hand = with(hand, [Message::Ready(Err("why".into()))]);
+        assert_eq!((words(&hand).as_str(), hand.preparing), ("why", None));
     });
 }

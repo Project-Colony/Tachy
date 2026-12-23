@@ -56,6 +56,11 @@ fn strength(status: Status) -> f32 {
     }
 }
 
+/// "Copy" of "Copy (Enter)", where there is no room for both.
+pub fn without_keys(label: &'static str) -> &'static str {
+    label.split(" (").next().unwrap_or(label)
+}
+
 /// The main thing to do, a full pill.
 pub fn pill<'a, Message: Clone + 'a>(
     look: &Look,

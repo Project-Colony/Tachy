@@ -28,7 +28,7 @@ use iced::{Element, Length, Padding};
 pub const PAGE: &str = "page";
 
 /// The shortcuts, as pairs of string keys: what to press, what happens.
-const KEYS: [(&str, &str); 32] = [
+const KEYS: [(&str, &str); 33] = [
     ("keys_letters", "keys_letters_do"),
     ("keys_filters", "keys_filters_do"),
     ("keys_move", "keys_move_do"),
@@ -39,6 +39,7 @@ const KEYS: [(&str, &str); 32] = [
     ("keys_lift", "keys_lift_do"),
     ("keys_lift_one", "keys_lift_one_do"),
     ("keys_joint", "keys_joint_do"),
+    ("keys_next", "keys_next_do"),
     ("keys_digit", "keys_digit_do"),
     ("keys_alt_digit", "keys_alt_digit_do"),
     ("keys_verbatim", "keys_verbatim_do"),
@@ -624,9 +625,7 @@ impl<'a> Page<'a> {
         };
         let mut page = self
             .heading("preferences_cat_shortcuts", "shortcuts_desc")
-            .push(bind("shortcut_open", Shortcut::Toggle))
-            .push(bind("shortcut_skip", Shortcut::Skip))
-            .push(bind("shortcut_pause", Shortcut::Pause));
+            .push(bind("shortcut_open", Shortcut::Toggle));
         let pile = |words: &str, shortcut| {
             let words = t_with(words, &[("keys", &keys_label(shortcut))]);
             column![self.say(words), self.sample(app.line_for(shortcut))].spacing(6)
@@ -642,6 +641,9 @@ impl<'a> Page<'a> {
             .push(pile("shortcut_next", Shortcut::Next))
             .spacing(8),
         );
+        page = page
+            .push(bind("shortcut_skip", Shortcut::Skip))
+            .push(bind("shortcut_pause", Shortcut::Pause));
         if let Some(rule) = app.desktop.hide_from_sharing() {
             page = page.push(
                 column![

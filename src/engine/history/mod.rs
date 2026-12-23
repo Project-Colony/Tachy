@@ -658,6 +658,15 @@ impl History {
         Ok(found.is_some())
     }
 
+    /// Every card, for whoever would ask [`Self::has`] of many.
+    pub fn ids(&self) -> Result<HashSet<CardId>> {
+        let mut ids = HashSet::new();
+        for shelf in self.shelves() {
+            ids.extend(shelf.ids()?);
+        }
+        Ok(ids)
+    }
+
     /// Whether [`Self::forget`] erases this card. One that is gone already counts.
     pub fn is_from(&self, card: CardId, since: Option<i64>, with_pins: bool) -> Result<bool> {
         let Some(facts) = self.find(|shelf| shelf.facts(card))? else {

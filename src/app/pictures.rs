@@ -3,7 +3,7 @@
 //!
 //! `TACHY_PICTURES=/some/folder cargo test pictures`
 
-use super::deck::Detail;
+use super::deck::{Detail, Small};
 use super::demo::{self, OVERLAY, app, opening, refused_copy, with, with_globals};
 use super::driver::{self, Driver};
 use super::{App, Edit, HISTORY, Message, PRIVACY, SHORTCUTS, Surface};
@@ -750,6 +750,19 @@ fn pictures_of_what_is_forgotten() {
     });
 }
 
+fn png_of(small: &Small) -> Vec<u8> {
+    let iced::widget::image::Handle::Rgba { pixels, .. } = &small.picture else {
+        panic!("a picture of the demo is made of pixels");
+    };
+    let (width, height) = (small.size.width as u32, small.size.height as u32);
+    let mut file = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_raw(width, height, pixels.to_vec())
+        .unwrap()
+        .write_to(&mut file, image::ImageFormat::Png)
+        .unwrap();
+    file.into_inner()
+}
+
 #[test]
 fn pictures_of_the_pile() {
     use crate::engine::control::PileNow;
@@ -759,10 +772,10 @@ fn pictures_of_the_pile() {
         let news = |place: Option<usize>, left: usize, left_out: usize| {
             let card = place.map(|place| hand[place].clone());
             let details = demo::details(&hand);
-            let small = |card: &Card| {
+            let sign = |card: &Card| {
                 let mut details = details.iter();
                 details.find_map(|(id, detail)| match detail {
-                    Detail::Picture(small) if *id == card.id => small.clone(),
+                    Detail::Picture(Some(small)) if *id == card.id => tab::sign(&png_of(small)),
                     _ => None,
                 })
             };
@@ -773,7 +786,8 @@ fn pictures_of_the_pile() {
                     collects: true,
                     left_out,
                 },
-                card: card.map(|card| (card.clone(), small(&card))),
+                card: card.map(|card| (card.clone(), sign(&card))),
+                has_shortcut: left != 12,
             }
         };
         let shot = |news: &News, name: &str| {
@@ -781,6 +795,7 @@ fn pictures_of_the_pile() {
             let view = crate::screens::tab(news, &look);
             let (size, pixels) = driver::draw(view, tab::size(), 1.5);
             keep(&pixels, size, name);
+            (size, pixels)
         };
         for (place, left, left_out, name) in [
             (None, 0, 0, "tab-empty"),
@@ -804,11 +819,29 @@ fn pictures_of_the_pile() {
         shot(&news(Some(6), 4, 1), "tab-large-text");
         crate::preferences::Prefs::default().apply();
         set_locale(Locale::Fr);
-        let waiting = Status {
+        let (size, pixels) = shot(&news(Some(1), 12, 0), "tab-picture");
+        let row = (size.height / 2 * size.width * 4) as usize;
+        let row = &pixels[row..row + (size.width * 4) as usize];
+        // The mountains, on both sides of the sun.
+        let is_of_the_picture = |pixel: &[u8]| pixel[2] > pixel[0].saturating_add(24);
+        let mut places = (row.chunks(4).enumerate()).filter(|(_, pixel)| is_of_the_picture(pixel));
+        let (first, last) = (places.next().unwrap().0, places.next_back().unwrap().0);
+        let place = tab::look().px(tab::SIGN.width) * 1.5;
+        let width = (last - first + 1) as f32;
+        assert!((width - place).abs() <= 2.0, "{width} for {place}");
+
+        let waiting = || Status {
             pile: Some(news(Some(0), 3, 0).pile),
             ..Status::default()
         };
-        self::shot(heard(design(), waiting), "pile-waits");
+        self::shot(heard(design(), waiting()), "pile-waits");
+        let mut knows = design();
+        knows.knows_next = true;
+        self::shot(heard(knows, waiting()), "pile-waits-shortcut");
+        for (width, height) in [(700.0, 420.0), (380.0, 300.0)] {
+            let name = format!("pile-waits-{width}x{height}");
+            sized(heard(design(), waiting()), width, height, &name);
+        }
     });
 }
 
@@ -837,7 +870,24 @@ fn pictures_of_the_lifted_cards() {
             press_with(&mut ways, "j", Code::KeyJ);
             save(&mut ways, &format!("lift-{way}"));
         }
-        save(&mut of_design(&[1, 0]), "lift-mixed");
+        let mut close = of_design(&[0, 2]);
+        let _ = raise(&mut close, demo::hand()[3].id);
+        close.named(Named::ArrowUp, Code::ArrowUp);
+        close.wait(0.6);
+        let whole = demo::whole(&demo::hand()[3]);
+        let _ = (close.app).update(Message::Opened(demo::hand()[3].id, Ok(Some(whole))));
+        close.wait(0.3);
+        save(&mut close, "lift-apart");
+        for (is_known, name) in [(false, "lift-mixed-new"), (true, "lift-mixed-shortcut")] {
+            let mut mixed = of_design(&[1, 0]);
+            mixed.app.knows_next = is_known;
+            save(&mut mixed, name);
+        }
+        let mut hint = of_design(&[]);
+        hint.app.knows_several = false;
+        hint.named(Named::ArrowRight, Code::ArrowRight);
+        hint.wait(0.6);
+        save(&mut hint, "hint-several");
         save(
             &mut lift(demo::full_hand(), &[14, 15], WIDTH, HEIGHT),
             "lift-files",
