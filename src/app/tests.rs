@@ -1081,6 +1081,24 @@ fn a_text_is_changed_and_nothing_is_lost_without_a_question() {
 }
 
 #[test]
+fn what_is_written_before_the_editor_is_there_goes_into_it() {
+    with_globals(|| {
+        let mut driver = on_screen(app(demo::full_hand()));
+        let _ = driver.app.go_to(5);
+        driver.press(Key::Character("e".into()), Code::KeyE, Modifiers::COMMAND);
+        driver.write("ab");
+        driver.press(Key::Named(Named::Enter), Code::Enter, Modifiers::COMMAND);
+        assert!(!driver.app.is_renewed, "nothing was taken");
+        assert_eq!(driver.app.deck.typed(), "");
+        read_whole(&mut driver);
+        // The keyboard is not on the editor yet.
+        driver.write("c1");
+        assert!(written(&driver).starts_with("abc1fn main"));
+        assert_eq!(driver.app.deck.typed(), "");
+    });
+}
+
+#[test]
 fn the_editor_closes_only_once_the_new_card_is_there() {
     with_globals(|| {
         let mut driver = editing();

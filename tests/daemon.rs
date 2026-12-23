@@ -2213,20 +2213,14 @@ fn the_longest_text_that_can_be_edited_still_answers() {
         world.copy(text("last"));
         let hand = world.open_hand();
         world.press_with_control(screen::E);
-        until("the band is higher", || {
-            world.hand().filter(|picture| picture.height > 400)
-        });
-        let start = Instant::now();
-        // The first letters can come before the editor.
+        // It comes before the editor is there.
+        world.press(screen::E, false);
+        thread::sleep(LATER * 5);
+        world.press_with_control(screen::ENTER);
         until("the new card is there", || {
-            world.press(screen::E, false);
-            thread::sleep(LATER);
-            world.press_with_control(screen::ENTER);
-            thread::sleep(LATER);
-            let texts = world.texts();
-            (texts[0].ends_with(&long) && texts[0].len() > long.len()).then_some(())
+            (world.texts()[0].len() > long.len()).then_some(())
         });
-        println!("editing {} bytes: {:?}", long.len(), start.elapsed());
+        assert!(world.texts()[0] == format!("e{long}"));
         world.press(screen::ESCAPE, false);
         thread::sleep(LATER);
         world.press(screen::ESCAPE, false);

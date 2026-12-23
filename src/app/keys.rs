@@ -196,6 +196,15 @@ impl App {
         if is_press && deed != Deed::Verbatim {
             self.verbatim = false;
         }
+        if let Deed::Write(letters) = &deed
+            && self.write_apart(letters.clone())
+        {
+            return Task::none();
+        }
+        // Enter would take the card, and the letters would be lost.
+        if matches!(deed, Deed::Take { .. }) && self.is_about_to_edit() {
+            return Task::none();
+        }
         let had_question = self.about_to_delete.is_some() && self.notice.is_some();
         self.clear_notice();
 
@@ -291,10 +300,14 @@ impl App {
             }
             Key::Named(Named::Escape) => self.leave_draft(),
             Key::Named(Named::Enter) if modifiers.command() => return self.keep_draft(),
-            _ if deed(event.clone(), false, false) == Some(Deed::Save) => {
-                return self.keep_draft();
-            }
-            _ => {}
+            // Every letter and digit writes here.
+            _ => match deed(event, true, true) {
+                Some(Deed::Save) => return self.keep_draft(),
+                Some(Deed::Write(letters)) => {
+                    self.write_apart(letters);
+                }
+                _ => {}
+            },
         }
         Task::none()
     }

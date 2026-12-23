@@ -13,7 +13,7 @@ use crate::ui::paper::Paper;
 use crate::ui::zoom::{Move, Part, Whole, Zoom};
 use crate::wording;
 use draft::Draft;
-use iced::widget::text_editor::Action;
+use iced::widget::text_editor::{Action, Edit};
 use iced::{Size, Task};
 use std::sync::Arc;
 
@@ -59,8 +59,9 @@ pub struct CloseUp {
     pub card: Card,
     pub view: View,
     pub draft: Option<Draft>,
-    /// The editor opens as soon as the text is there.
-    edits: bool,
+    /// The editor opens as soon as the text is there, with what was written in the
+    /// meantime.
+    early: Option<String>,
 }
 
 impl CloseUp {
@@ -69,7 +70,7 @@ impl CloseUp {
             card: card.clone(),
             view: View::Coming,
             draft: None,
-            edits: false,
+            early: None,
         }
     }
 }
@@ -82,6 +83,12 @@ impl App {
     pub fn is_editing(&self) -> bool {
         let close_up = self.close_up.as_ref();
         close_up.is_some_and(|close_up| close_up.draft.is_some())
+    }
+
+    /// The editor was asked for and the text is not there yet.
+    pub(super) fn is_about_to_edit(&self) -> bool {
+        let close_up = self.close_up.as_ref();
+        close_up.is_some_and(|close_up| close_up.early.is_some())
     }
 
     /// The raised card grows. Nothing happens to a step or to an empty hand.
@@ -155,8 +162,10 @@ impl App {
             Content::NoPicture => View::NoPicture,
             Content::Files(files) => View::Files(files),
         };
-        if std::mem::take(&mut open.edits) {
-            return self.open_editor();
+        if let Some(early) = open.early.take() {
+            let opened = self.open_editor();
+            self.write_apart(early);
+            return opened;
         }
         Task::none()
     }
@@ -222,7 +231,7 @@ impl App {
             return read;
         };
         if matches!(open.view, View::Coming) {
-            open.edits = true;
+            open.early.get_or_insert_default();
             return read;
         }
         self.open_editor()
@@ -257,6 +266,23 @@ impl App {
         if let Some(draft) = self.draft() {
             draft.perform(action);
         }
+    }
+
+    /// Letters that did not go through the editor: it has the keyboard a moment
+    /// after it was asked for, and not after a click beside it. `false` when no
+    /// text is being written, nor about to be.
+    pub(super) fn write_apart(&mut self, letters: String) -> bool {
+        let Some(open) = &mut self.close_up else {
+            return false;
+        };
+        if let Some(early) = &mut open.early {
+            early.push_str(&letters);
+        } else if open.draft.is_none() {
+            return false;
+        } else if !letters.is_empty() {
+            self.write(Action::Edit(Edit::Paste(Arc::new(letters))));
+        }
+        true
     }
 
     pub(super) fn undo(&mut self) {
