@@ -93,6 +93,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("forgot_nothing", "Il ne reste aucune carte de ce moment."),
     ("forgot_clipboard", "Le presse-papiers est vide aussi."),
     (
+        "forgot_not_clipboard",
+        "Le presse-papiers n’a pas été vidé, car l’enregistrement est arrêté\u{a0}: ce qu’il contient peut encore être collé.",
+    ),
+    (
         "cli_forgot_not_pins",
         "{count} cartes épinglées de ce moment sont toujours là. Ajoutez --pins pour les effacer.",
     ),
@@ -127,7 +131,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "refusal_nothing_to_undo",
-        "Aucune carte supprimée ne peut revenir\u{a0}: il faut moins de 10 secondes.",
+        "Il n’y a plus de carte à faire revenir\u{a0}: les 10 secondes sont passées.",
     ),
     (
         "refusal_not_on_this_system",
@@ -209,6 +213,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Alt+2 prend la carte 2, Haut agrandit, /image filtre",
     ),
     (
+        "hint_search_few",
+        "Entrée copie, Haut agrandit, /image filtre",
+    ),
+    (
         "hint_filters",
         "/image  /lien  /fichier  /couleur  /épinglée",
     ),
@@ -223,16 +231,19 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("forget_not_pins", "Les garder"),
     ("forget_pins_too", "Les effacer aussi"),
     ("forget_enter", "Effacer (Entrée)"),
+    ("forget_close", "Fermer (Entrée)"),
     ("forget_cards", "{count} cartes, pour de bon"),
     ("forget_cards_one", "1 carte, pour de bon"),
-    (
-        "forget_pins",
-        "{count} cartes épinglées datent aussi de ce moment",
-    ),
-    (
-        "forget_pins_one",
-        "1 carte épinglée date aussi de ce moment",
-    ),
+    ("forget_pins", "{count} cartes épinglées à effacer"),
+    ("forget_pins_one", "1 carte épinglée à effacer"),
+    ("forget_some", "{count} cartes à effacer"),
+    ("forget_some_one", "1 carte à effacer"),
+    ("forget_pins_among", "dont {count} épinglées"),
+    ("forget_pins_among_one", "dont 1 épinglée"),
+    ("forget_pins_kept", "{count} épinglées gardées"),
+    ("forget_pins_kept_one", "1 épinglée gardée"),
+    ("forget_nothing_else", "rien à effacer"),
+    ("forget_kept_all", "Rien n’a été effacé."),
     (
         "forget_only_pins",
         "Seules des cartes épinglées datent de ce moment",
@@ -292,6 +303,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Seule une carte épinglée se déplace. Ctrl+P épingle celle-ci.",
     ),
     (
+        "move_not_in_a_search",
+        "La carte épinglée voisine est cachée par la recherche. Échap finit la recherche.",
+    ),
+    (
         "delete_pinned",
         "Cette carte est épinglée. Appuyez encore sur Maj+Suppr, ou sur la corbeille, pour la supprimer.",
     ),
@@ -330,6 +345,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("act_save", "Enregistrer (Ctrl+S)"),
     ("act_open_link", "Ouvrir le lien (Ctrl+O)"),
     ("act_open_page", "Ouvrir sa page (Ctrl+O)"),
+    ("act_name", "Nommer (F2)"),
+    ("act_pin_left", "Vers la gauche (Ctrl+Maj+Gauche)"),
+    ("act_pin_right", "Vers la droite (Ctrl+Maj+Droite)"),
     ("edit_title", "Modifier le texte"),
     ("edit_keep", "En faire une carte (Ctrl+Entrée)"),
     ("edit_undo", "Annuler (Ctrl+Z)"),
@@ -405,7 +423,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "state_deleted",
-        "Carte supprimée. Elle sera effacée pour de bon dans {left} s.",
+        "Carte supprimée, effacée pour de bon dans {left} s. Ctrl+H en efface plusieurs.",
     ),
     (
         "state_not_moved",
@@ -416,6 +434,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Tachy ne suit plus le presse-papiers. Redémarrez son service.",
     ),
     ("state_restarting", "Redémarrage…"),
+    ("working_forget", "Effacement en cours…"),
+    ("working_move", "L’historique change de place…"),
     (
         "state_in_memory",
         "{reason} Les nouvelles restent en mémoire pour cette session.",
@@ -725,12 +745,16 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "privacy_programs_unknown",
         "Cette liste ne fait rien ici\u{a0}: seul Hyprland indique la fenêtre qui a le clavier.",
     ),
+    (
+        "privacy_programs_no_answer",
+        "Hyprland n’indique pas à Tachy la fenêtre qui a le clavier. Tant qu’un programme est sur cette liste, aucune copie n’est lue. Redémarrer l’enregistrement peut suffire.",
+    ),
     ("programs_installed", "Installés\u{a0}:"),
     ("programs_open", "Ouverts\u{a0}:"),
     ("privacy_forget", "Oublier les dernières minutes"),
     (
         "privacy_forget_desc",
-        "Efface pour de bon ce que vous avez copié depuis 5 ou 15 minutes, ou depuis une heure. Le presse-papiers est vidé avec.",
+        "Efface pour de bon ce que vous avez copié depuis 5 ou 15 minutes, ou depuis une heure. Le presse-papiers est vidé aussi si sa copie est de ce moment, mais pas quand l’enregistrement est arrêté. Un autre historique du presse-papiers, comme celui de votre bureau, garde ses propres copies.",
     ),
     (
         "privacy_stopped",

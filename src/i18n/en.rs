@@ -76,6 +76,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("forgot_nothing", "No card of that time is left."),
     ("forgot_clipboard", "The clipboard is empty too."),
     (
+        "forgot_not_clipboard",
+        "The clipboard was not emptied, because recording is stopped: what it holds can still be pasted.",
+    ),
+    (
         "cli_forgot_not_pins",
         "{count} pinned cards of that time are still there. Add --pins to erase them.",
     ),
@@ -110,7 +114,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "refusal_nothing_to_undo",
-        "There is no deleted card to bring back: it takes less than 10 seconds.",
+        "There is no deleted card to bring back any more: the 10 seconds are over.",
     ),
     (
         "refusal_not_on_this_system",
@@ -191,6 +195,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "hint_search",
         "Alt+2 takes card 2, Up enlarges, /image filters",
     ),
+    (
+        "hint_search_few",
+        "Enter copies, Up enlarges, /image filters",
+    ),
     ("hint_filters", "/image  /link  /file  /colour  /pinned"),
     ("name_lead", "Name:"),
     ("forget_lead", "Erase:"),
@@ -203,10 +211,19 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("forget_not_pins", "Keep them"),
     ("forget_pins_too", "Erase them too"),
     ("forget_enter", "Erase (Enter)"),
+    ("forget_close", "Close (Enter)"),
     ("forget_cards", "{count} cards, for good"),
     ("forget_cards_one", "1 card, for good"),
-    ("forget_pins", "{count} pinned cards are of that time too"),
-    ("forget_pins_one", "1 pinned card is of that time too"),
+    ("forget_pins", "{count} pinned cards to erase"),
+    ("forget_pins_one", "1 pinned card to erase"),
+    ("forget_some", "{count} cards to erase"),
+    ("forget_some_one", "1 card to erase"),
+    ("forget_pins_among", "{count} of them pinned"),
+    ("forget_pins_among_one", "1 of them pinned"),
+    ("forget_pins_kept", "{count} pinned cards kept"),
+    ("forget_pins_kept_one", "1 pinned card kept"),
+    ("forget_nothing_else", "nothing to erase"),
+    ("forget_kept_all", "Nothing was erased."),
     ("forget_only_pins", "Only pinned cards are of that time"),
     (
         "forget_no_card",
@@ -266,6 +283,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Only a pinned card can be moved. Ctrl+P pins this one.",
     ),
     (
+        "move_not_in_a_search",
+        "The pinned card beside this one is hidden by the search. Escape ends the search.",
+    ),
+    (
         "delete_pinned",
         "This card is pinned. Press Shift+Delete again, or click the bin again, to delete it.",
     ),
@@ -301,6 +322,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("act_save", "Save (Ctrl+S)"),
     ("act_open_link", "Open the link (Ctrl+O)"),
     ("act_open_page", "Open its page (Ctrl+O)"),
+    ("act_name", "Name (F2)"),
+    ("act_pin_left", "Move left (Ctrl+Shift+Left)"),
+    ("act_pin_right", "Move right (Ctrl+Shift+Right)"),
     ("edit_title", "Edit the text"),
     ("edit_keep", "Make a new card (Ctrl+Enter)"),
     ("edit_undo", "Undo (Ctrl+Z)"),
@@ -364,7 +388,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "state_deleted",
-        "Card deleted. It is erased for good in {left} s.",
+        "Card deleted, erased for good in {left} s. Ctrl+H erases several.",
     ),
     ("state_not_moved", "The history could not move. {reason}"),
     (
@@ -372,6 +396,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Tachy does not follow the clipboard any more. Start its service again.",
     ),
     ("state_restarting", "Starting again…"),
+    ("working_forget", "Erasing…"),
+    ("working_move", "Moving the history…"),
     (
         "state_in_memory",
         "{reason} New ones stay in memory for this session.",
@@ -672,12 +698,16 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "privacy_programs_unknown",
         "This list does nothing here: only Hyprland says which window has the keyboard.",
     ),
+    (
+        "privacy_programs_no_answer",
+        "Hyprland does not tell Tachy which window has the keyboard. As long as a program is on this list, no copy is read. Starting recording again can be enough.",
+    ),
     ("programs_installed", "Installed:"),
     ("programs_open", "Open now:"),
     ("privacy_forget", "Forget the last minutes"),
     (
         "privacy_forget_desc",
-        "Erases what you copied in the last 5 or 15 minutes, or in the last hour, for good. The clipboard is emptied with it.",
+        "Erases what you copied in the last 5 or 15 minutes, or in the last hour, for good. The clipboard is emptied too if its copy is of that time, but not while recording is stopped. Another clipboard history, such as the one of your desktop, keeps its own copies.",
     ),
     (
         "privacy_stopped",

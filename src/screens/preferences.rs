@@ -3,11 +3,11 @@
 
 use crate::app::{self, App, Edit, Message, Turn, keys_label};
 use crate::desktop::shortcuts::Shortcut;
-use crate::engine::control::Request;
+use crate::engine::Settings;
+use crate::engine::control::{Request, Windows};
 use crate::engine::history::{MOST_PINNED_BYTES, MOST_PINS};
-use crate::engine::programs::Programs;
+use crate::engine::programs::{Program, Programs};
 use crate::engine::service::State as Service;
-use crate::engine::{Settings, Source};
 use crate::i18n::{t, t_with};
 use crate::logging::Log;
 use crate::preferences::Language;
@@ -374,12 +374,8 @@ impl<'a> Page<'a> {
             .spacing(3),
         );
         if let Some(space) = &app.page.space {
-            let is_in_memory = match app.status() {
-                Some(status) => status.has_history_in_memory,
-                None => is_in_memory,
-            };
             page = page.push(self.say(t_with(
-                if is_in_memory {
+                if space.is_in_memory {
                     "history_space_in_memory"
                 } else {
                     "history_space"
@@ -466,7 +462,11 @@ impl<'a> Page<'a> {
         let forget = self.setting(
             "privacy_forget",
             "privacy_forget_desc",
-            outline(look, t("forget_choose"), Some(Message::AskToForget)),
+            outline(
+                look,
+                t("forget_choose"),
+                (!app.shows_steps()).then_some(Message::AskToForget),
+            ),
         );
         let loose = app.deck.loose();
         let clear: Element<'a, Message> = if app.page.clears {
@@ -533,28 +533,28 @@ impl<'a> Page<'a> {
         let look = &self.look;
         let nothing = Programs::default();
         let programs = self.app.page.programs.as_ref();
-        let is_unknown = programs.is_some_and(|programs| !programs.are_known);
+        // The daemon does not always have the variables of the desktop.
+        let windows = match self.app.status().and_then(|status| status.windows) {
+            Some(windows) => Some(windows),
+            None => programs.map(|programs| programs.windows),
+        };
         let programs = programs.unwrap_or(&nothing);
         let list = &self.app.prefs.history.never_kept;
         let known = || {
-            let sources = programs.listed.iter().chain(&programs.suggested);
-            sources.chain(&programs.open)
+            let programs_known = programs.listed.iter().chain(&programs.suggested);
+            programs_known.chain(&programs.open)
         };
         let chosen = list.iter().map(|class| {
-            let source = known().find(|source| source.class == *class);
-            let name = source.map_or(class.as_str(), |source| &source.name);
+            let program = known().find(|program| program.has(class));
+            let name = program.map_or(class.as_str(), |program| &program.name);
             removable(look, name, Message::Edit(Edit::Include(class.clone()))).into()
         });
-        let is_listed = |source: &&Source| {
-            let class = source.class.to_lowercase();
-            list.iter().any(|listed| listed.to_lowercase() == class)
-        };
-        let add = |lead: &str, sources: Vec<&Source>| {
-            let buttons = sources.iter().map(|source| {
-                let add = Message::Edit(Edit::Exclude(source.class.clone()));
-                outline(look, &source.name, Some(add)).into()
+        let add = |lead: &str, programs: Vec<&Program>| {
+            let buttons = programs.iter().map(|program| {
+                let add = Message::Edit(Edit::Exclude(program.class.clone()));
+                outline(look, &program.name, Some(add)).into()
             });
-            (!sources.is_empty()).then(|| {
+            (!programs.is_empty()).then(|| {
                 let lead = container(self.say(t(lead))).center_y(look.px(28.0));
                 let all = std::iter::once(lead.into()).chain(buttons);
                 Row::with_children(all)
@@ -563,19 +563,22 @@ impl<'a> Page<'a> {
                     .vertical_spacing(8)
             })
         };
-        let free = |source: &&Source| !is_listed(source);
+        let free = |program: &&Program| !program.is_on(list);
         let suggested: Vec<_> = programs.suggested.iter().filter(free).collect();
         let mut open: Vec<_> = programs.open.iter().filter(free).collect();
-        open.retain(|source| !suggested.iter().any(|it| it.class == source.class));
+        open.retain(|program| !suggested.iter().any(|it| it.has(&program.class)));
 
         let about = column![
             self.title(t("privacy_programs")),
             self.say(t("privacy_programs_desc")),
         ];
         let mut content = column![about.spacing(3)].spacing(8);
-        if is_unknown {
-            content = content.push(self.warn(t("privacy_programs_unknown")));
-        }
+        let warning = match windows {
+            Some(Windows::NotHere) => Some("privacy_programs_unknown"),
+            Some(Windows::NoAnswer) => Some("privacy_programs_no_answer"),
+            Some(Windows::Known) | None => None,
+        };
+        content = content.push(warning.map(|key| self.warn(t(key))));
         content
             .push((!list.is_empty()).then(|| {
                 Row::with_children(chosen)

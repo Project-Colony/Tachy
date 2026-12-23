@@ -250,6 +250,8 @@ impl Hyprland {
     pub fn start(runtime: &Path) -> Self {
         let folder: PathBuf = runtime.join("hypr").join(INSTANCE);
         std::fs::create_dir_all(&folder).unwrap();
+        // Its process, and the display that it made.
+        std::fs::write(folder.join("hyprland.lock"), format!("812\n{DISPLAY}\n")).unwrap();
         let socket = std::os::unix::net::UnixListener::bind(folder.join(".socket.sock")).unwrap();
         let window = Arc::new(Mutex::new("{}".to_string()));
         let orders = Arc::new(Mutex::new(Vec::new()));

@@ -7,8 +7,7 @@ use super::demo::{self, OVERLAY, app, opening, refused_copy, with, with_globals}
 use super::driver::Driver;
 use super::{App, Edit, HISTORY, Message, PRIVACY, SHORTCUTS, Surface};
 use crate::engine::StorageProblem;
-use crate::engine::card::Source;
-use crate::engine::control::{HiddenCard, NotKept, Refusal, Request, Status};
+use crate::engine::control::{HiddenCard, NotKept, Refusal, Request, Status, Windows};
 use crate::engine::history::{self, Space};
 use crate::engine::programs::Programs;
 use crate::engine::search::Words;
@@ -89,16 +88,21 @@ fn new_user(service: Service) -> App {
     )
 }
 
+fn measured(is_in_memory: bool) -> Message {
+    Message::Measured(Some(Space {
+        history: 12_300_000,
+        is_in_memory,
+        pins: 3_400_000,
+        pin_count: 7,
+    }))
+}
+
 /// Opens Preferences on a category, with some of its sections.
 fn page(app: App, category: usize, sections: &[&'static str]) -> App {
     let open = [
         Message::TogglePreferences,
         Message::Edit(Edit::Category(category)),
-        Message::Measured(Some(Space {
-            history: 12_300_000,
-            pins: 3_400_000,
-            pin_count: 7,
-        })),
+        measured(false),
     ];
     let sections = sections.iter().map(|key| Message::Edit(Edit::Section(key)));
     with(app, open.into_iter().chain(sections))
@@ -674,8 +678,15 @@ fn pictures_of_what_is_forgotten() {
         };
         let mut left = demo::hand();
         left.remove(1);
-        let gone = with(app(demo::hand()), [Message::Read(Ok(Some(left)))]);
-        shot(heard(gone, deleted), "deleted");
+        for (width, height) in [(WIDTH, HEIGHT), (700.0, 420.0), (380.0, 300.0)] {
+            let read = Message::Read(Ok(Some(left.clone())));
+            let gone = with(app(demo::hand()), [read]);
+            let name = match width {
+                WIDTH => "deleted".to_string(),
+                _ => format!("deleted-{width}x{height}"),
+            };
+            sized(heard(gone, deleted.clone()), width, height, &name);
+        }
 
         let open = |cards, width, height| {
             let mut driver = Driver::new(app(cards), width, height);
@@ -701,6 +712,19 @@ fn pictures_of_what_is_forgotten() {
         driver.named(Named::ArrowRight, Code::ArrowRight);
         driver.wait(0.5);
         save(&mut driver, "forget-pins-too");
+        let mut pins = demo::pinned_hand().split_off(5);
+        for card in &mut pins[2..] {
+            card.copied_at = history::now() - 100;
+        }
+        let mut driver = open(pins, WIDTH, HEIGHT);
+        save(&mut driver, "forget-only-pins");
+        driver.named(Named::Enter, Code::Enter);
+        driver.wait(0.6);
+        save(&mut driver, "forget-only-pins-kept");
+        let mut driver = open(demo::hand(), WIDTH, HEIGHT);
+        driver.named(Named::Enter, Code::Enter);
+        driver.wait(0.1);
+        save(&mut driver, "forget-working");
         save(&mut open(demo::hand(), 700.0, 420.0), "forget-700x420");
         save(&mut open(demo::hand(), 380.0, 300.0), "forget-380x300");
         save(
@@ -841,13 +865,10 @@ fn pictures_of_the_preferences() {
         };
         let paused = heard(page(design(), PRIVACY, &[]), paused);
         sized(paused, 1160.0, 760.0, "preferences-privacy-paused");
-        let source = |name: &str| Source {
-            name: name.into(),
-            class: name.to_lowercase(),
-        };
-        let programs = |are_known| {
+        let source = demo::program;
+        let programs = |windows| {
             Message::Programs(Programs {
-                are_known,
+                windows,
                 open: ["Discord", "Firefox", "Ghostty"].map(source).into(),
                 suggested: ["Bitwarden", "Lilypad"].map(source).into(),
                 listed: vec![source("KeePassXC")],
@@ -855,15 +876,29 @@ fn pictures_of_the_preferences() {
         };
         let exclude = |class: &str| Message::Edit(Edit::Exclude(class.into()));
         let listed = || with(page(design(), PRIVACY, &[]), [exclude("keepassxc")]);
-        let with_programs = with(listed(), [programs(true)]);
+        let with_programs = with(listed(), [programs(Windows::Known)]);
         sized(with_programs, 1160.0, 1000.0, "preferences-programs");
-        let narrow = with(listed(), [programs(false)]);
+        let narrow = with(listed(), [programs(Windows::NotHere)]);
         sized(narrow, 420.0, 900.0, "preferences-programs-unknown");
+        let silent = Status {
+            windows: Some(Windows::NoAnswer),
+            ..Status::default()
+        };
+        let silent = heard(with(listed(), [programs(Windows::Known)]), silent);
+        sized(silent, 1160.0, 1000.0, "preferences-programs-no-answer");
         let memory = with(
             page(design(), HISTORY, &[]),
-            [Message::Edit(Edit::MemoryOnly(true))],
+            [
+                Message::Edit(Edit::MemoryOnly(true)),
+                Message::Answered(Request::Reload, Ok(Status::default())),
+                measured(true),
+            ],
         );
         sized(memory, 1160.0, 860.0, "preferences-memory");
+        // Nothing moves before the service starts.
+        let stopped = refused(page(design(), HISTORY, &[]), Refusal::NotRunning);
+        let later = with(stopped, [Message::Edit(Edit::MemoryOnly(true))]);
+        sized(later, 1160.0, 860.0, "preferences-memory-later");
         let clears = with(page(design(), PRIVACY, &[]), [Message::Edit(Edit::Clear)]);
         sized(clears, 1160.0, 760.0, "preferences-privacy-clear");
         sized(

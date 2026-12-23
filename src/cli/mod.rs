@@ -3,6 +3,8 @@
 mod arguments;
 mod report;
 
+#[cfg(target_os = "linux")]
+use crate::engine::control::Emptied;
 use crate::engine::control::{self, Forgot, Refusal, Request};
 use crate::engine::service::NO_NEW_TRY;
 use crate::engine::{History, Places, Settings, StorageProblem, history, program};
@@ -180,15 +182,21 @@ pub fn forget_since(
             crate::engine::daemon::forget_without_daemon(places, since, with_pins)
                 .map(|cards| Forgot {
                     cards,
-                    clipboard: false,
+                    clipboard: clipboard_without_daemon(),
                 })
                 .map_err(|stop| wording::stop(&stop))
         }
-        Ok(status) => Ok(status.forgot.unwrap_or(Forgot {
-            cards: 0,
-            clipboard: false,
-        })),
+        Ok(status) => Ok(status.forgot.unwrap_or_default()),
         Err(refusal) => Err(told(&refusal)),
+    }
+}
+
+/// Nobody knows how old its copy is, so it stays, and the user has to know.
+#[cfg(target_os = "linux")]
+fn clipboard_without_daemon() -> Emptied {
+    match crate::engine::clipboard::offered() {
+        Some(types) if !types.is_empty() => Emptied::StillThere,
+        _ => Emptied::NotOfThatTime,
     }
 }
 

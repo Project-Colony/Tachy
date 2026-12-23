@@ -84,7 +84,8 @@ impl Answers {
         let mut lines = 1.0;
         let mut left = whole;
         for (_, label) in &this.labels {
-            if taken(label) > left {
+            // The last one of a line has no space after it.
+            if taken(label) - look.px(ANSWER_GAP) > left {
                 lines += 1.0;
                 left = whole;
             }
@@ -366,9 +367,9 @@ impl Header {
             .notice
             .action
             .as_ref()
-            .map(|(label, message)| match message {
-                Message::Forget => danger(look, t(label), message.clone()),
-                message => pill(look, t(label), Some(message.clone())),
+            .map(|(label, message)| match *label {
+                "forget_enter" => danger(look, t(label), message.clone()),
+                _ => pill(look, t(label), Some(message.clone())),
             });
         let words = words(look, self.notice.words.clone(), STATE, color).wrapping(wrapping);
         let words = if self.is_below && button.is_some() {

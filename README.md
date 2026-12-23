@@ -67,7 +67,7 @@ it too.
 | Ctrl+O | open the link, or the page that the copy comes from |
 | Ctrl+P | pin the raised card, or unpin it |
 | Ctrl+Shift+Left, Ctrl+Shift+Right | move a pinned card among the others |
-| F2 | name the raised card |
+| F2 | name the raised card. Seen from close, a card has buttons for its name and its place |
 | Shift+Delete | delete it; a pinned card asks for the keys twice |
 | Ctrl+Z | bring back the card deleted last, for 10 seconds |
 | Ctrl+H | erase the last minutes for good |
@@ -137,8 +137,9 @@ Ctrl+H erases what was copied, or taken from the hand, in the last 5 minutes, 15
 minutes or hour, or everything. The cards that would go are marked and counted
 first. There is no undo. A copy that is still arriving goes too, and so do the
 cards that Ctrl+Z could bring back, and the clipboard when its copy is of that
-time. Pinned cards stay unless you answer otherwise. A second clipboard history
-that runs beside Tachy keeps its own copies.
+time. Pinned cards stay unless you answer otherwise. When the service is stopped
+nobody knows how old the copy on the clipboard is, so it stays there and Tachy
+says so. A second clipboard history that runs beside Tachy keeps its own copies.
 
 ### First launch
 
@@ -188,8 +189,10 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
   open and the password managers found on the computer (KeePassXC, Bitwarden,
   Lilypad). While a window of theirs has the keyboard, nothing of a copy is read.
   This needs Hyprland. It follows the window, so it does not replace the mark
-  that a program sets on its secrets. If Hyprland does not answer, the copy is
-  not read.
+  that a program sets on its secrets. A service that has no
+  `HYPRLAND_INSTANCE_SIGNATURE`, or an old one, finds Hyprland by the display. If
+  Hyprland cannot be reached or does not answer, no copy is read as long as a
+  program is on the list, and Preferences say so.
 - By default the history keeps 200 cards for one day, 20 MB each and 200 MB in
   all. Texts, pictures and lists of files can each have their own duration.
   Pinned cards are outside these limits and have their own: 100 cards or
@@ -199,8 +202,9 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
   lost if the session ends before that.
 - The history can stay in memory only, in `$XDG_RUNTIME_DIR/tachy`. It is lost
   when the session ends, or at shutdown for a user who lingers. Pinned cards stay
-  on the disk. A change of mode copies the cards, checks their number, then erases
-  the old file.
+  on the disk. A change of mode copies the cards, checks them, then erases the old
+  file. If Tachy is stopped halfway, the next start keeps the whole file and
+  finishes erasing the other one.
 - When the session is locked the hand closes, and nothing is pasted. Preferences
   can also have the history cleared then.
 - A damaged database is renamed, and the cards that can still be read go into a
@@ -220,7 +224,7 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
 | `tachy show ID` | write what a card holds, byte for byte; a terminal gets a text without its control characters |
 | `tachy take ID` | put a card on the clipboard |
 | `tachy clear` | delete everything but the pinned cards. The clipboard keeps its copy if another program made it |
-| `tachy forget 15m` | erase what was copied in that time, and the clipboard if its copy is of that time. `--pins` takes the pinned cards of that time too. Without the daemon the clipboard stays as it is |
+| `tachy forget 15m` | erase what was copied in that time, and the clipboard if its copy is of that time. `--pins` takes the pinned cards of that time too. Without the daemon the clipboard stays as it is, and the answer says so |
 
 `pause`, `skip`, `resume` and `forget` also answer with a notification when you add
 `--notify`, for a shortcut that has no terminal. Preferences show the lines that

@@ -1246,7 +1246,9 @@ impl Pen<'_> {
             if strength == 0.0 {
                 continue;
             }
-            let area = sign(look, self.pose, part);
+            // Smaller and lower on a small card, whose title is just above.
+            let low = look.px(2.0 * (1.0 - self.pose.risen));
+            let area = sign(look, self.pose, part).shrink(low) + Vector::new(0.0, low);
             let is_under = self.pose.under == Some(part);
             // A pin that holds is told by its shape too.
             let plate = match (is_on, is_under, self.pose.pressed) {

@@ -54,6 +54,12 @@ impl Shared {
         self.pausing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The number of the last copy that this thread heard of. The daemon can hear of
+    /// it a little later.
+    pub fn newest(&self) -> Ticket {
+        self.newest.load(Ordering::Relaxed)
+    }
+
     /// Whether this copy is left out. One copy is enough to end a
     /// [`Pause::NextCopy`], but for the one that was there when the watch
     /// started: it can be from before the user asked.
@@ -73,26 +79,30 @@ impl Shared {
 }
 
 /// Whether the window that has the keyboard is one of a program whose copies are
-/// not read. When Hyprland does not say which one it is, nothing is read.
+/// not read. When Hyprland does not say which program it is, nothing is read
+/// either. Another desktop never says it, and the list does nothing there.
 fn listed(shared: &Shared, window: &mut Option<Option<Window>>) -> Option<NotKept> {
     let list = shared.never_kept.lock();
     let list = list.unwrap_or_else(PoisonError::into_inner).clone();
     if list.is_empty() {
         return None;
     }
-    match hyprland::ask_for_active_window() {
-        Ok(active) => {
-            let program = active.as_ref().and_then(Window::program);
-            *window = Some(active);
-            program
-                .filter(|class| programs::is_listed(&list, class))
-                .map(|class| NotKept::Listed(Some(origin::name_of(&class))))
-        }
-        Err(error) => {
+    let active = match hyprland::ask_for_active_window() {
+        Ok(active) => active,
+        Err(error) if hyprland::is_here() => {
             tracing::warn!("Hyprland does not say which window copies: {error}");
-            Some(NotKept::Listed(None))
+            return Some(NotKept::Listed(None));
         }
-    }
+        Err(_) => None,
+    };
+    let refusal = match active.as_ref().map(Window::program) {
+        None => None,
+        Some(None) => Some(NotKept::Listed(None)),
+        Some(Some(class)) => programs::is_listed(&list, &class)
+            .then(|| NotKept::Listed(Some(programs::name_of(&class)))),
+    };
+    *window = Some(active);
+    refusal
 }
 
 /// The number of a copy, in the order in which they came.
@@ -219,9 +229,9 @@ fn follow(
             // A picture can be made to break its decoder. The next copy must
             // still be read.
             let read = || match pipes.and_then(|pipes| pipes.read(limit)) {
-                Err(NotKept::Emptied) => read_again(&types, &wanted, limit, || {
-                    shared.newest.load(Ordering::Relaxed) == ticket
-                }),
+                Err(NotKept::Emptied) => {
+                    read_again(&types, &wanted, limit, || shared.newest() == ticket)
+                }
                 result => result,
             };
             let result = catch_unwind(AssertUnwindSafe(read))

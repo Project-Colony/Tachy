@@ -404,8 +404,11 @@ impl App {
                 Task::none()
             }
             Key::Named(Named::Escape) => self.toggle_page(),
-            _ if deed(event.clone(), false, false) == Some(Deed::Preferences) => self.toggle_page(),
-            _ => Task::none(),
+            _ => match deed(event, false, false) {
+                Some(Deed::Preferences) => self.toggle_page(),
+                Some(Deed::Forget) => self.toggle_forgetting(),
+                _ => Task::none(),
+            },
         }
     }
 }

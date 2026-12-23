@@ -10,10 +10,8 @@ mod watch;
 pub use offer::{Prepared, clear, hold, offer, prepare};
 pub use watch::{Shared, Watch, Watched, start};
 
+use super::registry::interfaces;
 use std::time::Duration;
-use wayland_client::globals::{GlobalListContents, registry_queue_init};
-use wayland_client::protocol::wl_registry::{self, WlRegistry};
-use wayland_client::{Connection, Dispatch, QueueHandle};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat};
 
 /// The type that marks what Tachy itself offers, followed by a number that
@@ -83,28 +81,11 @@ const PROTOCOLS: [(&str, &str); 2] = [
 
 /// The protocol through which wl-clipboard-rs follows the clipboard here.
 pub fn protocol() -> Option<&'static str> {
-    struct Registry;
-
-    impl Dispatch<WlRegistry, GlobalListContents> for Registry {
-        fn event(
-            _: &mut Self,
-            _: &WlRegistry,
-            _: wl_registry::Event,
-            _: &GlobalListContents,
-            _: &Connection,
-            _: &QueueHandle<Self>,
-        ) {
-        }
-    }
-
-    let connection = Connection::connect_to_env().ok()?;
-    let (globals, _queue) = registry_queue_init::<Registry>(&connection).ok()?;
-    globals.contents().with_list(|list| {
-        PROTOCOLS
-            .into_iter()
-            .find(|(interface, _)| list.iter().any(|global| global.interface == *interface))
-            .map(|(_, name)| name)
-    })
+    let interfaces = interfaces()?;
+    PROTOCOLS
+        .into_iter()
+        .find(|(interface, _)| interfaces.iter().any(|name| name == interface))
+        .map(|(_, name)| name)
 }
 
 fn support_from(error: &paste::Error) -> Support {

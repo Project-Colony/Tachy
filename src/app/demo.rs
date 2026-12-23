@@ -10,6 +10,7 @@ use crate::engine::change::Change;
 use crate::engine::control::{Became, LastCopy, NotKept, Status};
 use crate::engine::files::{Seen, State};
 use crate::engine::page::Page;
+use crate::engine::programs::Program;
 use crate::engine::search::{Index, Words};
 use crate::engine::service::State as Service;
 use crate::engine::{Card, CardId, Face, Places, history, recognise};
@@ -80,6 +81,16 @@ pub fn card(number: i64, ago: i64, source: Option<&str>, face: Face) -> Card {
         }),
         page: None,
         face,
+    }
+}
+
+/// One that can go on the list of those never kept.
+pub fn program(name: &str) -> Program {
+    let class = name.to_lowercase();
+    Program {
+        name: name.into(),
+        classes: vec![class.clone()],
+        class,
     }
 }
 

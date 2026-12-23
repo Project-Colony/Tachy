@@ -1,7 +1,7 @@
 //! What the daemon and the hand do to keep and to forget.
 
 use super::*;
-use tachy::engine::control::HiddenCard;
+use tachy::engine::control::{Emptied, HiddenCard, Windows};
 
 impl World {
     /// Makes the clock of the hidden cards go on.
@@ -145,7 +145,7 @@ fn forgetting_takes_the_clipboard_and_leaves_what_is_older() {
     world.copy(text("recent-marker"));
     let status = world.ask(forget(300, false));
     let forgot = status.forgot.unwrap();
-    assert_eq!((forgot.cards, forgot.clipboard), (1, true));
+    assert_eq!((forgot.cards, forgot.clipboard), (1, Emptied::Yes));
     // The program that made the copy still runs: its copy goes all the same.
     world.is_emptied();
     assert_eq!(world.texts(), ["old"]);
@@ -156,7 +156,7 @@ fn forgetting_takes_the_clipboard_and_leaves_what_is_older() {
     let secret = vec![(TEXT, bytes("hunter2")), (SECRET, bytes(""))];
     world.copy_in_vain(secret);
     let forgot = world.ask(forget(300, false)).forgot.unwrap();
-    assert_eq!((forgot.cards, forgot.clipboard), (0, true));
+    assert_eq!((forgot.cards, forgot.clipboard), (0, Emptied::Yes));
     world.is_emptied();
 }
 
@@ -166,15 +166,19 @@ fn forgetting_leaves_the_clipboard_to_an_older_or_a_pinned_card() {
     let card = world.copy(text("pinned")).id;
     world.ask(Request::Pin(card));
     let forgot = world.ask(forget(300, false)).forgot.unwrap();
-    assert_eq!((forgot.cards, forgot.clipboard), (0, false));
+    assert_eq!(
+        (forgot.cards, forgot.clipboard),
+        (0, Emptied::NotOfThatTime)
+    );
     let everything = Request::Forget {
         since: None,
         with_pins: false,
     };
-    assert!(!world.ask(everything).forgot.unwrap().clipboard);
+    let forgot = world.ask(everything).forgot.unwrap();
+    assert_eq!(forgot.clipboard, Emptied::NotOfThatTime);
     assert!(!world.desktop.is_empty());
     let forgot = world.ask(forget(300, true)).forgot.unwrap();
-    assert_eq!((forgot.cards, forgot.clipboard), (1, true));
+    assert_eq!((forgot.cards, forgot.clipboard), (1, Emptied::Yes));
     world.is_emptied();
 }
 
@@ -193,6 +197,86 @@ fn a_copy_that_arrives_while_the_last_minutes_go_does_not_come_in_after() {
     // The next one is kept as before.
     world.copy(text("after"));
     assert_eq!(world.texts(), ["after"]);
+}
+
+/// The daemon can hear of a copy after the request that erases it.
+#[test]
+fn a_copy_made_just_before_the_last_minutes_go_does_not_come_in_after() {
+    let world = World::new();
+    for round in 0..40 {
+        world.desktop.copy(text(&format!("late-marker {round}")));
+        thread::sleep(Duration::from_millis(round % 5));
+        world.ask(forget(300, false));
+        thread::sleep(Duration::from_millis(60));
+        assert_eq!(world.texts(), Vec::<String>::new(), "round {round}");
+        world.is_emptied();
+    }
+    world.copy(text("after"));
+    assert_eq!(world.texts(), ["after"]);
+}
+
+#[test]
+fn the_clipboard_is_emptied_before_the_cards_are_erased() {
+    let world = World::new();
+    world.copy(text("password"));
+    // It stands for the seconds that a large history takes.
+    let reader = rusqlite::Connection::open(world.places.history()).unwrap();
+    reader.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let places = world.places.clone();
+    let asked = thread::spawn(move || control::ask(&places, forget(300, false)));
+    world.is_emptied();
+    assert!(!asked.is_finished() && world.cards().len() == 1);
+    reader.execute_batch("ROLLBACK").unwrap();
+    let forgot = asked.join().unwrap().unwrap().forgot.unwrap();
+    assert_eq!((forgot.cards, forgot.clipboard), (1, Emptied::Yes));
+    assert!(world.cards().is_empty());
+}
+
+#[test]
+fn a_text_that_is_written_again_is_not_a_deleted_card_any_more() {
+    let world = World::new();
+    let card = world.copy(text("same")).id;
+    world.copy(text("other"));
+    world.ask(Request::Delete(card));
+    let status = world.ask(Request::Make("same".into()));
+    assert_eq!((status.deleted, status.on_clipboard), (None, Some(card)));
+    assert_eq!(world.texts(), ["same", "other"]);
+    let nothing = control::ask(&world.places, Request::Undo);
+    assert_eq!(nothing, Err(Refusal::NothingToUndo));
+}
+
+#[test]
+fn a_daemon_killed_at_any_moment_of_a_move_keeps_every_card() {
+    let mut world = World::new();
+    for number in 0..10 {
+        let large = format!("{number}").repeat(300_000);
+        world.copy(vec![(TEXT, bytes(large))]);
+    }
+    let pinned = world.cards()[3].id;
+    world.ask(Request::Pin(pinned));
+    let count = |world: &World| world.cards().len();
+    for round in 0..24 {
+        let is_in_memory = round % 2 == 0;
+        let preferences = format!(r#"{{"memory_only": {is_in_memory}}}"#);
+        world.preferences(&preferences);
+        let places = world.places.clone();
+        let asked = thread::spawn(move || control::ask(&places, Request::Reload));
+        thread::sleep(Duration::from_micros(round * 2_300));
+        world.stop();
+        let _ = asked.join();
+        assert_eq!(count(&world), 10, "for the hand, round {round}");
+        // What a daemon does that cannot read them.
+        if round % 3 == 0 {
+            world.preferences("{ not json");
+            world.start();
+            assert_eq!(count(&world), 10, "without preferences, round {round}");
+            world.stop();
+            world.preferences(&preferences);
+        }
+        world.start();
+        assert_eq!(count(&world), 10, "round {round}");
+        assert_eq!(world.places.history().exists(), !is_in_memory);
+    }
 }
 
 #[test]
@@ -219,11 +303,17 @@ fn the_last_minutes_can_be_erased_from_a_terminal_with_or_without_the_daemon() {
     world.copy(text("b"));
     world.stop();
     let words = said(&world, &["forget", "15m", "--pins"]);
-    assert!(words.contains("2 cards erased"), "{words}");
+    assert!(
+        words.contains("2 cards erased") && words.contains("can still be pasted"),
+        "{words}"
+    );
     assert_eq!(world.texts(), ["old"]);
     // Nobody knew how old the copy on the clipboard was. It gets no new card.
     let gone = (vec!["old".to_string()], Some(NotKept::Deleted));
     assert_eq!(world.restart_and_look(), gone);
+    world.stop();
+    world.desktop.empty();
+    assert!(!said(&world, &["forget", "15m"]).contains("clipboard"));
     assert_eq!(run(&world, &["forget"]).0, Some(2));
 }
 
@@ -263,6 +353,67 @@ fn a_program_of_the_list_is_never_asked_for_anything() {
     assert_eq!(world.copy_in_vain(copy()), NotKept::Listed(None));
     assert_eq!(world.desktop.requests(), Vec::<String>::new());
     end(vault);
+}
+
+/// A systemd service has the variables that the session gave it, if it did.
+#[test]
+fn the_daemon_finds_hyprland_without_its_variable_or_with_an_old_one() {
+    for old in [None, Some("an-earlier-session")] {
+        let mut world = World::quiet(Protocol::Ext);
+        world.preferences(r#"{"never_kept": ["Bitwarden"]}"#);
+        let vault = program();
+        world.hyprland.focus("bitwarden", vault.id());
+        world.start_with(|daemon| {
+            daemon.env_remove("HYPRLAND_INSTANCE_SIGNATURE");
+            daemon.envs(old.map(|old| ("HYPRLAND_INSTANCE_SIGNATURE", old)));
+        });
+        let listed = NotKept::Listed(Some("Bitwarden".into()));
+        assert_eq!(world.copy_in_vain(text("hunter2-marker")), listed);
+        assert_eq!(world.desktop.requests(), Vec::<String>::new());
+        let status = world.ask(Request::Status);
+        assert_eq!(status.windows, Some(Windows::Known));
+        end(vault);
+    }
+}
+
+#[test]
+fn nothing_is_read_while_hyprland_cannot_be_reached() {
+    let not_named: fn(&mut Command) = |daemon| {
+        daemon.env_remove("HYPRLAND_INSTANCE_SIGNATURE");
+        daemon.env("XDG_CURRENT_DESKTOP", "Hyprland");
+    };
+    for change in [|_: &mut Command| {}, not_named] {
+        let mut world = World::quiet(Protocol::Ext);
+        world.preferences(r#"{"never_kept": ["Bitwarden"]}"#);
+        // It has crashed: its socket is there, and nobody listens.
+        let folder = world.path("run/hypr").join(INSTANCE);
+        fs::remove_file(folder.join(".socket.sock")).unwrap();
+        drop(UnixListener::bind(folder.join(".socket.sock")).unwrap());
+        world.start_with(change);
+        let copy = world.copy_in_vain(text("hunter2-marker"));
+        assert_eq!(copy, NotKept::Listed(None));
+        assert_eq!(world.desktop.requests(), Vec::<String>::new());
+        let status = world.ask(Request::Status);
+        assert_eq!(status.windows, Some(Windows::NoAnswer));
+        // Without a list there is nothing to know.
+        world.preferences("{}");
+        world.ask(Request::Reload);
+        world.copy(text("kept"));
+    }
+}
+
+#[test]
+fn the_list_stops_no_copy_on_another_desktop() {
+    let mut world = World::quiet(Protocol::Ext);
+    world.preferences(r#"{"never_kept": ["Bitwarden"]}"#);
+    fs::remove_dir_all(world.path("run/hypr")).unwrap();
+    world.start_with(|daemon| {
+        daemon.env_remove("HYPRLAND_INSTANCE_SIGNATURE");
+        daemon.env("XDG_CURRENT_DESKTOP", "sway");
+    });
+    world.copy(text("kept"));
+    let status = world.ask(Request::Status);
+    assert_eq!(status.windows, Some(Windows::NotHere));
 }
 
 /// The windows of iced have no class, those of Lilypad among them.

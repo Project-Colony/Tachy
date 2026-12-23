@@ -1,13 +1,13 @@
 //! The tables of a database file, and how the file of an older version becomes
 //! one of this version.
 
-use super::shelf::{connect, empty};
+use super::shelf::connect;
 use super::{Result, StorageProblem};
 use crate::engine::places::create_private_file;
 use rusqlite::Connection;
 use std::fs;
-use std::io;
-use std::path::Path;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
 /// `PRAGMA user_version` of the tables below. 1 is the one of Tachy 0.1.0.
 const VERSION: i64 = 3;
@@ -132,6 +132,13 @@ pub fn is_sound(database: &Connection) -> rusqlite::Result<bool> {
     Ok(answer == "ok")
 }
 
+/// The same for a file that is not open.
+pub fn is_whole(file: &Path) -> bool {
+    connect(file)
+        .and_then(|database| is_sound(&database))
+        .unwrap_or(false)
+}
+
 /// Makes the tables of a file that holds nothing.
 pub fn start(database: &Connection) -> Result<()> {
     // Has to come before the first table, or a deletion gives no room back to
@@ -215,10 +222,63 @@ pub fn keep(database: &Connection, copy: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Leaves nothing of a file that holds copies.
+/// Of a file that is being erased. Nobody opens it any more.
+const ERASING: &str = ".erasing";
+
+/// Leaves nothing of a file that holds copies, nor of its journal. The file takes
+/// another name first, or a sudden stop would leave one half full of zeros where
+/// the history is looked for. [`finish_erasing`] does the rest then.
 pub fn remove(file: &Path) -> io::Result<()> {
-    match empty(file).and_then(|()| fs::remove_file(file)) {
+    for file in [file, &beside(file, "-journal")] {
+        let erasing = beside(file, ERASING);
+        erase(&erasing)?;
+        match fs::rename(file, &erasing) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            renamed => renamed.and_then(|()| erase(&erasing))?,
+        }
+    }
+    Ok(())
+}
+
+/// Erases what a daemon that was stopped left in this folder.
+pub fn finish_erasing(folder: &Path) {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let is_left = |file: &PathBuf| file.to_string_lossy().ends_with(ERASING);
+    for file in entries.map(|entry| entry.path()).filter(is_left) {
+        if let Err(error) = erase(&file) {
+            tracing::error!("an erased history is still there: {error}");
+        }
+    }
+}
+
+fn beside(file: &Path, end: &str) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(end);
+    name.into()
+}
+
+fn erase(file: &Path) -> io::Result<()> {
+    let old = fs::File::options().write(true).open(file);
+    match old
+        .and_then(|old| empty(&old))
+        .and_then(|()| fs::remove_file(file))
+    {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         done => done,
     }
+}
+
+/// Writes zeros over the file, then leaves nothing in it.
+pub fn empty(mut file: &fs::File) -> io::Result<()> {
+    let length = file.metadata()?.len();
+    let written = io::copy(&mut io::repeat(0).take(length), &mut file)
+        .and_then(|_| file.flush())
+        .and_then(|()| file.sync_data());
+    if let Err(error) = written {
+        // A file system that never writes in place has no room for the zeros,
+        // which would not cover the cards there either.
+        tracing::warn!("the cards are deleted and not written over: {error}");
+    }
+    file.set_len(0)?;
+    file.sync_all()
 }

@@ -404,10 +404,15 @@ impl<'a> Sheet<'a> {
             _ => None,
         };
         let is_files = matches!(card.face, Face::Files { .. });
+        let app = self.app;
+        let moves = |steps| app.can_move_pin(steps).then_some(Message::MovePin(steps));
         let others = [
             is_text.then_some(("act_edit", Some(Message::EditText))),
             (!is_files).then_some(("act_save", Some(Message::Save))),
             open.map(|label| (label, Some(Message::Open))),
+            Some(("act_name", Some(Message::Name))),
+            card.pinned.then(|| ("act_pin_left", moves(-1))),
+            card.pinned.then(|| ("act_pin_right", moves(1))),
         ];
         let copy = ("act_copy", Some(Message::Take));
         self.buttons(None, Some(copy), others.into_iter().flatten().collect())

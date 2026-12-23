@@ -39,6 +39,8 @@ mod origin;
 pub mod paste;
 #[cfg(target_os = "linux")]
 mod pause;
+#[cfg(target_os = "linux")]
+mod registry;
 
 pub use card::{Card, CardId, Content, Face, Source};
 pub use history::{History, StorageProblem};

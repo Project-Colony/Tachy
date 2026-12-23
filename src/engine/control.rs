@@ -5,6 +5,7 @@ use super::card::CardId;
 use super::history::StorageProblem;
 use super::places::Places;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +52,17 @@ pub enum Request {
     Understood,
 }
 
+impl Request {
+    /// How long the daemon can take. Erasing or moving a history of 1 GB is the work
+    /// of a slow disk for minutes.
+    pub fn patience(&self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Forget { .. } | Self::Clear | Self::Reload => 600,
+            _ => 6,
+        })
+    }
+}
+
 /// Every request that worked is answered with the state it leaves.
 pub type Answer = Result<Status, Refusal>;
 
@@ -89,6 +101,8 @@ pub struct Status {
     pub has_history_in_memory: bool,
     /// Why the history is not where the user wants it.
     pub not_moved: Option<StorageProblem>,
+    /// Whether the daemon can tell which window copies. `None` from an older one.
+    pub windows: Option<Windows>,
     /// The clearing at lock is on, and nothing says when the session is locked.
     pub lock_unknown: bool,
     /// The preferences cannot be read. The daemon then keeps more, not less.
@@ -112,6 +126,18 @@ impl Status {
     }
 }
 
+/// Whether a process can know the window that has the keyboard: only Hyprland
+/// says it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Windows {
+    Known,
+    /// The desktop is Hyprland, which cannot be reached or does not answer.
+    NoAnswer,
+    #[default]
+    NotHere,
+}
+
 /// A card that is hidden, and erased in a few seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HiddenCard {
@@ -120,12 +146,23 @@ pub struct HiddenCard {
     pub until: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Forgot {
     /// How many cards are gone.
     pub cards: usize,
-    /// The clipboard was emptied too.
-    pub clipboard: bool,
+    pub clipboard: Emptied,
+}
+
+/// What became of the clipboard then.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Emptied {
+    Yes,
+    /// It is empty, or its copy is older, or it is the one of a pinned card.
+    #[default]
+    NotOfThatTime,
+    /// Nobody knows how old its copy is: no daemon follows it.
+    StillThere,
 }
 
 /// The last thing that was copied.
@@ -200,8 +237,8 @@ impl From<StorageProblem> for Refusal {
     }
 }
 
-/// Asks the daemon, and waits for its answer: a few milliseconds, or a few
-/// seconds when something is stuck.
+/// Asks the daemon, and waits for its answer: a few milliseconds, or as long as
+/// [`Request::patience`] when something is stuck.
 #[cfg(target_os = "linux")]
 pub fn ask(places: &Places, request: Request) -> Answer {
     linux::ask(places, request)
@@ -225,6 +262,7 @@ mod linux {
     use std::thread;
     use std::time::Duration;
 
+    /// For the other side to take a request or an answer.
     const PATIENCE: Duration = Duration::from_secs(8);
     /// Nothing longer is read. [`Request::Make`] can hold a text of some megabytes,
     /// of which each letter can take six bytes here.
@@ -254,7 +292,8 @@ mod linux {
     }
 
     fn exchange(mut stream: &UnixStream, request: &Request) -> io::Result<Answer> {
-        stream.set_read_timeout(Some(PATIENCE))?;
+        // The daemon gives up first, and says it.
+        stream.set_read_timeout(Some(request.patience() + PATIENCE))?;
         stream.set_write_timeout(Some(PATIENCE))?;
         stream.write_all(&line(request)?)?;
         let mut answer = String::new();

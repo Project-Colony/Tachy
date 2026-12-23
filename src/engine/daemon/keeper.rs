@@ -6,7 +6,7 @@ use crate::engine::card::name;
 use crate::engine::card::{CardId, Content, Draft};
 use crate::engine::clipboard::{self, Shared, Watch, Watched};
 use crate::engine::control::{
-    Became, Forgot, HiddenCard, LastCopy, NotKept, Refusal, Request, Status,
+    Became, Emptied, Forgot, HiddenCard, LastCopy, NotKept, Refusal, Request, Status,
 };
 use crate::engine::history::{self, Arrival, History, Home, StorageProblem};
 use crate::engine::left_out;
@@ -30,6 +30,9 @@ const FAREWELL: Duration = Duration::from_secs(2);
 const PREPARING: Duration = Duration::from_secs(5);
 /// For the desktop to show an offer of Tachy.
 const OFFERING: Duration = Duration::from_secs(1);
+/// For the thread that listens to hear of a copy made just before a request that
+/// erases it.
+const LAST_COPY: Duration = Duration::from_millis(30);
 /// Between two tries to take the cards in memory to a disk that refuses them, in
 /// seconds.
 const NEXT_TRY: i64 = 30;
@@ -125,6 +128,9 @@ pub struct Keeper {
     emptied: Option<Instant>,
     /// The copies being read.
     reading: BTreeMap<u64, Coming>,
+    /// Every copy up to this number was erased, those that were on their way here
+    /// too.
+    erased_up_to: u64,
     offered: Option<Offered>,
     /// The last one is brought back first.
     removed: Vec<Removed>,
@@ -163,6 +169,7 @@ impl Keeper {
             ticket: 0,
             emptied: Some(Instant::now()),
             reading: BTreeMap::new(),
+            erased_up_to: 0,
             offered: None,
             removed: Vec::new(),
             last_offer: 0,
@@ -238,7 +245,10 @@ impl Keeper {
         }
     }
 
-    fn copied(&mut self, ticket: u64, watch: Watch) {
+    fn copied(&mut self, ticket: u64, mut watch: Watch) {
+        if watch == Watch::Reading && ticket <= self.erased_up_to {
+            watch = Watch::NotKept(NotKept::Deleted);
+        }
         self.ticket = ticket;
         self.emptied = None;
         let is_own = matches!(watch, Watch::Own(_));
@@ -353,7 +363,7 @@ impl Keeper {
         }
         self.emptied = Some(at);
         self.status.offered.clear();
-        if self.status.last_refused() == Some(&NotKept::Secret) {
+        if let Some(NotKept::Secret | NotKept::Deleted) = self.status.last_refused() {
             // It is gone: nobody has to hear that there was one.
             self.status.last = None;
         }
@@ -523,7 +533,10 @@ impl Keeper {
         }
         let draft = Draft::of_text(text.into_bytes());
         let arrival = self.history.arrival();
-        Ok(self.with_history(|history| history.add(&draft, arrival, &limits))?)
+        let card = self.with_history(|history| history.add(&draft, arrival, &limits))?;
+        // The same text can have a card that was deleted a moment ago.
+        self.is_shown_again(card);
+        Ok(card)
     }
 
     /// The card was taken. It is on the clipboard whatever the disk says.
@@ -574,36 +587,63 @@ impl Keeper {
 
     /// Erases the last minutes, or everything, for good: the cards, those that
     /// could still come back, what is arriving, and the clipboard if its copy is
-    /// from then.
+    /// from then. The clipboard goes first: many cards take seconds.
     fn forget(&mut self, since: Option<i64>, with_pins: bool) -> Result<Forgot, Refusal> {
-        let copied_at = self.status.last.as_ref().map(|last| last.at);
+        thread::sleep(LAST_COPY);
+        let clipboard = self.is_clipboard_from(since, with_pins)?;
         self.forget_what_arrives();
-        let cards = self.with_history(|history| history.forget(since, with_pins))?;
-        self.status.overdue = None;
-        self.status.taken_back = None;
-        self.removed.clear();
-        let is_recent = match self.forget_what_is_gone() {
-            Some(_) => true,
-            // Its card is older, or pinned.
-            None if !matches!(self.held, Held::Nothing) => false,
-            // A copy that has no card is still a copy of that time.
-            None => match (since, copied_at) {
-                (Some(since), Some(at)) => at >= since,
-                (since, _) => since.is_none(),
-            },
-        };
-        let clipboard = is_recent && self.emptied.is_none();
         if clipboard {
+            self.held = Held::Nothing;
             // Until the desktop says that it is empty.
             self.leave_the_copy_alone();
             self.status.last = None;
             empty_the_clipboard();
         }
-        Ok(Forgot { cards, clipboard })
+        let cards = self.with_history(|history| history.forget(since, with_pins))?;
+        self.status.overdue = None;
+        self.status.taken_back = None;
+        self.removed.clear();
+        self.forget_what_is_gone();
+        Ok(Forgot {
+            cards,
+            clipboard: if clipboard {
+                Emptied::Yes
+            } else {
+                Emptied::NotOfThatTime
+            },
+        })
+    }
+
+    /// Whether what is on the clipboard, or about to be, goes with the cards that
+    /// [`History::forget`] erases.
+    fn is_clipboard_from(&self, since: Option<i64>, with_pins: bool) -> Result<bool, Refusal> {
+        // Not heard of yet, so it was made this very moment.
+        if self.shared.newest() > self.ticket {
+            return Ok(true);
+        }
+        let goes = |card| self.history.is_from(card, since, with_pins);
+        if let Some(offered) = self.offered.as_ref().filter(|offered| offered.is_sent)
+            && goes(offered.card)?
+        {
+            return Ok(true);
+        }
+        if self.emptied.is_some() {
+            return Ok(false);
+        }
+        Ok(match self.held {
+            Held::Ours(card) | Held::Kept { card, .. } => goes(card)?,
+            Held::Reading => true,
+            // A copy that has no card is still a copy of that time.
+            Held::Nothing => match (since, &self.status.last) {
+                (Some(since), Some(last)) => last.at >= since,
+                (since, _) => since.is_none(),
+            },
+        })
     }
 
     /// A copy from before must not come in after.
     fn forget_what_arrives(&mut self) {
+        self.erased_up_to = self.shared.newest();
         self.reading.clear();
         if matches!(self.held, Held::Reading) {
             self.held = Held::Nothing;
@@ -619,6 +659,7 @@ impl Keeper {
     }
 
     fn clear(&mut self) -> Result<(), Refusal> {
+        thread::sleep(LAST_COPY);
         self.forget_what_arrives();
         self.with_history(|history| history.forget(None, false))?;
         self.status.overdue = None;

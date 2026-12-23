@@ -138,7 +138,7 @@ impl App {
             }
             Edit::AcceptLimits => {
                 if let Some(lowered) = self.page.lowered.take() {
-                    return self.change_history(lowered.settings);
+                    return self.change_much(lowered.settings, "working_forget");
                 }
             }
             Edit::RefuseLimits => self.page.lowered = None,
@@ -149,10 +149,11 @@ impl App {
                 });
             }
             Edit::MemoryOnly(memory_only) => {
-                let change = self.change_history(Settings {
+                let settings = Settings {
                     memory_only,
                     ..self.prefs.history.clone()
-                });
+                };
+                let change = self.change_much(settings, "working_move");
                 if self.notice.is_none() && self.status().is_none() {
                     self.say(Tone::Quiet, t("memory_later").to_string());
                 }
@@ -177,11 +178,21 @@ impl App {
             Edit::Clear => self.page.clears = true,
             Edit::AcceptClear => {
                 self.page.clears = false;
+                self.working = self.places.is_some().then_some("working_forget");
                 return self.places.as_ref().map_or(Task::none(), errands::clear);
             }
             Edit::RefuseClear => self.page.clears = false,
         }
         Task::none()
+    }
+
+    /// A choice for which the daemon has much to erase or to move.
+    fn change_much(&mut self, settings: Settings, words: &'static str) -> Task<Message> {
+        let change = self.change_history(settings);
+        if self.notice.is_none() && self.status().is_some() {
+            self.working = Some(words);
+        }
+        change
     }
 
     /// Saves the choice, then has the daemon read it.

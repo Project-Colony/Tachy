@@ -2,13 +2,14 @@
 //! minutes, the lock.
 
 use super::{on_screen, words};
-use crate::app::demo::{self, app, id, refused_copy, with, with_globals};
+use crate::app::demo::{self, OVERLAY, app, id, opening, refused_copy, with, with_globals};
 use crate::app::driver::Driver;
 use crate::app::forget::{Answer, Span};
 use crate::app::{App, Edit, Message, PRIVACY, Tone};
 use crate::engine::Card;
-use crate::engine::card::Source;
-use crate::engine::control::{Forgot, HiddenCard, NotKept, Refusal, Request, Status};
+use crate::engine::control::{
+    Emptied, Forgot, HiddenCard, NotKept, Refusal, Request, Status, Windows,
+};
 use crate::engine::history;
 use crate::engine::programs::Programs;
 use crate::i18n::t;
@@ -261,7 +262,7 @@ fn the_cards_of_the_last_minutes_stand_out_before_they_go() {
         assert!(driver.app.forgetting.is_none());
         let forgot = Forgot {
             cards: 1,
-            clipboard: true,
+            clipboard: Emptied::Yes,
         };
         let _ = driver.app.update(Message::Forgot(Ok(forgot)));
         let line = words(&driver.app);
@@ -281,13 +282,17 @@ fn pinned_cards_go_only_after_a_question() {
         assert_eq!(going(&driver), [1], "11 is of that time too, and stays");
         driver.named(Named::Enter, Code::Enter);
         assert!(driver.app.forgetting.is_some(), "it asks");
-        assert_eq!(words(&driver.app), t("forget_pins_one"));
+        let kept = || format!("{}, {}", t("forget_some_one"), t("forget_pins_kept_one"));
+        assert_eq!(words(&driver.app), kept());
         assert_eq!(raised(&driver), 11, "the card in question is seen");
         assert_eq!(going(&driver), [1]);
         driver.named(Named::ArrowRight, Code::ArrowRight);
         assert_eq!(going(&driver), [11, 1]);
+        let among = t("forget_pins_among_one");
+        assert_eq!(words(&driver.app), format!("2 cartes à effacer, {among}"));
         driver.named(Named::ArrowLeft, Code::ArrowLeft);
         assert_eq!(going(&driver), [1]);
+        assert_eq!(words(&driver.app), kept());
         driver.named(Named::Enter, Code::Enter);
         assert!(driver.app.forgetting.is_none());
 
@@ -298,6 +303,164 @@ fn pinned_cards_go_only_after_a_question() {
         assert_eq!(going(&driver), [1, 2, 3, 4, 5]);
         driver.named(Named::Enter, Code::Enter);
         assert!(driver.app.forgetting.is_none());
+    });
+}
+
+#[test]
+fn keeping_the_only_cards_of_that_time_closes_the_line() {
+    with_globals(|| {
+        let ask = || {
+            let mut cards = with_pins();
+            cards.remove(0);
+            let mut driver = forgetting(cards);
+            assert_eq!(words(&driver.app), t("forget_only_pins"));
+            driver.named(Named::Enter, Code::Enter);
+            driver
+        };
+        let mut driver = ask();
+        let (nothing, _) = driver.app.state_line().action.unwrap();
+        assert_eq!(
+            nothing, "forget_close",
+            "it erases nothing and does not say so"
+        );
+        driver.named(Named::Enter, Code::Enter);
+        assert!(driver.app.forgetting.is_none() && driver.app.working.is_none());
+        assert_eq!(words(&driver.app), t("forget_kept_all"));
+
+        let mut driver = ask();
+        driver.named(Named::ArrowRight, Code::ArrowRight);
+        assert_eq!(words(&driver.app), t("forget_pins_one"));
+        let (erase, _) = driver.app.state_line().action.unwrap();
+        assert_eq!(erase, "forget_enter");
+        driver.named(Named::Enter, Code::Enter);
+        assert_eq!(words(&driver.app), t("working_forget"));
+    });
+}
+
+#[test]
+fn a_long_work_is_said_until_it_is_done() {
+    with_globals(|| {
+        let mut driver = forgetting(demo::hand());
+        driver.named(Named::Enter, Code::Enter);
+        // The daemon has no time for the question of every moment.
+        let _ = driver.app.update(Message::Heard(Err(Refusal::NoAnswer)));
+        assert_eq!(words(&driver.app), t("working_forget"));
+        assert!(driver.app.status().is_some());
+        let forgot = Forgot {
+            cards: 1,
+            clipboard: Emptied::Yes,
+        };
+        let _ = driver.app.update(Message::Forgot(Ok(forgot)));
+        assert!(words(&driver.app).starts_with(t("forgot_one")));
+
+        // Without a daemon the hand does it, and may not end before.
+        let stopped = Message::Heard(Err(Refusal::NotRunning));
+        let hand = with(
+            app(demo::hand()),
+            [stopped, Message::AskToForget, Message::Forget],
+        );
+        let hand = with(hand, [Message::Leave]);
+        assert!(!hand.is_leaving);
+        let left = Forgot {
+            cards: 1,
+            clipboard: Emptied::StillThere,
+        };
+        let hand = with(hand, [Message::Forgot(Ok(left))]);
+        assert!(hand.is_leaving);
+        let hand = with(app(demo::hand()), [Message::Forgot(Ok(left))]);
+        let line = hand.state_line();
+        assert_eq!(line.tone, Tone::Warning, "it can still be pasted");
+        assert!(line.words.ends_with(t("forgot_not_clipboard")));
+
+        let moves = [
+            Message::TogglePreferences,
+            Message::Edit(Edit::MemoryOnly(true)),
+        ];
+        let hand = with(app(demo::hand()), moves);
+        assert_eq!(words(&hand), t("working_move"));
+        let hand = with(
+            hand,
+            [Message::Answered(Request::Reload, Err(Refusal::NoAnswer))],
+        );
+        assert_eq!(hand.state_line().tone, Tone::Error);
+    });
+}
+
+#[test]
+fn the_page_opens_the_line_with_the_key_that_it_names() {
+    with_globals(|| {
+        let page = [
+            Message::TogglePreferences,
+            Message::Edit(Edit::Category(PRIVACY)),
+        ];
+        let mut driver = Driver::new(with(app(demo::hand()), page.clone()), 1160.0, 800.0);
+        control(&mut driver, "h", Code::KeyH);
+        assert!(driver.app.forgetting.is_some() && !driver.app.page.open);
+        // There is no line before the first copy.
+        let new = Message::Read(Ok(None));
+        let mut driver = Driver::new(with(opening(OVERLAY), [new]), 1160.0, 800.0);
+        driver.app = with(driver.app, page);
+        control(&mut driver, "h", Code::KeyH);
+        assert!(driver.app.page.open);
+    });
+}
+
+#[test]
+fn the_hint_of_a_search_names_no_card_that_has_no_number() {
+    with_globals(|| {
+        let mut driver = on_screen(app(with_pins()));
+        let index = Message::Indexed(Ok(demo::index_of(&with_pins())));
+        let _ = driver.app.update(index);
+        driver.write("lilas");
+        assert_eq!(driver.app.deck.found().len(), 1);
+        assert_eq!(words(&driver.app), t("hint_search_few"));
+        let _ = driver.app.update(Message::ClearSearch);
+        driver.write("o");
+        assert!(driver.app.deck.found().len() - driver.app.deck.pins() > 1);
+        assert_eq!(words(&driver.app), t("hint_search"));
+    });
+}
+
+#[test]
+fn a_pinned_card_does_not_jump_over_one_that_the_search_hides() {
+    with_globals(|| {
+        let mut cards = with_pins();
+        // From the left: 12, 11, 13.
+        cards.push(Card {
+            pinned: true,
+            place: 300,
+            ..demo::text(13, "FR76 4000")
+        });
+        let mut driver = on_screen(app(cards.clone()));
+        let _ = driver
+            .app
+            .update(Message::Indexed(Ok(demo::index_of(&cards))));
+        driver.write("fr76");
+        let _ = driver.app.go_to(0);
+        assert_eq!(raised(&driver), 12);
+        let _ = driver.app.update(Message::MovePin(1));
+        assert!(!driver.app.is_moving_pin);
+        assert_eq!(words(&driver.app), t("move_not_in_a_search"));
+        // Those that the filter shows are all of them.
+        let _ = driver.app.update(Message::ClearSearch);
+        driver.write("/pinned ");
+        let _ = driver.app.go_to(0);
+        let _ = driver.app.update(Message::MovePin(1));
+        assert!(driver.app.is_moving_pin);
+    });
+}
+
+#[test]
+fn a_name_and_a_place_can_be_given_without_the_keyboard() {
+    with_globals(|| {
+        let mut driver = on_screen(app(with_pins()));
+        let _ = driver.app.go_to(0);
+        assert!(!driver.app.can_move_pin(-1) && driver.app.can_move_pin(1));
+        let _ = driver.app.update(Message::Name);
+        assert!(driver.app.naming.is_some());
+        // A copy has no place to go.
+        let _ = driver.app.go_to(3);
+        assert!(!driver.app.can_move_pin(-1) && !driver.app.can_move_pin(1));
     });
 }
 
@@ -344,12 +507,9 @@ fn a_lock_closes_the_hand_and_pastes_nothing() {
 #[test]
 fn programs_go_on_the_list_and_leave_it() {
     with_globals(|| {
-        let source = |name: &str| Source {
-            name: name.into(),
-            class: name.to_lowercase(),
-        };
+        let source = demo::program;
         let programs = Programs {
-            are_known: true,
+            windows: Windows::Known,
             open: vec![source("Firefox"), source("Bitwarden")],
             suggested: vec![source("Bitwarden")],
             listed: Vec::new(),

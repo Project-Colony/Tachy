@@ -103,8 +103,14 @@ impl World {
     }
 
     fn start(&mut self) {
-        let daemon = self.command("daemon").stderr(Stdio::null()).spawn();
-        self.daemon = Some(daemon.unwrap());
+        self.start_with(|_| {});
+    }
+
+    /// With the variables that a service can have or miss.
+    fn start_with(&mut self, change: impl FnOnce(&mut Command)) {
+        let mut daemon = self.command("daemon");
+        change(&mut daemon);
+        self.daemon = Some(daemon.stderr(Stdio::null()).spawn().unwrap());
         until("the daemon answers", || {
             control::ask(&self.places, Request::Status).ok()
         });

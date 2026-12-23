@@ -13,7 +13,7 @@ use crate::engine::settings::{Limits, Lives};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -136,7 +136,7 @@ impl Shelf {
     }
 
     /// Takes over every card that can be read in a damaged file. How many.
-    fn rescue(&mut self, damaged: &Path) -> usize {
+    pub fn rescue(&mut self, damaged: &Path) -> usize {
         let Ok(Some(old)) = Self::open(damaged) else {
             return 0;
         };
@@ -370,6 +370,22 @@ impl Shelf {
         let count = self
             .database
             .query_row(seen, [since], |row| row.get::<_, i64>(0))?;
+        let bytes = "SELECT COALESCE(SUM(bytes) FILTER (WHERE copied_at >= ?1), 0),
+                     SUM(bytes) FILTER (WHERE copied_at < ?1) FROM cards";
+        let (going, left): (i64, Option<i64>) = self
+            .database
+            .query_row(bytes, [since], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let Some(left) = left else {
+            self.clear()?;
+            return Ok(count as usize);
+        };
+        // SQLite would write several times what goes, this once what stays.
+        if going > MUCH && left < 3 * going {
+            match self.start_again_with(since) {
+                Ok(()) => return Ok(count as usize),
+                Err(problem) => tracing::warn!("the cards go one by one: {problem:?}"),
+            }
+        }
         let forgotten = "DELETE FROM cards WHERE copied_at >= ?1";
         self.deleting(|cards| Ok(cards.execute(forgotten, [since])?))?;
         Ok(count as usize)
@@ -414,22 +430,53 @@ impl Shelf {
         Ok(true)
     }
 
+    /// Leaves only the cards from before that time, in a new file that takes the
+    /// place of this one.
+    fn start_again_with(&mut self, before: i64) -> Result<()> {
+        let fresh = moving(&self.file);
+        schema::remove(&fresh)?;
+        create_private_file(&fresh)?;
+        let mut kept = Self::started(&fresh)?;
+        // It is checked and written to the disk at the end.
+        kept.database
+            .execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF")?;
+        let cards: Vec<CardId> = {
+            let query = "SELECT id FROM cards WHERE copied_at < ?1";
+            let mut query = self.database.prepare(query)?;
+            let cards = query.query_map([before], |row| row.get(0).map(CardId))?;
+            cards.collect::<rusqlite::Result<_>>()?
+        };
+        let copied = cards.iter().try_for_each(|card| {
+            let is_whole = self.copy_to(&mut kept, *card, None)?;
+            // Everything stays as it was, rather than a card less.
+            is_whole.then_some(()).ok_or(StorageProblem::Lost)
+        });
+        drop(kept);
+        let ready = copied.and_then(|()| complete(&fresh, cards.len() as i64));
+        ready.inspect_err(|_| {
+            let _ = schema::remove(&fresh);
+        })?;
+
+        // Waits for whoever reads, as in `clear`.
+        let _ = self.database.execute_batch("BEGIN EXCLUSIVE");
+        self.database = Connection::open_in_memory()?;
+        let old = fs::File::options().write(true).open(&self.file);
+        let replaced = fs::rename(&fresh, &self.file);
+        *self = Self::started(&self.file)?;
+        if let Err(error) = replaced {
+            let _ = schema::remove(&fresh);
+            return Err(error.into());
+        }
+        // It has no name any more, so nothing is left of it after a sudden stop.
+        Ok(old.and_then(|old| schema::empty(&old))?)
+    }
+
     /// Writes all of it in another file, which is on the disk and complete when
     /// this ends well.
     pub fn write_to(&self, file: &Path) -> Result<()> {
         schema::remove(file)?;
         schema::keep(&self.database, file)?;
-        let count = "SELECT COUNT(*) FROM cards";
-        let copy = connect(file)?;
-        if !is_sound(&copy)? || number(&copy, count)? != self.number(count)? {
-            return Err(StorageProblem::Other(
-                "the copy of the history is not whole".into(),
-            ));
-        }
-        drop(copy);
-        // Windows wants a file that can be written.
-        fs::File::options().write(true).open(file)?.sync_all()?;
-        Ok(())
+        complete(file, self.number(COUNT)?)
     }
 
     /// Whether every card can still be read.
@@ -531,16 +578,17 @@ impl Shelf {
     }
 
     /// Deletes every card. The file starts again, because SQLite would need as
-    /// much free room for its journal as the cards take.
+    /// much free room for its journal as the cards take, and several times as long.
     pub fn clear(&mut self) -> Result<()> {
         // Waits for whoever reads. One that never ends is no reason to keep the
         // cards.
         let _ = self.database.execute_batch("BEGIN EXCLUSIVE");
-        let emptied = empty(&self.file);
-        let _ = self.database.execute_batch("ROLLBACK");
-        emptied?;
+        // Windows renames no file that is open.
+        self.database = Connection::open_in_memory()?;
+        let removed = schema::remove(&self.file);
+        create_private_file(&self.file)?;
         *self = Self::started(&self.file)?;
-        Ok(())
+        Ok(removed?)
     }
 
     /// For the tests that need a full disk, a file of another version or an odd
@@ -552,6 +600,28 @@ impl Shelf {
 }
 
 const JOURNAL: &str = "PRAGMA journal_mode = TRUNCATE";
+const COUNT: &str = "SELECT COUNT(*) FROM cards";
+/// From this many bytes on, it matters how cards are erased.
+const MUCH: i64 = 20_000_000;
+
+/// Where a history is written before it takes the place of another one.
+pub fn moving(history: &Path) -> PathBuf {
+    history.with_extension("db.moving")
+}
+
+/// Checks that a new file has this many cards, and has it written to the disk.
+fn complete(file: &Path, cards: i64) -> Result<()> {
+    let copy = connect(file)?;
+    if !is_sound(&copy)? || number(&copy, COUNT)? != cards {
+        return Err(StorageProblem::Other(
+            "the copy of the history is not whole".into(),
+        ));
+    }
+    drop(copy);
+    // Windows wants a file that can be written.
+    fs::File::options().write(true).open(file)?.sync_all()?;
+    Ok(())
+}
 
 fn give_room_back(database: &Connection) -> Result<()> {
     let mut pages = database.prepare("PRAGMA incremental_vacuum")?;
@@ -559,22 +629,6 @@ fn give_room_back(database: &Connection) -> Result<()> {
     // Each step gives back one page.
     while pages.next()?.is_some() {}
     Ok(())
-}
-
-/// Writes zeros over the file, then leaves nothing in it.
-pub fn empty(file: &Path) -> io::Result<()> {
-    let mut file = fs::File::options().write(true).open(file)?;
-    let length = file.metadata()?.len();
-    let written = io::copy(&mut io::repeat(0).take(length), &mut file)
-        .and_then(|_| file.flush())
-        .and_then(|()| file.sync_data());
-    if let Err(error) = written {
-        // A file system that never writes in place has no room for the zeros,
-        // which would not cover the cards there either.
-        tracing::warn!("the cards are deleted and not written over: {error}");
-    }
-    file.set_len(0)?;
-    file.sync_all()
 }
 
 pub fn connect(file: &Path) -> rusqlite::Result<Connection> {

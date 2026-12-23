@@ -7,8 +7,9 @@
 mod keeper;
 
 use super::clipboard::{self, Shared, Support, Watched};
-use super::control::{self, Answer, NotKept, Refusal, Request};
+use super::control::{self, Answer, NotKept, Refusal, Request, Status};
 use super::history::{self, History, Home, StorageProblem};
+use super::hyprland;
 use super::left_out;
 use super::lock::{self, Lock};
 use super::places::{Places, create_private_file, create_private_folder_of};
@@ -18,7 +19,6 @@ use std::fs::{File, TryLockError};
 use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel, sync_channel};
-use std::time::Duration;
 
 /// Why the daemon stops.
 #[derive(Debug)]
@@ -159,10 +159,16 @@ pub fn forget_without_daemon(
 /// Brings a request to the keeper and waits for what it says.
 fn pass_on(events: &Sender<Event>, request: Request) -> Answer {
     let (asker, answer) = sync_channel(1);
+    let patience = request.patience();
     events
         .send(Event::Asked(request, asker))
         .map_err(|_| Refusal::NotRunning)?;
-    answer
-        .recv_timeout(Duration::from_secs(6))
-        .unwrap_or(Err(Refusal::NoAnswer))
+    let status = answer
+        .recv_timeout(patience)
+        .unwrap_or(Err(Refusal::NoAnswer))?;
+    Ok(Status {
+        // Asked here, on the thread of the request: it can take a moment.
+        windows: Some(hyprland::windows_known()),
+        ..status
+    })
 }

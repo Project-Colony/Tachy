@@ -77,6 +77,14 @@ impl Deck {
         pins.filter(move |card| card.copied_at >= since)
     }
 
+    /// The pinned card that stands this many places from another one, whether the
+    /// search finds it or not.
+    pub fn pin_beside(&self, id: CardId, steps: i32) -> Option<CardId> {
+        let place = self.cards.iter().position(|card| card.id == id)?;
+        let other = self.cards.get(place.checked_add_signed(steps as isize)?)?;
+        (self.cards[place].pinned && other.pinned).then_some(other.id)
+    }
+
     /// Whether something was typed that nobody has looked for yet: the raised
     /// card is not the one that was searched for.
     pub fn is_waiting(&self) -> bool {

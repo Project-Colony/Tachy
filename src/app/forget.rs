@@ -2,7 +2,7 @@
 //! and the cards that would go stand out until the user answers.
 
 use super::{App, Message, Notice, Page, Tone, errands};
-use crate::engine::control::Forgot;
+use crate::engine::control::{Emptied, Forgot};
 use crate::engine::{Card, history};
 use crate::i18n::t;
 use crate::wording;
@@ -83,11 +83,11 @@ impl Forgetting {
 impl App {
     /// Ctrl+H opens the line, and closes it.
     pub(super) fn toggle_forgetting(&mut self) -> Task<Message> {
-        if self.page.open {
-            self.page = Page::default();
-        }
         if self.forgetting.take().is_some() || self.shows_steps() {
             return Task::none();
+        }
+        if self.page.open {
+            self.page = Page::default();
         }
         self.lower();
         let search = self.search(String::new());
@@ -141,6 +141,10 @@ impl App {
         status.deleted.is_some() || (last && status.last_refused().is_some())
     }
 
+    fn erases_something(&self, forgetting: &Forgetting) -> bool {
+        self.cards_at_stake(forgetting) > 0 || self.has_more_at_stake(forgetting)
+    }
+
     /// Enter, and the button that says it.
     pub(super) fn forget(&mut self) -> Task<Message> {
         let Some(forgetting) = self.forgetting else {
@@ -155,10 +159,16 @@ impl App {
             let place = self.deck.found().rposition(goes);
             return place.map_or(Task::none(), |place| self.go_to(place));
         }
-        if self.cards_at_stake(&forgetting) == 0 && !self.has_more_at_stake(&forgetting) {
+        if !self.erases_something(&forgetting) {
+            if forgetting.takes_pins.is_some() {
+                // The answer: keep them. Nothing else is of that time.
+                self.forgetting = None;
+                self.say(Tone::Quiet, t("forget_kept_all").to_string());
+            }
             return Task::none();
         }
         self.forgetting = None;
+        self.working = Some("working_forget");
         let with_pins = forgetting.takes_pins == Some(true);
         let places = self.places.as_ref();
         places.map_or(Task::none(), |places| {
@@ -168,11 +178,15 @@ impl App {
 
     pub(super) fn forgot(&mut self, done: Result<Forgot, String>) -> Task<Message> {
         match done {
+            // It can still be pasted.
+            Ok(forgot) if forgot.clipboard == Emptied::StillThere => {
+                self.say(Tone::Warning, wording::forgot(&forgot));
+            }
             Ok(forgot) => self.say(Tone::Quiet, wording::forgot(&forgot)),
             Err(reason) => self.say(Tone::Error, reason),
         }
         self.has_moved = false;
-        Task::batch([self.read_again(), self.measure()])
+        self.has_worked()
     }
 
     /// What the line on the right says meanwhile.
@@ -184,8 +198,25 @@ impl App {
             tone: Tone::Warning,
             action,
         };
-        if forgetting.takes_pins.is_some() {
-            let words = wording::cards("forget_pins", pins);
+        if let Some(takes_pins) = forgetting.takes_pins {
+            // What Enter does with the present answer.
+            let kept = || wording::cards("forget_pins_kept", pins);
+            let words = match (takes_pins, count) {
+                (true, count) if count == pins => wording::cards("forget_pins", pins),
+                (true, count) => {
+                    let all = wording::cards("forget_some", count);
+                    format!("{all}, {}", wording::cards("forget_pins_among", pins))
+                }
+                (false, 1..) => format!("{}, {}", wording::cards("forget_some", count), kept()),
+                (false, 0) if self.has_more_at_stake(forgetting) => t("forget_no_card").to_string(),
+                (false, 0) => {
+                    return Notice {
+                        words: format!("{}, {}", kept(), t("forget_nothing_else")),
+                        tone: Tone::Quiet,
+                        action: Some(("forget_close", Message::Forget)),
+                    };
+                }
+            };
             return warn(words, Some(("forget_enter", Message::Forget)));
         }
         if count > 0 {

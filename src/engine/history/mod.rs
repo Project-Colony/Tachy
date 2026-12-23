@@ -14,7 +14,7 @@ use super::search::{Index, Words};
 use super::settings::Limits;
 use serde::{Deserialize, Serialize};
 pub use shelf::HIDDEN;
-use shelf::Shelf;
+use shelf::{Shelf, moving};
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -101,13 +101,13 @@ impl Home {
         }
     }
 
-    /// The home that holds cards. An empty file holds none.
-    pub fn found(places: &Places) -> Option<Self> {
-        // The daemon erases the one that it leaves after it has filled the other,
-        // so both are the same for a moment.
-        [Self::Memory, Self::Disk]
-            .into_iter()
-            .find(|home| home.is_used(places))
+    /// The homes that hold cards. An empty file holds none. The daemon erases the
+    /// one that it leaves after it has filled the other, so both are the same for a
+    /// moment.
+    fn used(places: &Places) -> Vec<Self> {
+        let mut homes = vec![Self::Memory, Self::Disk];
+        homes.retain(|home| home.is_used(places));
+        homes
     }
 
     fn is_used(self, places: &Places) -> bool {
@@ -129,6 +129,8 @@ pub struct Arrival {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Space {
     pub history: u64,
+    /// The history is in the folder of the session, and not on the disk.
+    pub is_in_memory: bool,
     pub pins: u64,
     /// How many cards are pinned.
     pub pin_count: usize,
@@ -188,28 +190,38 @@ impl History {
             Home::Memory if places.history_in_memory().is_none() => Home::Disk,
             wanted => wanted,
         };
+        let file_of = |home: Home| home.file(places);
+        let folders = [Home::Disk, Home::Memory]
+            .map(file_of)
+            .into_iter()
+            .flatten();
+        for file in folders.chain([places.pins()]) {
+            schema::finish_erasing(file.parent().expect("it has a name"));
+            // Half a copy, left by a move that was stopped.
+            remove_old(&moving(&file));
+        }
+        let is_whole = |home: Home| file_of(home).is_some_and(|file| schema::is_whole(&file));
         let home = match (wanted.is_used(places), wanted.other().is_used(places)) {
             (false, true) => wanted.other(),
+            (true, true) if !is_whole(wanted) && is_whole(wanted.other()) => wanted.other(),
             _ => wanted,
         };
-        let history = home.file(places).expect("checked above");
-        // A move that was stopped leaves half a copy, or the one that it had to
-        // erase.
-        for file in [Home::Disk, Home::Memory].map(|home| home.file(places)) {
-            let left = file.as_deref().map(moving);
-            let old = file.filter(|file| *file != history);
-            for file in left.into_iter().chain(old) {
-                if let Err(error) = schema::remove(&file) {
-                    tracing::error!("an old copy of the history stays: {error}");
-                }
-            }
-        }
+        let history = file_of(home).expect("checked above");
 
         let pins = places.pins();
         create_private_folder_of(&pins)?;
         prepare_folder(&history, home)?;
 
-        let (recent, rescued) = Shelf::open_or_mend(&history, free_name)?;
+        let (mut recent, mut rescued) = Shelf::open_or_mend(&history, free_name)?;
+        // Not before the one that is open was found whole, or mended with what the
+        // other one has.
+        if let Some(other) = file_of(home.other()) {
+            if rescued.is_some() && home.other().is_used(places) {
+                recent.rescue(&other);
+                rescued = Some(recent.count()?);
+            }
+            remove_old(&other);
+        }
         let (pins, rescued_pins) = Shelf::open_or_mend(&pins, free_name)?;
         let rescued = match (rescued, rescued_pins) {
             (None, None) => None,
@@ -284,15 +296,7 @@ impl History {
         }
         let start = Instant::now();
         loop {
-            let home = Home::found(places).unwrap_or(Home::Disk);
-            let history = home.file(places).expect("it was found there");
-            let recent = if is_there(&history)? {
-                Shelf::open(&history)?
-            } else {
-                // A history in memory ends with the session, and the next one has
-                // not started.
-                Some(Shelf::nothing()?)
-            };
+            let (home, recent) = Self::read_recent(places)?;
             if let (Some(recent), Some(pins)) = (recent, Shelf::open(&pins)?) {
                 let unsaved = places.unsaved().filter(|file| file.exists());
                 return Ok(Some(Self {
@@ -314,6 +318,25 @@ impl History {
                 return Ok(None);
             }
             thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The history that can be read, or `None` while the daemon prepares it.
+    fn read_recent(places: &Places) -> Result<(Home, Option<Shelf>)> {
+        let open = |home: Home| {
+            let file = home.file(places).expect("it was found there");
+            Ok((home, Shelf::open(&file)?))
+        };
+        match *Home::used(places) {
+            [first, second] => match open(first) {
+                Err(StorageProblem::Lost) => open(second),
+                opened => opened,
+            },
+            [home] => open(home),
+            _ if is_there(&places.history())? => open(Home::Disk),
+            // A history in memory ends with the session, and the next one has not
+            // started.
+            _ => Ok((Home::Disk, Some(Shelf::nothing()?))),
         }
     }
 
@@ -419,6 +442,7 @@ impl History {
     pub fn space(&self) -> Result<Space> {
         Ok(Space {
             history: self.recent.space()?,
+            is_in_memory: self.home == Home::Memory,
             pins: self.pins.space()?,
             pin_count: self.pins.count()?,
         })
@@ -446,6 +470,8 @@ impl History {
         let written = self
             .recent
             .write_to(&moving)
+            // An old journal there would be taken for one of the new file.
+            .and_then(|()| Ok(schema::remove(&new)?))
             .and_then(|()| Ok(fs::rename(&moving, &new)?))
             .and_then(|()| Shelf::started(&new));
         let shelf = written.inspect_err(|_| {
@@ -608,6 +634,16 @@ impl History {
         Ok(found.is_some())
     }
 
+    /// Whether [`Self::forget`] erases this card. One that is gone already counts.
+    pub fn is_from(&self, card: CardId, since: Option<i64>, with_pins: bool) -> Result<bool> {
+        let Some(facts) = self.find(|shelf| shelf.facts(card))? else {
+            return Ok(true);
+        };
+        let is_recent = since.is_none_or(|since| facts.copied_at >= since);
+        let may_go = !self.pins.has(card)? || (with_pins && since.is_some());
+        Ok(is_recent && may_go)
+    }
+
     /// `false` when there is no such card, for this and the next ones.
     pub fn pin(&mut self, card: CardId) -> Result<bool> {
         if self.pins.has(card)? {
@@ -754,7 +790,7 @@ impl History {
                 schema::remove(&file)?;
             }
         }
-        let home = Home::found(places);
+        let home = Home::used(places).first().copied();
         let has_damaged = !damaged_beside(&places.history()).is_empty();
         if home.is_none() && !has_damaged && !(with_pins && is_there(&places.pins())?) {
             return Ok(count);
@@ -798,9 +834,10 @@ impl History {
     }
 }
 
-/// Where the history is written before it takes the place of the other one.
-fn moving(history: &Path) -> PathBuf {
-    history.with_extension("db.moving")
+fn remove_old(file: &Path) {
+    if let Err(error) = schema::remove(file) {
+        tracing::error!("an old copy of the history stays: {error}");
+    }
 }
 
 /// Makes the folder of the history. On the disk, backups are told to skip it.

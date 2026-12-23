@@ -294,13 +294,28 @@ fn clearing_leaves_the_pins() {
 #[test]
 fn a_reader_goes_on_after_a_clearing() {
     let mut bench = Bench::new();
+    let count = |bench: &Bench| {
+        let cards = History::look(&bench.places, History::cards);
+        cards.unwrap().unwrap().len()
+    };
+    bench.copy("gone");
+    assert_eq!(count(&bench), 1);
+    bench.history.clear().unwrap();
+    assert_eq!(count(&bench), 0);
+    bench.copy("new");
+    assert_eq!(count(&bench), 1);
+}
+
+/// Windows renames no file that is open.
+#[cfg(unix)]
+#[test]
+fn a_reader_that_was_there_before_a_clearing_reads_again() {
+    let mut bench = Bench::new();
     bench.copy("gone");
     let reader = History::read(&bench.places).unwrap().unwrap();
     assert_eq!(reader.cards().unwrap().len(), 1);
     bench.history.clear().unwrap();
-    assert!(reader.cards().unwrap().is_empty());
-    bench.copy("new");
-    assert_eq!(reader.cards().unwrap().len(), 1);
+    assert_eq!(reader.cards(), Err(StorageProblem::Lost));
 }
 
 #[test]

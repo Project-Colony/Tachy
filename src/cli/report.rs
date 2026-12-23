@@ -198,6 +198,7 @@ fn status_json(
         "last_copy": last,
         "on_clipboard": status.on_clipboard,
         "history_in_memory": status.has_history_in_memory,
+        "windows": status.windows,
         "only_in_memory": status.in_memory.as_ref().map(name),
     });
     if let (Value::Object(said), Value::Object(more)) = (&mut said, more) {

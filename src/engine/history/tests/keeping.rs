@@ -211,6 +211,56 @@ fn a_pinned_card_of_that_time_goes_only_when_it_is_said() {
     assert!(!bench.history.has(pinned).unwrap());
 }
 
+/// Then the file starts again with the others, instead of being changed.
+#[test]
+fn many_cards_go_and_the_others_stay_as_they_were() {
+    let mut bench = Bench::new();
+    bench.limits.total_bytes = i64::MAX;
+    bench.limits.item_bytes = u64::MAX;
+    let picture = Draft::of_picture("image/png".into(), png(500, 400, [7; 4]), None);
+    let old = [
+        bench.copied(&Draft::of_text(b"old".repeat(500_000)), 7200),
+        bench.copied(&picture, 7000),
+    ];
+    bench.history.name(old[1], Some("a name")).unwrap();
+    let before = everything(&bench.history);
+    for number in 0..6 {
+        let text = format!("{MARKER} {number}").repeat(180_000);
+        bench.copied(&Draft::of_text(text.into()), 60);
+    }
+    // Left by a daemon that was stopped here.
+    fs::write(moving(&bench.places.history()), MARKER).unwrap();
+    let since = Some(now() - 300);
+    assert_eq!(bench.history.forget(since, false).unwrap(), 6);
+    assert_eq!(everything(&bench.history), before);
+    assert!(!bench.is_on_the_disk(MARKER.as_bytes()));
+    assert!(fs::metadata(bench.places.history()).unwrap().len() < 3_000_000);
+    // It is written and read as before.
+    bench.copy("new");
+    bench.restart();
+    assert_eq!(everything(&bench.history)[1..], before);
+}
+
+#[test]
+fn what_would_go_is_known_before_it_goes() {
+    let mut bench = Bench::new();
+    let old = bench.copied(&Draft::of_text("old".into()), 7200);
+    let copy = bench.copy("copy");
+    let pinned = bench.pinned("pinned");
+    let hidden = bench.copy("hidden");
+    bench.history.hide(hidden, now()).unwrap();
+    let since = Some(now() - 300);
+    for (since, with_pins, expected) in [
+        (since, false, [false, true, false, true]),
+        (since, true, [false, true, true, true]),
+        (None, false, [true, true, false, true]),
+        (None, true, [true, true, false, true]),
+    ] {
+        let goes = |card| bench.history.is_from(card, since, with_pins).unwrap();
+        assert_eq!([old, copy, pinned, hidden].map(goes), expected);
+    }
+}
+
 #[test]
 fn a_damaged_file_of_that_time_goes_too() {
     let mut bench = Bench::new();
@@ -400,6 +450,104 @@ fn a_move_that_was_stopped_leaves_one_history_with_every_card() {
             assert!(!old.exists() && !moving(&new).exists() && !moving(&old).exists());
         }
     }
+}
+
+/// Both files are there after a stop. One of them can be damaged.
+#[test]
+fn the_whole_one_of_two_histories_is_kept() {
+    for (damaged, whole) in [(Home::Memory, Home::Disk), (Home::Disk, Home::Memory)] {
+        for wanted in [damaged, whole] {
+            for zeros in [40, usize::MAX] {
+                let mut bench = full();
+                let places = bench.places.clone();
+                bench.history.move_to(&places, whole).unwrap();
+                let before = everything(&bench.history);
+                let file = damaged.file(&places).unwrap();
+                create_private_folder_of(&file).unwrap();
+                bench.history.recent.write_to(&file).unwrap();
+                bench.close();
+                let mut bytes = fs::read(&file).unwrap();
+                let end = zeros.min(bytes.len());
+                bytes[..end].fill(0);
+                fs::write(&file, bytes).unwrap();
+
+                let what = format!("{damaged:?} is damaged, {wanted:?} is wanted");
+                assert_eq!(read(&places), before, "for the interface: {what}");
+                // What `tachy forget` does without a daemon.
+                let forgotten = History::forget_closed(&places, Some(now() + 60), false);
+                assert_eq!(forgotten.unwrap(), 0);
+                assert_eq!(read(&places), before, "{what}");
+
+                fs::write(&file, vec![0; 5000]).unwrap();
+                bench.history = History::open(&places, wanted).unwrap();
+                assert_eq!(everything(&bench.history), before, "{what}");
+                assert_eq!(bench.history.rescued(), None);
+                assert!(!file.exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn two_damaged_histories_give_what_each_has_left() {
+    let mut bench = in_a_session();
+    for number in 0..60 {
+        bench.copy(&format!("{number} ").repeat(1500));
+    }
+    let places = bench.places.clone();
+    let files = [places.history(), places.history_in_memory().unwrap()];
+    create_private_folder_of(&files[1]).unwrap();
+    bench.history.recent.write_to(&files[1]).unwrap();
+    bench.close();
+    let mut bytes = fs::read(&files[0]).unwrap();
+    let third = bytes.len() / 3;
+    bytes[2 * third..2 * third + 12_000].fill(0xa5);
+    fs::write(&files[0], &bytes).unwrap();
+    let alone = {
+        let other = tempfile::tempdir().unwrap();
+        let places = Places::new(other.path().join("data"), None);
+        create_private_folder_of(&places.history()).unwrap();
+        fs::write(places.history(), &bytes).unwrap();
+        ids(&History::open(&places, Home::Disk).unwrap()).len()
+    };
+    // Elsewhere, so that other cards are lost.
+    let mut bytes = fs::read(&files[1]).unwrap();
+    bytes[third / 2..third / 2 + 12_000].fill(0xa5);
+    fs::write(&files[1], bytes).unwrap();
+    bench.history = History::open(&places, Home::Disk).unwrap();
+    let saved = ids(&bench.history).len();
+    assert!(alone < saved && saved <= 60, "{alone}, then {saved}");
+    assert_eq!(bench.history.rescued(), Some(saved));
+}
+
+/// The daemon is killed while it writes zeros over a file.
+#[test]
+fn a_file_that_was_being_erased_is_never_a_history_again() {
+    let mut bench = full();
+    let places = bench.places.clone();
+    let before = everything(&bench.history);
+    let left = [places.history(), places.history_in_memory().unwrap()];
+    let left = left.map(|file| file.with_extension("db.erasing"));
+    for file in &left {
+        create_private_folder_of(file).unwrap();
+        fs::write(file, format!("{MARKER} left")).unwrap();
+    }
+    assert_eq!(read(&places), before);
+    bench.close();
+    bench.history = History::open(&places, Home::Memory).unwrap();
+    assert_eq!(everything(&bench.history), before);
+    assert!(left.iter().all(|file| !file.exists()));
+    assert!(!bench.is_on_the_disk(format!("{MARKER} left").as_bytes()));
+
+    // The journal of an erased file would change the next one of that name.
+    let journal = places.history().with_extension("db-journal");
+    fs::write(&journal, MARKER).unwrap();
+    bench.history.move_to(&places, Home::Memory).unwrap();
+    assert!(!journal.exists());
+    fs::write(&journal, MARKER).unwrap();
+    bench.history.move_to(&places, Home::Disk).unwrap();
+    assert_eq!(everything(&bench.history), before);
+    assert!(!fs::read(&journal).is_ok_and(|left| left == MARKER.as_bytes()));
 }
 
 #[cfg(unix)]

@@ -165,6 +165,8 @@ pub struct App {
     /// was asked of it.
     is_renewed: bool,
 
+    /// The daemon erases or moves many cards, and answers nothing else meanwhile.
+    working: Option<&'static str>,
     /// What just happened. The next key or click takes it away.
     pub(crate) notice: Option<Notice>,
     /// The next key goes to the search, whatever it is.
@@ -230,6 +232,10 @@ pub enum Message {
     Forget,
     /// Opens it.
     AskToForget,
+    /// Gives a name to the raised card.
+    Name,
+    /// Moves the raised pinned card by this many places.
+    MovePin(i32),
     Forgot(Result<Forgot, String>),
     /// The session is locked.
     Locked,
@@ -375,6 +381,7 @@ impl App {
             in_doubt: None,
             is_left_behind: false,
             is_renewed: false,
+            working: None,
             notice: None,
             verbatim: false,
             about_to_delete: None,
@@ -437,6 +444,8 @@ impl App {
                 | Message::Make(_)
                 | Message::Forget
                 | Message::AskToForget
+                | Message::Name
+                | Message::MovePin(_)
                 | Message::Answer(_)
         ) {
             self.is_on_button = false;
@@ -471,6 +480,9 @@ impl App {
             Message::Answered(request, answer) => return self.answered(request, answer),
             Message::Heard(answer) => {
                 let next = self.places.as_ref().map(errands::listen_later);
+                if self.working.is_some() && answer == Err(Refusal::NoAnswer) {
+                    return next.unwrap_or(Task::none());
+                }
                 return Task::batch([
                     self.answered(Request::Status, answer),
                     errands::look_at_clipboard(),
@@ -483,11 +495,13 @@ impl App {
                     Ok(()) => self.say(Tone::Quiet, t("cli_cleared").to_string()),
                     Err(reason) => self.say(Tone::Error, reason),
                 }
-                return Task::batch([self.read_again(), self.measure()]);
+                return self.has_worked();
             }
             Message::Answer(answer) => self.answer_forgetting(answer),
             Message::Forget => return self.forget(),
             Message::AskToForget => return self.toggle_forgetting(),
+            Message::Name => self.start_naming(),
+            Message::MovePin(steps) => return self.move_pin(steps),
             Message::Forgot(done) => return self.forgot(done),
             Message::Locked => return self.leave_at_lock(),
             Message::Programs(programs) => self.page.programs = Some(programs),
@@ -558,6 +572,15 @@ impl App {
             Message::Edit(edit) => return self.edit(edit),
         }
         Task::none()
+    }
+
+    /// The cards were erased, and are read again.
+    fn has_worked(&mut self) -> Task<Message> {
+        self.working = None;
+        if std::mem::take(&mut self.leaves_after) {
+            return self.leave();
+        }
+        Task::batch([self.read_again(), self.measure()])
     }
 
     /// The user is not told of the shortcut any more.
@@ -656,6 +679,9 @@ impl App {
     fn answered(&mut self, request: Request, answer: Answer) -> Task<Message> {
         let before = self.daemon.take();
         let is_known = !matches!(answer, Err(Refusal::NoCard));
+        if request == Request::Reload {
+            self.working = None;
+        }
         let mut next = Vec::new();
 
         if before.is_none() && answer == Err(Refusal::NotRunning) {
@@ -1026,12 +1052,19 @@ impl App {
             return Task::none();
         }
         let id = card.id;
-        let place = self.deck.chosen().checked_add_signed(steps as isize);
-        let other = place.and_then(|place| self.deck.card(place));
-        let Some(other) = other.filter(|other| other.pinned && !self.is_moving_pin) else {
+        let Some(other) = self
+            .deck
+            .pin_beside(id, steps)
+            .filter(|_| !self.is_moving_pin)
+        else {
             return Task::none();
         };
-        let request = Request::SwapPins(id, other.id);
+        if !self.deck.found().any(|card| card.id == other) {
+            // It would go past a card that nobody sees.
+            self.say(Tone::Warning, t("move_not_in_a_search").to_string());
+            return Task::none();
+        }
+        let request = Request::SwapPins(id, other);
         self.is_moving_pin = true;
         self.ask(request)
     }
@@ -1105,7 +1138,18 @@ impl App {
         self.leave_with_the_draft()
     }
 
+    /// Whether the raised pinned card has another one on that side.
+    pub fn can_move_pin(&self, steps: i32) -> bool {
+        let card = self.raised_card();
+        card.is_some_and(|card| self.deck.pin_beside(card.id, steps).is_some())
+    }
+
     fn leave(&mut self) -> Task<Message> {
+        if self.working.is_some() && self.status().is_none() {
+            // Without a daemon this process does the work, and would end with it.
+            self.leaves_after = true;
+            return Task::none();
+        }
         self.is_leaving = true;
         let copied = self.copied.take();
         self.ending().copied = copied;
@@ -1135,6 +1179,13 @@ impl App {
     /// What the line on the right says: what just happened, or else what is
     /// wrong, or else what the keys do.
     pub fn state_line(&self) -> Notice {
+        if let Some(working) = self.working {
+            return Notice {
+                words: t(working).to_string(),
+                tone: Tone::Warning,
+                action: None,
+            };
+        }
         if let Some(notice) = &self.notice {
             return notice.clone();
         }
@@ -1262,7 +1313,11 @@ impl App {
         } else if self.deck.found().len() == 0 {
             "hint_search_end"
         } else if !self.deck.typed().is_empty() {
-            "hint_search"
+            // Pinned cards have no number.
+            match self.deck.found().len() - self.deck.pins() {
+                0 | 1 => "hint_search_few",
+                _ => "hint_search",
+            }
         } else if self.close_up.is_some() {
             "hint_close_up"
         } else if self.raised_card().is_some_and(|card| card.pinned) {

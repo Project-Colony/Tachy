@@ -3,7 +3,7 @@
 
 use crate::NAME;
 use crate::engine::StorageProblem;
-use crate::engine::control::{Forgot, NotKept, Refusal};
+use crate::engine::control::{Emptied, Forgot, NotKept, Refusal};
 use crate::engine::history::{MOST_PINNED_BYTES, MOST_PINS};
 use crate::i18n::{Locale, locale, t, t_with};
 use std::io;
@@ -162,10 +162,13 @@ pub fn forgot(forgot: &Forgot) -> String {
         0 => t("forgot_nothing").to_string(),
         count => cards("forgot", count),
     };
-    if forgot.clipboard {
-        words.push(' ');
-        words.push_str(t("forgot_clipboard"));
-    }
+    let clipboard = match forgot.clipboard {
+        Emptied::Yes => "forgot_clipboard",
+        Emptied::StillThere => "forgot_not_clipboard",
+        Emptied::NotOfThatTime => return words,
+    };
+    words.push(' ');
+    words.push_str(t(clipboard));
     words
 }
 
