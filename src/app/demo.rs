@@ -227,7 +227,10 @@ pub fn details(cards: &[Card]) -> Vec<(CardId, Detail)> {
             let small = (480.min(*width), 300.min(*height));
             Some(Detail::Picture(Some(mountains(small.0, small.1))))
         }
-        Face::Files { count, .. } => Some(Detail::Files {
+        Face::Files { count, first } => Some(Detail::Files {
+            names: std::iter::once(first.clone())
+                .chain((2..=*count).map(|number| format!("photo-{number:02}.jpg")))
+                .collect(),
             lost: if *count == 12 { 2 } else { 0 },
         }),
         _ => None,
@@ -245,6 +248,7 @@ pub fn opening(surface: Surface) -> App {
         places: Some(Places::new("/nowhere".into(), None)),
         surface,
         can_paste: surface == OVERLAY,
+        by_shortcut: false,
         ending: SharedEnding::default(),
     };
     App {

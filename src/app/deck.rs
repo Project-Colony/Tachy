@@ -10,8 +10,10 @@ use std::collections::HashMap;
 #[derive(Debug, Clone)]
 pub enum Detail {
     Picture(Option<Small>),
-    /// How many of the files are not there any more.
     Files {
+        /// Of the first files.
+        names: Vec<String>,
+        /// How many of the files are not there any more.
         lost: usize,
     },
 }
@@ -28,11 +30,20 @@ pub struct Small {
 const READY: usize = 16;
 const KEPT: usize = 48;
 
+/// What the search looks in.
+#[derive(Debug, Default)]
+enum Texts {
+    /// Nothing is filtered before they are there.
+    #[default]
+    Coming,
+    Here(Index),
+    Unread,
+}
+
 #[derive(Debug, Default)]
 pub struct Deck {
     cards: Vec<Card>,
-    /// `None` until the texts are read: nothing is filtered before.
-    index: Option<Index>,
+    texts: Texts,
     query: String,
     /// The cards that the search finds, by their place in `cards`.
     found: Vec<usize>,
@@ -55,9 +66,19 @@ impl Deck {
         self.cards.iter().filter(|card| !card.pinned)
     }
 
-    /// Whether the cards found are those of the search.
-    pub fn is_searched(&self) -> bool {
-        self.index.is_some()
+    /// Whether something was typed that nobody has looked for yet: the raised
+    /// card is not the one that was searched for.
+    pub fn is_waiting(&self) -> bool {
+        !self.query.is_empty() && matches!(self.texts, Texts::Coming)
+    }
+
+    pub fn cannot_search(&self) -> bool {
+        matches!(self.texts, Texts::Unread)
+    }
+
+    pub fn holds_files(&self, id: CardId) -> bool {
+        let is_it = |card: &Card| card.id == id && matches!(card.face, Face::Files { .. });
+        self.cards.iter().any(is_it)
     }
 
     pub fn query(&self) -> &str {
@@ -98,13 +119,22 @@ impl Deck {
 
     pub fn set_index(&mut self, index: Index) {
         let raised = self.chosen_card().map(|card| card.id);
-        let waited = self.index.is_none() && !self.query.is_empty();
-        self.index = Some(index);
+        let waited = !self.query.is_empty() && !matches!(self.texts, Texts::Here(_));
+        self.texts = Texts::Here(index);
         self.filter();
         if waited {
             self.chosen = 0;
         } else {
             self.raise(raised);
+        }
+    }
+
+    /// The texts could not be read. A search finds nothing from now on, or Enter
+    /// would take a card that nobody asked for.
+    pub fn give_up_search(&mut self) {
+        if !matches!(self.texts, Texts::Here(_)) {
+            self.texts = Texts::Unread;
+            self.filter();
         }
     }
 
@@ -122,13 +152,16 @@ impl Deck {
     }
 
     fn filter(&mut self) {
-        self.found = match &self.index {
-            Some(index) if !self.query.is_empty() => {
+        let all = 0..self.cards.len();
+        self.found = match &self.texts {
+            _ if self.query.is_empty() => all.collect(),
+            Texts::Coming => all.collect(),
+            Texts::Here(index) => {
                 let found = index.find(&self.query);
-                let is_found = |place: &usize| found.contains(&self.cards[*place].id);
-                (0..self.cards.len()).filter(is_found).collect()
+                all.filter(|place| found.contains(&self.cards[*place].id))
+                    .collect()
             }
-            _ => (0..self.cards.len()).collect(),
+            Texts::Unread => Vec::new(),
         };
         self.chosen = self.chosen.min(self.found.len().saturating_sub(1));
     }
@@ -237,9 +270,22 @@ mod tests {
         deck.replace(vec![demo::text(0, "one"), demo::text(1, "two")]);
         deck.search("two".into());
         assert_eq!(deck.found().len(), 2);
+        assert!(
+            deck.is_waiting(),
+            "the raised card is not the one searched for"
+        );
         deck.choose(0);
         deck.set_index(demo::index(&["one", "two"]));
+        assert!(!deck.is_waiting());
         assert_eq!(raised(&deck), 1);
+
+        let mut deck = Deck::default();
+        deck.replace(vec![demo::text(0, "one")]);
+        deck.search("two".into());
+        deck.give_up_search();
+        assert!(!deck.is_waiting() && deck.chosen_card().is_none());
+        deck.search(String::new());
+        assert_eq!(raised(&deck), 0);
     }
 
     #[test]

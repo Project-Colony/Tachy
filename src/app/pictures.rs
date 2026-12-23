@@ -133,7 +133,8 @@ fn pictures_of_the_pointer_and_the_keyboard() {
         for (name, x, y) in [
             ("hover-card", 620.0, 440.0),
             ("hover-pin", 706.0, 488.0),
-            ("hover-delete", 684.0, 488.0),
+            ("hover-delete", 678.0, 488.0),
+            ("hover-raised-delete", 460.0, 510.0),
             ("hover-raised", 380.0, 430.0),
             ("hover-name", 60.0, 280.0),
         ] {
@@ -149,6 +150,7 @@ fn pictures_of_the_pointer_and_the_keyboard() {
         let mut driver = Driver::new(design(), WIDTH, HEIGHT);
         driver.wait(0.6);
         driver.tab();
+        let _ = driver.app.update(Message::Focused(true));
         seen.push(save(&mut driver, "focus-name"));
 
         let texts = ["", "cargo", "capture", "colony", "couleur", "xion"];
@@ -193,13 +195,11 @@ fn pictures_of_the_states() {
         );
         let started = [
             Message::Service(Ok(Service::Active)),
-            Message::Read(Ok(Some(Vec::new()))),
+            Message::Read(Ok(Some(vec![demo::text(1, "ce qui était déjà copié")]))),
             Message::Heard(Ok(Status::default())),
         ];
-        let mut driver = Driver::new(with(new_user(Service::Missing), started), WIDTH, HEIGHT);
-        driver.named(Named::ArrowRight, Code::ArrowRight);
-        driver.wait(0.5);
-        save(&mut driver, "first-run-started");
+        let starting = with(new_user(Service::Missing), [Message::Start]);
+        shot(with(starting, started), "first-run-started");
         shot(new_user(Service::Unsupported), "first-run-no-systemd");
         shot(
             with(new_user(Service::Missing), [Message::Support(false)]),
@@ -209,7 +209,19 @@ fn pictures_of_the_states() {
         let failed = Message::Read(Err(StorageProblem::TooRecent));
         shot(with(opening(OVERLAY), [failed]), "error-history");
 
+        let mut no_shortcut = design();
+        no_shortcut.lacks_shortcut = true;
+        shot(no_shortcut, "no-shortcut");
+        let mut files = Driver::new(design(), WIDTH, HEIGHT);
+        files.named(Named::End, Code::End);
+        files.wait(0.5);
+        save(&mut files, "raised-files");
         shot(refused(design(), Refusal::NotRunning), "stopped");
+        let taken = Message::Answered(Request::Take(demo::id(2)), Err(Refusal::NotRunning));
+        shot(
+            with(refused(design(), Refusal::NotRunning), [taken]),
+            "stopped-taking",
+        );
         let paused = Status {
             paused: true,
             ..Status::default()
@@ -323,7 +335,7 @@ fn pictures_of_the_sizes() {
 #[test]
 fn pictures_of_the_preferences() {
     with_globals(|| {
-        let general = page(design(), 0, &["startup", "language"]);
+        let general = page(design(), 0, &[]);
         sized(general, 1160.0, 760.0, "preferences-general");
         sized(
             page(design(), 1, &["theme"]),
@@ -365,7 +377,17 @@ fn pictures_of_the_preferences() {
             1080.0,
             "preferences-shortcuts",
         );
-        sized(page(design(), 6, &[]), 1160.0, 760.0, "preferences-about");
+        let stopped = refused(page(design(), 0, &[]), Refusal::NotRunning);
+        sized(stopped, 1160.0, 760.0, "preferences-general-stopped");
+        let once = [Message::Service(Ok(Service::ActiveOnce))];
+        let once = with(page(design(), 0, &[]), once);
+        sized(once, 3440.0, 1440.0, "preferences-general-once");
+        let stopped = refused(page(design(), PRIVACY, &[]), Refusal::NotRunning);
+        sized(stopped, 1160.0, 760.0, "preferences-privacy-stopped");
+        let mut about = page(design(), 6, &[]);
+        about.prefs_path =
+            Some("/home/ada/.config/Colony/Tachy/preferences/preferences.json".into());
+        sized(about, 1160.0, 760.0, "preferences-about");
         sized(
             page(design(), PRIVACY, &[]),
             420.0,

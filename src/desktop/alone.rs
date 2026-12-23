@@ -2,7 +2,9 @@
 //! shortcut opens and closes it.
 
 use crate::engine::Places;
+use std::fs::File;
 use std::io;
+use std::sync::Arc;
 
 pub enum Claim {
     /// This is the only one. It listens to the next one, where there is a folder
@@ -10,6 +12,19 @@ pub enum Claim {
     Alone(Option<Place>),
     /// Another one was open, and closes now.
     Closed,
+}
+
+/// What makes a hand the only one.
+#[derive(Clone)]
+pub struct Key(Arc<File>);
+
+impl Key {
+    /// The next one can open from now on, even if this process goes on.
+    pub fn give_up(&self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!("another hand cannot open yet: {error}");
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -20,6 +35,10 @@ pub enum Place {}
 
 #[cfg(not(unix))]
 impl Place {
+    pub fn key(&self) -> Key {
+        match *self {}
+    }
+
     pub fn wait(self) {
         match self {}
     }
@@ -32,9 +51,9 @@ pub fn claim(_: &Places) -> io::Result<Claim> {
 
 #[cfg(unix)]
 mod unix {
-    use super::{Claim, Places, io};
+    use super::{Arc, Claim, Key, Places, io};
     use crate::engine::places::{create_private_file, create_private_folder_of};
-    use std::fs::{self, File, TryLockError};
+    use std::fs::{self, TryLockError};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -44,8 +63,7 @@ mod unix {
 
     pub struct Place {
         listener: UnixListener,
-        /// Held for its lock.
-        _lock: File,
+        key: Key,
     }
 
     pub fn claim(places: &Places) -> io::Result<Claim> {
@@ -76,11 +94,15 @@ mod unix {
         let listener = UnixListener::bind(&socket)?;
         Ok(Claim::Alone(Some(Place {
             listener,
-            _lock: lock,
+            key: Key(Arc::new(lock)),
         })))
     }
 
     impl Place {
+        pub fn key(&self) -> Key {
+            self.key.clone()
+        }
+
         /// Waits for the next hand. The place is free after that: a third one
         /// can open while this one still leaves the screen.
         pub fn wait(self) {
@@ -88,6 +110,7 @@ mod unix {
                 tracing::warn!("another hand could not be heard: {error}");
                 thread::sleep(PATIENCE);
             }
+            self.key.give_up();
         }
     }
 }
@@ -106,6 +129,19 @@ mod tests {
         let first = std::thread::spawn(move || first.wait());
         assert!(matches!(claim(&places).unwrap(), Claim::Closed));
         first.join().unwrap();
+        assert!(matches!(claim(&places).unwrap(), Claim::Alone(Some(_))));
+    }
+
+    #[test]
+    fn a_hand_that_is_closed_leaves_its_place_while_its_process_goes_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::new(folder.path().join("data"), Some(folder.path().join("run")));
+        let Claim::Alone(Some(first)) = claim(&places).unwrap() else {
+            panic!("nobody was there");
+        };
+        let key = first.key();
+        std::thread::spawn(move || first.wait());
+        key.give_up();
         assert!(matches!(claim(&places).unwrap(), Claim::Alone(Some(_))));
     }
 

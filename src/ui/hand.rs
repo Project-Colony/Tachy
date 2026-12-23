@@ -102,6 +102,7 @@ impl State {
                 .and_then(|(card, part)| (card == index).then_some(part)),
             pressed: self.pressed.is_some() && self.pressed == self.under,
             chosen: index == plan.chosen(),
+            words: 0.0,
         })
     }
 }
@@ -300,7 +301,15 @@ impl<Message> Widget<Message, Theme, Renderer> for Hand<'_, Message> {
         let state = tree.state.downcast_ref::<State>();
         let area = layout.bounds();
         let plan = self.plan(area.size());
-        let pose = |(index, leaf)| Some((leaf, state.pose(&plan, index, leaf, area)?));
+        // One that is alone is always raised, and has more room.
+        let is_step = |leaf: &&Leaf<'_>| matches!(leaf.face, faces::Face::Step { .. });
+        let is_alone = self.leaves.iter().filter(is_step).count() == 1;
+        let least = plan.size(if is_alone { 1.0 } else { 0.0 });
+        let words = faces::words_of_steps(&self.look, &self.leaves, least);
+        let pose = |(index, leaf)| {
+            let pose = state.pose(&plan, index, leaf, area)?;
+            Some((leaf, Pose { words, ..pose }))
+        };
         let (raised, others): (Vec<_>, Vec<_>) = self
             .leaves
             .iter()

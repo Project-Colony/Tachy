@@ -14,7 +14,8 @@ fn main() -> ExitCode {
     }
 
     choose_renderer();
-    open::hand()
+    // What is left is `tachy` alone, or `tachy toggle`.
+    open::hand(std::env::args_os().len() > 1)
 }
 
 /// Called at the start of main, before any other thread, which is what makes the

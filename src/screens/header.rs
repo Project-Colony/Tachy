@@ -17,6 +17,10 @@ const TOP: f32 = 19.0;
 const HEIGHT: f32 = BOTTOM - TOP;
 const SEARCH: f32 = 16.0;
 const STATE: f32 = 13.0;
+/// On both sides of the line after the name. The name takes some of the first one
+/// for its background.
+const AFTER_NAME: f32 = 17.0;
+const GAP: f32 = 26.0;
 /// The least that a search needs, with its button and its count.
 const NARROWEST_SEARCH: f32 = 230.0;
 
@@ -40,7 +44,7 @@ impl Header {
             measure(content, font, look.size(size), f32::INFINITY).width
         };
         // The name, its gear, and the line after it.
-        let name = long(NAME, look.typo.bold, 18.0) + look.px(60.0);
+        let name = long(NAME, look.typo.bold, 18.0) + look.px(28.0 + AFTER_NAME + GAP);
         let button = notice.action.as_ref().map_or(0.0, |(label, _)| {
             long(t(label), look.typo.bold, 12.0) + look.px(32.0 + 12.0)
         });
@@ -56,6 +60,7 @@ impl Header {
         // A hint that does not fit is left out. The rest is always said.
         if is_below && notice.tone == Tone::Quiet && app.notice.is_none() {
             notice.words.clear();
+            notice.action = None;
             return Self {
                 notice,
                 margin,
@@ -109,7 +114,7 @@ impl Header {
         };
         let mut first = row![
             name(look, NAME, app.page.open, Message::TogglePreferences),
-            space().width(look.px(5.0)),
+            space().width(look.px(AFTER_NAME)),
         ]
         .align_y(Vertical::Center)
         .height(look.px(HEIGHT));
@@ -156,12 +161,25 @@ impl Header {
                 ..container::Style::default()
             });
         let query = app.deck.query();
-        let gap = look.px(26.0);
-        let content: Row<'a, Message> = if query.is_empty() {
+        let gap = look.px(GAP);
+        let content: Row<'a, Message> = if app.shows_steps() {
+            // Letters do nothing here, so there is no mark for them.
+            let title = if app.cannot_work_here() {
+                "search_not_here"
+            } else {
+                "search_steps"
+            };
+            let title = fit(
+                t(title),
+                look.typo.regular,
+                look.size(SEARCH),
+                self.search - gap,
+                1,
+            );
+            row![words(look, title, SEARCH, ink.muted).wrapping(text::Wrapping::None)]
+        } else if query.is_empty() {
             let hint = if app.verbatim {
                 "search_verbatim"
-            } else if app.shows_steps() {
-                "search_steps"
             } else {
                 "search_hint"
             };
@@ -175,7 +193,7 @@ impl Header {
         } else {
             let count = app.deck.found().len();
             let count = match count {
-                _ if !app.deck.is_searched() => String::new(),
+                _ if app.deck.is_waiting() || app.deck.cannot_search() => String::new(),
                 0 => t("search_none").to_string(),
                 1 => t("search_one").to_string(),
                 _ => t_with("search_many", &[("count", &count.to_string())]),

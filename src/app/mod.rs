@@ -31,7 +31,7 @@ use crate::{screens, wording};
 use colony_ui::theme::{Palette, active_palette, effective_accent};
 use deck::{Deck, Detail};
 use iced::{Element, Size, Subscription, Task, Theme, keyboard, theme};
-use leaves::{STEPS, Step};
+use leaves::Step;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -64,6 +64,31 @@ enum Reading {
     Failed(StorageProblem),
 }
 
+/// What Enter asked for and has to wait for something else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    /// The first card of a search, once the texts are read.
+    Found { paste: bool },
+    /// This card, once the daemon runs.
+    Card(CardId),
+}
+
+/// The service is on its way to another state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    On,
+    Off,
+}
+
+impl Turn {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::On => "step_starting",
+            Self::Off => "startup_stopping",
+        }
+    }
+}
+
 /// What the line on the right says.
 #[derive(Debug, Clone)]
 pub struct Notice {
@@ -93,17 +118,19 @@ pub struct App {
 
     reading: Reading,
     pub(crate) deck: Deck,
-    /// Nothing was ever copied here: the first steps show.
+    /// The first steps show, until this hand closes.
     is_new: bool,
-    /// The step that Enter does, while there are no cards.
-    chosen_step: usize,
+    /// The raised step. `None` once a card beside the steps is raised.
+    chosen_step: Option<usize>,
+    /// Nothing opens the hand yet but a click somewhere.
+    lacks_shortcut: bool,
     /// The user moved in the hand: no card rises by itself any more.
     has_moved: bool,
 
     /// The last word of the daemon. `None` before the first one.
     pub(crate) daemon: Option<Answer>,
     pub(crate) service: Option<Service>,
-    pub(crate) is_starting: bool,
+    pub(crate) turn: Option<Turn>,
     pub(crate) not_offered: bool,
 
     /// What just happened. The next key or click takes it away.
@@ -112,9 +139,12 @@ pub struct App {
     pub(crate) verbatim: bool,
     /// A pinned card that Delete was pressed on once.
     about_to_delete: Option<CardId>,
+    wanted: Option<Wanted>,
     /// The card that was asked for goes into the window below.
     pastes: bool,
     pub(crate) copied: Option<String>,
+    /// The keyboard is on a button, and Enter presses it.
+    is_on_button: bool,
 
     pub(crate) page: Page,
 
@@ -140,10 +170,14 @@ pub enum Message {
     Answered(Request, Answer),
     /// The state of the daemon, asked for again and again.
     Heard(Answer),
+    /// Or a sentence that says what went wrong.
     Service(Result<Service, String>),
+    Cleared(Result<(), String>),
     /// Whether the desktop lets a program follow the clipboard.
     Support(bool),
     Measured(Option<Space>),
+    /// Whether the keyboard is on a button.
+    Focused(bool),
 
     ClearSearch,
     /// Reads the cards once more.
@@ -163,6 +197,8 @@ pub struct Setup {
     pub places: Option<Places>,
     pub surface: Surface,
     pub can_paste: bool,
+    /// A shortcut of the desktop opened the hand.
+    pub by_shortcut: bool,
     pub ending: SharedEnding,
 }
 
@@ -181,6 +217,7 @@ impl App {
         // Before the notice below, so it is written in the chosen language.
         prefs.apply();
 
+        let by_shortcut = setup.by_shortcut;
         let mut app = Self {
             prefs_path,
             desktop: Desktop::current(),
@@ -193,6 +230,10 @@ impl App {
                 Tone::Warning,
                 t_with("preferences_load_failed", &[("error", &error)]),
             );
+        }
+        app.lacks_shortcut = (app.places.as_ref()).is_some_and(|places| !places.has_shortcut());
+        if by_shortcut {
+            app.has_shortcut();
         }
         app.height = app.needed_height();
         let first = match &app.places {
@@ -218,17 +259,20 @@ impl App {
             reading: Reading::Coming,
             deck: Deck::default(),
             is_new: false,
-            chosen_step: 0,
+            chosen_step: None,
+            lacks_shortcut: false,
             has_moved: false,
             daemon: None,
             service: None,
-            is_starting: false,
+            turn: None,
             not_offered: false,
             notice: None,
             verbatim: false,
             about_to_delete: None,
+            wanted: None,
             pastes: false,
             copied: None,
+            is_on_button: false,
             page: Page::default(),
             height: 0,
             is_leaving: false,
@@ -260,6 +304,13 @@ impl App {
     }
 
     fn receive(&mut self, message: Message) -> Task<Message> {
+        // The button that sent it can be gone after that.
+        if matches!(
+            message,
+            Message::Start | Message::Ask(_) | Message::Copy(_) | Message::Retry
+        ) {
+            self.is_on_button = false;
+        }
         match message {
             Message::Resize(_) => {}
             Message::Key(event) => return self.key(event),
@@ -274,10 +325,16 @@ impl App {
             }
             Message::Indexed(Ok(index)) => {
                 self.deck.set_index(index);
-                return self.read_details();
+                let details = self.read_details();
+                if let Some(Wanted::Found { paste }) = self.wanted {
+                    self.wanted = None;
+                    return Task::batch([details, self.take(paste)]);
+                }
+                return details;
             }
             Message::Indexed(Err(problem)) => {
                 tracing::error!("cannot read the texts: {problem:?}");
+                self.deck.give_up_search();
                 self.say(Tone::Error, wording::storage(&problem));
             }
             Message::Detailed(details) => self.deck.set_details(details),
@@ -290,8 +347,16 @@ impl App {
                 ]);
             }
             Message::Service(state) => return self.service_said(state),
+            Message::Cleared(done) => {
+                match done {
+                    Ok(()) => self.say(Tone::Quiet, t("cli_cleared").to_string()),
+                    Err(reason) => self.say(Tone::Error, reason),
+                }
+                return Task::batch([self.read_again(), self.measure()]);
+            }
             Message::Support(is_offered) => self.not_offered = !is_offered,
             Message::Measured(space) => self.page.space = space,
+            Message::Focused(is_on_button) => self.is_on_button = is_on_button,
 
             Message::ClearSearch => return self.search(String::new()),
             Message::Retry => {
@@ -302,6 +367,9 @@ impl App {
             Message::Ask(request) => return self.ask(request),
             Message::Copy(text) => {
                 self.say(Tone::Quiet, t("copied_line").to_string());
+                if text == self.toggle_line() {
+                    self.has_shortcut();
+                }
                 self.copied = Some(text.clone());
                 return iced::clipboard::write(text);
             }
@@ -311,6 +379,16 @@ impl App {
             Message::Edit(edit) => return self.edit(edit),
         }
         Task::none()
+    }
+
+    /// The user is not told of the shortcut any more.
+    fn has_shortcut(&mut self) {
+        if let Some(places) = self.places.as_ref().filter(|_| self.lacks_shortcut)
+            && let Err(error) = places.remember_shortcut()
+        {
+            tracing::warn!("the shortcut will be proposed again: {error}");
+        }
+        self.lacks_shortcut = false;
     }
 
     fn say(&mut self, tone: Tone, words: String) {
@@ -337,24 +415,45 @@ impl App {
 
     fn read_details(&mut self) -> Task<Message> {
         let wanted = self.deck.wanted();
-        self.places
-            .as_ref()
-            .map_or(Task::none(), |places| errands::read_details(places, wanted))
+        let Some(places) = &self.places else {
+            return Task::none();
+        };
+        let (files, pictures): (Vec<_>, Vec<_>) = wanted
+            .into_iter()
+            .partition(|card| self.deck.holds_files(*card));
+        // Files can be in a network folder that does not answer. Each list is
+        // looked at apart, so that it holds nothing else.
+        let files = files
+            .into_iter()
+            .map(|card| errands::read_details(places, vec![card]));
+        Task::batch(files.chain([errands::read_details(places, pictures)]))
     }
 
     fn take_in(&mut self, cards: Option<Vec<Card>>) -> Task<Message> {
         let is_first = self.reading == Reading::Coming;
         self.reading = Reading::Here;
-        self.is_new |= is_first && cards.is_none();
+        let was_never_used = is_first && cards.is_none();
         self.deck.replace(cards.unwrap_or_default());
+        self.greet(was_never_used);
         self.raise_the_second();
         self.read_details()
+    }
+
+    /// The first steps come on the first day, and when Tachy does not follow the
+    /// clipboard and has nothing else to show. Then they stay: the first copy
+    /// comes as soon as Tachy starts, and the shortcut is still to be set.
+    fn greet(&mut self, was_never_used: bool) {
+        let is_idle = self.deck.is_empty() && matches!(self.daemon, Some(Err(_)));
+        if self.reading == Reading::Here && !self.is_new && (was_never_used || is_idle) {
+            self.is_new = true;
+            self.chosen_step = Some(0);
+        }
     }
 
     /// The hand opens on the second card when the first one is what a paste
     /// gives already, as Alt+Tab opens on the second window.
     fn raise_the_second(&mut self) {
-        if self.has_moved || !self.deck.query().is_empty() {
+        if self.has_moved || self.shows_steps() || !self.deck.query().is_empty() {
             return;
         }
         let Some(Ok(status)) = &self.daemon else {
@@ -382,7 +481,10 @@ impl App {
             }
             // Asked by itself, so nobody waits for the answer.
             (Request::Status, _) => {}
-            (Request::Clear, Ok(_)) => self.say(Tone::Quiet, t("cli_cleared").to_string()),
+            (Request::Take(card), Err(Refusal::NotRunning)) if self.can_start() => {
+                next.push(self.start());
+                self.wanted = Some(Wanted::Card(*card));
+            }
             (_, Err(refusal)) => {
                 self.pastes = false;
                 self.notice = Some(Notice {
@@ -413,6 +515,7 @@ impl App {
         }
         // A card that is gone says nothing of the daemon.
         self.daemon = if is_known { Some(answer) } else { before };
+        self.greet(false);
         self.raise_the_second();
         next.push(self.read_details());
         Task::batch(next)
@@ -424,6 +527,8 @@ impl App {
             let card = self.deck.found().find(|card| card.id == id);
             self.ending().paste = card.map(|card| card.face.clone());
         }
+        // It took the place of a line that was copied here.
+        self.copied = None;
         self.leave()
     }
 
@@ -432,38 +537,49 @@ impl App {
     }
 
     fn service_said(&mut self, state: Result<Service, String>) -> Task<Message> {
-        let was_starting = std::mem::take(&mut self.is_starting);
+        let turn = self.turn.take();
+        let wanted = self.wanted.take();
         match state {
-            Ok(state) => {
-                self.service = Some(state);
-                if was_starting && state != Service::Active && state != Service::Missing {
-                    self.say(Tone::Error, t("start_failed").to_string());
-                }
-            }
-            Err(error) => {
-                self.say(Tone::Error, t_with("service_failed", &[("error", &error)]));
+            Ok(state) => self.service = Some(state),
+            Err(reason) => {
+                self.pastes = false;
+                self.say(Tone::Error, reason);
+                return Task::none();
             }
         }
-        if was_starting {
-            // A daemon that has just started has something new to say.
-            return Task::batch([self.ask(Request::Status), self.read_again()]);
+        if turn.is_none() {
+            self.wanted = wanted;
+            return Task::none();
         }
-        Task::none()
+        if turn == Some(Turn::On) && self.chosen_step == Some(0) {
+            // Done: the shortcut is next.
+            self.chosen_step = Some(1);
+        }
+        // A daemon that has just started has something new to say.
+        let mut next = vec![self.ask(Request::Status), self.read_again()];
+        if let Some(Wanted::Card(card)) = wanted {
+            next.push(self.ask(Request::Take(card)));
+        }
+        Task::batch(next)
     }
 
     /// Whether a button can start the daemon.
     pub fn can_start(&self) -> bool {
         !self.not_offered
-            && !self.is_starting
+            && self.turn.is_none()
             && self.places.is_some()
             && !matches!(self.daemon, Some(Err(Refusal::NotOnThisSystem)))
             && !matches!(self.service, None | Some(Service::Unsupported))
     }
 
     fn start(&mut self) -> Task<Message> {
-        self.is_starting = true;
+        let Some(places) = &self.places else {
+            return Task::none();
+        };
+        let start = errands::start_service(places);
+        self.turn = Some(Turn::On);
         self.notice = None;
-        errands::start_service()
+        start
     }
 
     fn touch(&mut self, touch: Touch) -> Task<Message> {
@@ -485,11 +601,18 @@ impl App {
         }
     }
 
+    /// Something else is done now.
     fn clear_notice(&mut self) {
         self.notice = None;
-        // Another card than the one that was asked about.
-        let chosen = self.deck.chosen_card().map(|card| card.id);
-        if chosen != self.about_to_delete {
+        self.wanted = None;
+        self.is_on_button = false;
+        self.forget_question();
+    }
+
+    /// When another card is raised than the one that was asked about.
+    fn forget_question(&mut self) {
+        let raised = self.raised_card().map(|card| card.id);
+        if raised != self.about_to_delete {
             self.about_to_delete = None;
         }
     }
@@ -502,48 +625,62 @@ impl App {
 
     fn raise(&mut self, place: usize) {
         self.has_moved = true;
-        if self.shows_steps() {
-            self.chosen_step = place.min(STEPS.len() - 1);
+        let steps = self.steps().len();
+        let place = place.min(self.count().saturating_sub(1));
+        if place < steps {
+            self.chosen_step = Some(place);
         } else {
-            self.deck.choose(place);
+            self.chosen_step = None;
+            self.deck.choose(place - steps);
         }
-        let chosen = self.deck.chosen_card().map(|card| card.id);
-        if chosen != self.about_to_delete {
-            self.about_to_delete = None;
-        }
+        self.forget_question();
     }
 
     /// The place of the raised card, or step.
     pub fn chosen(&self) -> usize {
-        if self.shows_steps() {
-            self.chosen_step
-        } else {
-            self.deck.chosen()
+        let steps = self.steps();
+        match self.chosen_step {
+            Some(step) if !steps.is_empty() => step.min(steps.len() - 1),
+            _ => steps.len() + self.deck.chosen(),
         }
     }
 
-    /// How many cards, or steps, can be taken.
+    /// How many steps and cards can be taken.
     fn count(&self) -> usize {
-        if self.shows_steps() {
-            STEPS.len()
-        } else {
-            self.deck.found().len()
-        }
+        self.steps().len() + self.deck.found().len()
+    }
+
+    fn raised_step(&self) -> Option<Step> {
+        self.steps().get(self.chosen()).copied()
+    }
+
+    fn raised_card(&self) -> Option<&Card> {
+        let card = self.chosen().checked_sub(self.steps().len())?;
+        self.deck.card(card)
     }
 
     /// Puts the raised card on the clipboard, or does the raised step.
     fn take(&mut self, paste: bool) -> Task<Message> {
-        if self.shows_steps() {
-            return self.do_step(STEPS[self.chosen_step]);
+        if let Some(step) = self.raised_step() {
+            return self.do_step(step);
         }
         if matches!(self.reading, Reading::Failed(_)) {
             return self.update(Message::Retry);
         }
-        let Some(card) = self.deck.chosen_card() else {
+        let Some(card) = self.raised_card().map(|card| card.id) else {
             return Task::none();
         };
         self.pastes = paste && self.can_paste;
-        self.ask(Request::Take(card.id))
+        self.ask(Request::Take(card))
+    }
+
+    /// Enter: the raised card, or the first one of a search that is not over.
+    fn take_raised(&mut self, paste: bool) -> Task<Message> {
+        if self.deck.is_waiting() {
+            self.wanted = Some(Wanted::Found { paste });
+            return Task::none();
+        }
+        self.take(paste)
     }
 
     fn do_step(&mut self, step: Step) -> Task<Message> {
@@ -563,7 +700,7 @@ impl App {
     }
 
     fn pin(&mut self) -> Task<Message> {
-        match self.deck.chosen_card() {
+        match self.raised_card() {
             Some(card) if card.pinned => self.ask(Request::Unpin(card.id)),
             Some(card) => self.ask(Request::Pin(card.id)),
             None => Task::none(),
@@ -572,7 +709,7 @@ impl App {
 
     /// A pinned card is one that someone wanted to keep: it takes two times.
     fn delete(&mut self) -> Task<Message> {
-        let Some(card) = self.deck.chosen_card() else {
+        let Some(card) = self.raised_card() else {
             return Task::none();
         };
         let (id, is_pinned) = (card.id, card.pinned);
@@ -594,10 +731,7 @@ impl App {
     fn leave(&mut self) -> Task<Message> {
         self.is_leaving = true;
         let copied = self.copied.take();
-        // The daemon gives the line back by itself when it runs.
-        if !matches!(self.daemon, Some(Ok(_))) {
-            self.ending().copied = copied;
-        }
+        self.ending().copied = copied;
         iced::exit()
     }
 
@@ -621,6 +755,14 @@ impl App {
             tone: Tone::Warning,
             action,
         };
+        let quiet = |words: &str, action| Notice {
+            words: t(words).to_string(),
+            tone: Tone::Quiet,
+            action,
+        };
+        if let Some(turn) = self.turn {
+            return quiet(turn.words(), None);
+        }
         if matches!(self.reading, Reading::Failed(_)) && !self.page.open {
             let retry = Some(("retry", Message::Retry));
             return warn(t("state_unread").to_string(), retry);
@@ -649,30 +791,47 @@ impl App {
                 if status.preferences_unread {
                     return warn(t("state_preferences_unread").to_string(), None);
                 }
+                if let Some(problem) = &status.overdue {
+                    let reason = wording::storage(problem);
+                    return warn(t_with("state_overdue", &[("reason", &reason)]), None);
+                }
                 if status.lock_unknown {
                     return warn(t("state_lock_unknown").to_string(), None);
                 }
             }
             None => {}
         }
-        let key = if self.page.open {
-            "hint_page"
+        if self.is_on_button {
+            return quiet("hint_button", None);
+        }
+        if self.page.open {
+            // The page has a button that says it.
+            return Notice {
+                words: String::new(),
+                tone: Tone::Quiet,
+                action: None,
+            };
+        }
+        if self.lacks_shortcut && !self.shows_steps() && self.status().is_some() {
+            let copy = Message::Copy(self.toggle_line());
+            return quiet("state_no_shortcut", Some((self.copy_label(), copy)));
+        }
+        let key = if self.cannot_work_here() {
+            "hint_close"
         } else if self.shows_steps() {
             "hint_steps"
         } else if self.deck.is_empty() {
             "hint_close"
         } else if self.deck.found().len() == 0 {
             "hint_search_end"
+        } else if !self.deck.query().is_empty() {
+            "hint_search"
         } else if self.can_paste {
             "hint_paste"
         } else {
             "hint_copy"
         };
-        Notice {
-            words: t(key).to_string(),
-            tone: Tone::Quiet,
-            action: None,
-        }
+        quiet(key, None)
     }
 
     pub fn view(&self) -> Element<'_, Message> {

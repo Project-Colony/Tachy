@@ -17,11 +17,17 @@ use std::error::Error;
 use std::process::ExitCode;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::Duration;
 
+/// Whether the hand has nothing more to close: it heard the next one, or it is
+/// gone already.
+static IS_CLOSING: AtomicBool = AtomicBool::new(false);
+
 /// `tachy` and `tachy toggle`: opens the hand, or closes the one that is open.
-pub fn hand() -> ExitCode {
+/// Only a shortcut says `toggle`.
+pub fn hand(by_shortcut: bool) -> ExitCode {
     let places = Places::of_user().ok();
     let claim = places.as_ref().map_or(Ok(Claim::Alone(None)), alone::claim);
     let place = match claim {
@@ -36,21 +42,32 @@ pub fn hand() -> ExitCode {
     logging::init(logging::Log::Window);
     tracing::info!("{}", cli::VERSION_LINE);
 
-    let (around, beside) = Around::look();
+    let key = place.as_ref().map(alone::Place::key);
+    let next = place.map(hear_the_next);
+    let Some((around, beside)) = Around::look() else {
+        tracing::error!("the desktop does not show the hand");
+        return ExitCode::FAILURE;
+    };
     let ending = SharedEnding::default();
     let (app, tasks) = App::boot(Setup {
         places,
         surface: around.surface(),
         can_paste: around.can_paste(),
+        by_shortcut,
         ending: ending.clone(),
     });
     let height = app.height();
-    let tasks = Task::batch([tasks, close_when_asked(place), beside]);
+    let tasks = Task::batch([tasks, close_when_asked(next), beside]);
     // iced asks for the first state through a function that it could call again.
     let first = RefCell::new(Some((app, tasks)));
     let boot = move || first.take().expect("the hand opens once");
 
     let shown = around.show(boot, height);
+    // The process can go on for long, to hold a line that was copied.
+    IS_CLOSING.store(true, Ordering::Relaxed);
+    if let Some(key) = key {
+        key.give_up();
+    }
     if let Err(error) = shown {
         tracing::error!("cannot open the hand: {error}");
         return ExitCode::FAILURE;
@@ -60,26 +77,30 @@ pub fn hand() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The next `tachy toggle` closes this hand. One that does not react any more is
-/// ended: it would keep the keyboard for itself.
-fn close_when_asked(place: Option<alone::Place>) -> Task<Message> {
-    static HEARD: AtomicBool = AtomicBool::new(false);
-    let Some(place) = place else {
+/// Waits for the next `tachy toggle`, which closes this hand. One that does not
+/// react any more is ended, from its first moment on: it would keep the shortcut
+/// and the keyboard for itself.
+fn hear_the_next(place: alone::Place) -> Receiver<()> {
+    let (sender, receiver) = channel();
+    thread::spawn(move || {
+        place.wait();
+        let _ = sender.send(());
+        thread::sleep(Duration::from_secs(2));
+        if !IS_CLOSING.load(Ordering::Relaxed) {
+            tracing::error!("the hand does not react, it is ended");
+            std::process::exit(1);
+        }
+    });
+    receiver
+}
+
+fn close_when_asked(next: Option<Receiver<()>>) -> Task<Message> {
+    let Some(next) = next else {
         return Task::none();
     };
-    background::run(move || {
-        place.wait();
-        thread::spawn(|| {
-            thread::sleep(Duration::from_secs(2));
-            if !HEARD.load(Ordering::Relaxed) {
-                tracing::error!("the hand does not react, it is ended");
-                std::process::exit(1);
-            }
-        });
-    })
-    .map(|()| {
-        HEARD.store(true, Ordering::Relaxed);
-        Message::Leave
+    background::run(move || next.recv().ok()).and_then(|()| {
+        IS_CLOSING.store(true, Ordering::Relaxed);
+        Task::done(Message::Leave)
     })
 }
 
@@ -120,16 +141,17 @@ struct Around {
 
 #[cfg(target_os = "linux")]
 impl Around {
-    /// With what ends when the user clicks beside the hand.
-    fn look() -> (Self, Task<Message>) {
-        let Some(backdrop) = Backdrop::open() else {
+    /// With what ends when the user clicks beside the hand. `None` when the
+    /// desktop does not answer.
+    fn look() -> Option<(Self, Task<Message>)> {
+        let Some(backdrop) = Backdrop::open().ok()? else {
             let around = Self {
                 backdrop: None,
                 surface: Surface::Window,
                 // An ordinary window takes the keyboard from the one below.
                 target: None,
             };
-            return (around, Task::none());
+            return Some((around, Task::none()));
         };
         let clicks = backdrop.clicks;
         let beside =
@@ -139,7 +161,7 @@ impl Around {
             surface: Surface::Overlay(backdrop.screen),
             target: Target::now(),
         };
-        (around, beside)
+        Some((around, beside))
     }
 
     fn surface(&self) -> Surface {
@@ -169,8 +191,9 @@ impl Around {
             tracing::warn!("nothing was pasted: {error:?}");
             notification::show(t("paste_failed"));
         }
-        // Nobody else keeps this line, so the program stays, without a window,
-        // until something else is copied.
+        // This line went with the window. The daemon does not give it back: it
+        // cannot tell this from a program that takes its copy back. So the
+        // program stays, without a window, until something else is copied.
         if let Some(text) = ending.copied
             && let Err(error) = clipboard::hold(text)
         {
@@ -184,8 +207,8 @@ struct Around;
 
 #[cfg(not(target_os = "linux"))]
 impl Around {
-    fn look() -> (Self, Task<Message>) {
-        (Self, Task::none())
+    fn look() -> Option<(Self, Task<Message>)> {
+        Some((Self, Task::none()))
     }
 
     fn surface(&self) -> Surface {

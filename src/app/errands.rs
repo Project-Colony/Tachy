@@ -3,19 +3,25 @@
 
 use super::Message;
 use super::deck::{Detail, Small};
-use crate::background;
-use crate::engine::control::{self, Request};
+use crate::engine::control::{self, Refusal, Request};
 use crate::engine::service::{Service, State};
 use crate::engine::{CardId, Content, History, Places, StorageProblem};
-use crate::i18n::t;
+use crate::i18n::{t, t_with};
+use crate::logging::{self, Log};
+use crate::{background, cli};
 use iced::widget::image::Handle;
 use iced::{Size, Task};
 use std::io;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How often the hand asks what is new while it is open.
 const ROUND: Duration = Duration::from_millis(700);
+
+/// More names of files than a card can show.
+const NAMES: usize = 12;
+/// For a daemon to answer once systemd has started it.
+const START: Duration = Duration::from_secs(4);
 
 /// The cards, then the texts to search in.
 pub fn read_cards(places: &Places) -> Task<Message> {
@@ -83,6 +89,7 @@ fn detail(history: &History, id: CardId) -> Option<Detail> {
     }
     Some(match history.content(id).ok()?? {
         Content::Files(files) => Detail::Files {
+            names: files.names().take(NAMES).collect(),
             lost: files
                 .paths()
                 .flatten()
@@ -114,12 +121,37 @@ pub fn look_at_service() -> Task<Message> {
     })
 }
 
-pub fn start_service() -> Task<Message> {
-    background::run(|| {
+/// Starts the service, and waits until the daemon answers.
+pub fn start_service(places: &Places) -> Task<Message> {
+    let places = places.clone();
+    background::run(move || {
+        let start = SystemTime::now();
         let state =
             Service::of_user().and_then(|service| service.install().map(|()| service.state()));
-        Message::Service(state.map_err(told))
+        Message::Service(state.map_err(told).and_then(|state| {
+            while control::ask(&places, Request::Status) == Err(Refusal::NotRunning) {
+                if start.elapsed().is_ok_and(|elapsed| elapsed > START) {
+                    return Err(why_not_started(start));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Ok(state)
+        }))
     })
+}
+
+/// The daemon says it in its log.
+fn why_not_started(start: SystemTime) -> String {
+    let log = Log::Daemon.path().unwrap_or_default();
+    let reason = logging::reason_to_stop(&log, start)
+        .unwrap_or_else(|| t_with("start_see_log", &[("path", &log.to_string_lossy())]));
+    t_with("start_failed", &[("reason", &reason)])
+}
+
+/// Deletes the history, with or without the daemon.
+pub fn clear(places: &Places) -> Task<Message> {
+    let places = places.clone();
+    background::run(move || Message::Cleared(cli::clear_history(&places)))
 }
 
 pub fn remove_service() -> Task<Message> {
@@ -132,7 +164,7 @@ pub fn remove_service() -> Task<Message> {
 
 fn told(error: io::Error) -> String {
     tracing::error!("the service: {error}");
-    error.to_string()
+    t_with("service_failed", &[("error", &error.to_string())])
 }
 
 /// Whether this desktop lets a program follow the clipboard, once it is known

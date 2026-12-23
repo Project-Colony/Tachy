@@ -6,7 +6,7 @@ use colony_ui::contrast_on;
 use colony_ui::fonts::{glyph_font, icon_font};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{Frame, LineCap, LineJoin, Path, Stroke};
-use iced::widget::{Text, container, row, scrollable, space, text};
+use iced::widget::{Text, column, container, row, scrollable, space, text};
 use iced::{Border, Color, Element, Length, Padding, Point, Size, Theme, border};
 
 /// Words in the interface font.
@@ -61,9 +61,27 @@ pub fn pill<'a, Message: Clone + 'a>(
     label: &str,
     message: Option<Message>,
 ) -> Press<'a, Message> {
+    filled(look, look.accent, label, message)
+}
+
+/// What cannot be undone.
+pub fn danger<'a, Message: Clone + 'a>(
+    look: &Look,
+    label: &str,
+    message: Message,
+) -> Press<'a, Message> {
+    filled(look, look.error, label, Some(message))
+}
+
+fn filled<'a, Message: Clone + 'a>(
+    look: &Look,
+    color: Color,
+    label: &str,
+    message: Option<Message>,
+) -> Press<'a, Message> {
     let look = *look;
     let (fill, ink) = if message.is_some() {
-        (look.accent, contrast_on(look.accent))
+        (color, contrast_on(color))
     } else {
         (
             mix(look.ground, look.accent, 0.16),
@@ -107,7 +125,11 @@ pub fn outline<'a, Message: Clone + 'a>(
         if status.focused {
             draw_ring(frame, &look, radius);
         } else {
-            let edge = mix(look.ground, look.accent, 0.4 + 0.6 * status.hover);
+            let edge = if status.disabled {
+                mix(look.ground, look.accent, 0.25)
+            } else {
+                mix(look.edge(), look.accent, status.hover)
+            };
             outline_of(frame, radius, edge, 1.5);
         }
     })
@@ -179,43 +201,56 @@ pub fn cross<'a, Message: Clone + 'a>(look: &Look, message: Message) -> Press<'a
     .height(side)
 }
 
-/// A box to tick, with its words. All of it is the control.
-pub fn tick<'a, Message: Clone + 'a>(
+/// Something that is on or off, with what it does. All of it is the control.
+pub fn switch<'a, Message: Clone + 'a>(
     look: &Look,
     label: &str,
-    ticked: bool,
+    description: &str,
+    is_on: bool,
     message: Option<Message>,
 ) -> Press<'a, Message> {
     let look = *look;
-    let side = look.px(16.0);
+    // The size of those of the kit.
+    let track = Size::new(34.0, 18.0);
     let ink = look.on(look.ground);
     let color = if message.is_some() {
         ink.text
     } else {
-        ink.faint
+        ink.muted
     };
     let label = row![
-        space().width(side),
-        words(&look, label, 13.0, color).width(Length::Fill),
+        column![
+            words(&look, label, 13.0, color),
+            words(&look, description, 12.0, ink.muted),
+        ]
+        .spacing(3)
+        .width(Length::Fill),
+        space().width(track.width - 4.0),
     ]
-    .spacing(look.px(9.0));
+    .spacing(20);
     Press::new(label, move |frame: &mut Frame, status: Status| {
-        let at = Point::new(look.px(3.0), (frame.height() - side) / 2.0);
-        let radius = border::radius(look.px(4.0));
-        let shape = Path::rounded_rectangle(at, Size::new(side, side), radius);
-        if ticked {
-            frame.fill(&shape, mix(look.accent, ink.heading, 0.25 * status.hover));
-            let point = |x: f32, y: f32| Point::new(at.x + side * x, at.y + side * y);
-            let sign = Path::new(|path| {
-                path.move_to(point(0.24, 0.52));
-                path.line_to(point(0.43, 0.71));
-                path.line_to(point(0.77, 0.31));
-            });
-            frame.stroke(&sign, line(contrast_on(look.accent), look.px(2.0)));
-        } else {
-            frame.fill(&shape, mix(look.ground, look.accent, 0.2 * status.hover));
-            frame.stroke(&shape, line(mix(color, look.accent, status.hover), 1.5));
+        let strength = strength(status) * 0.6;
+        if strength > 0.0 {
+            fill_rounded(frame, 0.0, 6.0, mix(look.ground, look.accent, strength));
         }
+        let at = Point::new(
+            // In line with the other controls, with room for the ring.
+            frame.width() - 4.0 - track.width,
+            (frame.height() - track.height) / 2.0,
+        );
+        let radius = track.height / 2.0;
+        let shape = Path::rounded_rectangle(at, track, border::radius(radius));
+        let (fill, knob, x) = if is_on {
+            (look.accent, contrast_on(look.accent), track.width - radius)
+        } else {
+            (look.card, look.edge(), radius)
+        };
+        frame.fill(&shape, fill);
+        if !is_on {
+            frame.stroke(&shape, line(look.edge(), 1.5));
+        }
+        let centre = Point::new(at.x + x, at.y + radius);
+        frame.fill(&Path::circle(centre, radius - 4.0), knob);
         if status.focused {
             draw_ring(frame, &look, 6.0);
         }
@@ -223,9 +258,12 @@ pub fn tick<'a, Message: Clone + 'a>(
     .on_press_maybe(message)
     .width(Length::Fill)
     .align(Horizontal::Left, Vertical::Center)
-    .padding(Padding::from([look.px(5.0), look.px(3.0)]))
-    .flush(look.px(3.0))
+    .padding(Padding::from([6.0, SWITCH_SIDE]))
+    .flush(SWITCH_SIDE)
 }
+
+/// The margin of a switch on each side, for its background and its ring.
+pub const SWITCH_SIDE: f32 = 8.0;
 
 /// A choice among a few, of which one holds.
 pub fn choice<'a, Message: Clone + 'a>(
@@ -279,11 +317,7 @@ pub fn scroll<'a, Message: 'a>(
                     ..
                 } | scrollable::Status::Dragged { .. }
             );
-            let color = if is_held {
-                look.accent
-            } else {
-                mix(look.ground, look.accent, 0.4)
-            };
+            let color = if is_held { look.accent } else { look.edge() };
             let mut style = scrollable::default(theme, status);
             style.container.background = None;
             style.vertical_rail.background = None;

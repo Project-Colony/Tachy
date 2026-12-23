@@ -379,6 +379,42 @@ fn a_program_that_takes_its_copy_back_is_obeyed() {
     assert_eq!(world.desktop.offers(), 0);
 }
 
+/// A tool in a terminal copies, and the terminal is closed.
+#[test]
+fn a_text_that_outlived_the_window_below_does_not_come_back() {
+    let world = World::new();
+    let terminal = program();
+    world.hyprland.focus("kitty", terminal.id());
+    world.copy(text("unmarked password"));
+    end(terminal);
+    // The copy is still there, so the terminal had not made it.
+    thread::sleep(Duration::from_secs(1));
+    assert!(!world.desktop.is_empty());
+    world.desktop.empty();
+    thread::sleep(LATER);
+    assert_eq!(world.desktop.offers(), 0);
+}
+
+#[test]
+fn a_text_of_nobody_does_not_come_back() {
+    let world = World::new();
+    world.copy(text("unmarked password"));
+    world.desktop.empty();
+    thread::sleep(LATER);
+    assert_eq!(world.desktop.offers(), 0);
+    assert_eq!(world.texts(), ["unmarked password"]);
+}
+
+#[test]
+fn a_picture_that_was_cut_short_does_not_come_back() {
+    let world = World::new();
+    let whole = png(400, 400);
+    world.copy(vec![("image/png", bytes(&whole[..whole.len() / 2]))]);
+    world.desktop.empty();
+    thread::sleep(LATER);
+    assert_eq!(world.desktop.offers(), 0);
+}
+
 #[test]
 fn a_picture_comes_back_whatever_has_the_keyboard() {
     let world = World::new();
@@ -452,6 +488,8 @@ fn wl_copy_is_understood() {
     assert!(!world.is_on_the_disk("hunter2-marker"));
 
     let last = wl_copy(&["last"]).unwrap();
+    // As a window that copied would have the keyboard.
+    world.hyprland.focus("wl-copy", last.id());
     until("the text is kept", || {
         (world.cards().len() == 2).then_some(())
     });
@@ -532,6 +570,21 @@ fn a_stuck_program_delays_nobody() {
     thread::sleep(LATER);
     assert_eq!(world.texts(), ["next"], "half a copy is not a copy");
     assert_eq!(world.desktop.offers(), 0);
+}
+
+#[test]
+fn programs_that_are_stuck_do_not_stop_the_hand() {
+    let world = World::new();
+    let first = world.copy(text("first")).id;
+    for _ in 0..6 {
+        let stuck = Reply::Half(b"never finished".to_vec());
+        world.desktop.copy(vec![(TEXT, stuck)]);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let start = Instant::now();
+    world.ask(Request::Take(first));
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert_eq!(world.desktop.paste(TEXT), b"first");
 }
 
 #[test]
@@ -717,6 +770,67 @@ fn preferences_that_cannot_be_read_delete_nothing() {
     world.preferences(r#"{"items": 1}"#);
     assert!(!world.ask(Request::Reload).preferences_unread);
     assert_eq!(world.texts(), ["5"], "a new limit counts at once");
+}
+
+/// A cache cleaner does this: the folder says that it is a cache.
+#[test]
+fn recording_goes_on_after_the_history_folder_was_deleted() {
+    let world = World::new();
+    world.copy(text("before"));
+    let folder = world.places.history();
+    fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    world.copy(text("after"));
+    assert_eq!(world.texts(), ["after"]);
+}
+
+#[test]
+fn a_card_that_expired_on_the_clipboard_is_not_named() {
+    let world = World::new();
+    world.copy(text("old"));
+    rusqlite::Connection::open(world.places.history())
+        .unwrap()
+        .execute("UPDATE cards SET copied_at = copied_at - 100000", [])
+        .unwrap();
+    assert_eq!(world.ask(Request::Reload).on_clipboard, None);
+    assert!(world.cards().is_empty());
+}
+
+/// No file can grow in this daemon, not even the journal that SQLite would fill
+/// with the cards to delete.
+#[test]
+fn the_history_is_cleared_without_room_for_a_journal() {
+    let mut world = World::new();
+    let pinned = world.copy(text("pinned")).id;
+    world.ask(Request::Pin(pinned));
+    for letter in ["a", "b", "c"] {
+        world.copy(text(&letter.repeat(400_000)));
+    }
+    world.stop();
+    let blocks = fs::metadata(world.places.history()).unwrap().len() / 512 / 2;
+    let daemon = world.command("daemon");
+    let daemon = daemon.get_program().to_str().unwrap().to_string();
+    let limited = format!("trap '' XFSZ; ulimit -f {blocks}; exec '{daemon}' daemon");
+    let mut shell = world.program("/bin/sh");
+    shell.args(["-c", &limited]).stderr(Stdio::null());
+    world.daemon = Some(shell.spawn().unwrap());
+    until("the daemon answers", || {
+        control::ask(&world.places, Request::Status).ok()
+    });
+    world.ask(Request::Clear);
+    assert_eq!(world.texts(), ["pinned"]);
+}
+
+#[test]
+fn a_history_of_a_later_version_stops_the_daemon_for_good() {
+    let mut world = World::new();
+    world.stop();
+    rusqlite::Connection::open(world.places.history())
+        .unwrap()
+        .execute_batch("PRAGMA user_version = 99")
+        .unwrap();
+    let (status, message) = run_to_its_end(world.command("daemon"));
+    assert_eq!(status.code(), Some(3), "systemd does not try again");
+    assert!(message.contains("more recent version"), "{message}");
 }
 
 fn run_to_its_end(mut command: Command) -> (ExitStatus, String) {
@@ -1131,4 +1245,92 @@ fn the_name_opens_preferences_in_a_higher_band() {
     });
     world.press(screen::ESCAPE, false);
     ends_well(hand);
+}
+
+/// Opens the hand before anything was copied, and copies the line of the
+/// shortcut in it, with a daemon that starts in between or without one.
+fn copy_the_line(world: &mut World, follows: bool) -> Child {
+    let hand = world.command("toggle").spawn().unwrap();
+    until("the first steps show", || {
+        (world.hand()?.count(ACCENT) > 500).then_some(())
+    });
+    if follows {
+        world.start();
+        // The hand asks for news from time to time.
+        thread::sleep(Duration::from_secs(1));
+    }
+    world.press(screen::SECOND_DIGIT, false);
+    thread::sleep(LATER);
+    // What iced does on a desktop that lets a window copy.
+    world.desktop.copy(text("the line"));
+    thread::sleep(LATER);
+    world.press(screen::ESCAPE, false);
+    until("the hand is gone", || world.hand().is_none().then_some(()));
+    // The line went with the window.
+    world.desktop.empty();
+    hand
+}
+
+#[test]
+fn a_line_copied_in_the_hand_stays_after_it_with_and_without_the_daemon() {
+    for follows in [false, true] {
+        let mut world = World::quiet(Protocol::Ext);
+        let below = program();
+        world.hyprland.focus("kitty", below.id());
+        let mut hand = copy_the_line(&mut world, follows);
+        until("the line is held", || world.desktop.offered());
+        let line = String::from_utf8(world.desktop.paste(TEXT)).unwrap();
+        assert!(line.contains("SUPER + SHIFT + V"), "{line}");
+        assert!(line.contains("toggle"), "{line}");
+
+        // The user pastes the line, then tries the shortcut.
+        let again = world.command("toggle").spawn().unwrap();
+        until("the hand opens at the first press", || world.hand());
+        thread::sleep(Duration::from_millis(2300));
+        assert!(hand.try_wait().unwrap().is_none(), "the line is still held");
+        assert!(world.desktop.offered().is_some());
+        until("it has the keyboard", || {
+            world.hand().filter(|hand| hand.count(ACCENT) > 500)
+        });
+        world.press(screen::ESCAPE, false);
+        ends_well(again);
+        world.desktop.copy(text("something else"));
+        ends_well(hand);
+        end(below);
+    }
+}
+
+#[test]
+fn a_hand_without_a_screen_does_not_keep_the_shortcut_for_itself() {
+    let world = World::new();
+    world.copy(text("first"));
+    world.desktop.on_screen(|screen| screen.is_off = true);
+    let mut stuck = world.command("toggle").spawn().unwrap();
+    thread::sleep(LATER);
+    let closes = world.command("toggle").status().unwrap();
+    assert!(closes.success());
+    until("the stuck one ends", || stuck.try_wait().unwrap());
+    world.desktop.on_screen(|screen| screen.is_off = false);
+    let hand = world.open_hand();
+    world.press(screen::ESCAPE, false);
+    ends_well(hand);
+}
+
+#[test]
+fn enter_takes_the_card_that_was_searched_for() {
+    let world = World::new();
+    world.copy(text("needle"));
+    // Texts that take time to read.
+    for number in 0..60 {
+        let long = format!("{number} {}", "lorem ipsum dolor ".repeat(6000));
+        world.copy(text(&long));
+    }
+    world.copy(text("another card"));
+    let hand = world.open_hand();
+    for key in [screen::N, screen::E, screen::E, screen::D] {
+        world.press(key, false);
+    }
+    world.press(screen::ENTER, false);
+    ends_well(hand);
+    assert_eq!(world.desktop.paste(TEXT), b"needle");
 }

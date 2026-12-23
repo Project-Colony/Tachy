@@ -40,26 +40,34 @@ The hand opens on the second card, because the first one is what a paste gives
 already. It needs the `wlr-layer-shell` protocol to stand over the windows.
 Without it, on GNOME for example, the hand is an ordinary window.
 
-On the first launch three cards take the place of the history. The first one
-starts the service, the second one copies the line that binds a key, for
-Hyprland, Sway or niri. Tachy proposes Super+Shift+V and never changes the
-configuration of the desktop itself.
+On the first launch three cards come before the history. The first one starts the
+service, the second one copies the line that binds a key, for Hyprland, Sway or
+niri. Tachy proposes Super+Shift+V and never changes the configuration of the
+desktop itself. A line in the window mentions the shortcut until you have copied
+it, or until `tachy toggle` has run once.
+
+If the service is stopped when you take a card, Tachy starts it first.
 
 ### Following the clipboard
 
 `tachy daemon` follows the clipboard on Wayland desktops that have the
 `ext-data-control` or `wlr-data-control` protocol. Hyprland, Sway, niri, KDE
 Plasma and COSMIC list one of them; GNOME has neither, and Tachy says so there.
-Preferences can start it with the session through a systemd user service.
+Preferences can start it with the session through a systemd user service. A
+desktop that does not reach `graphical-session.target`, such as Hyprland without
+uwsm, needs a line in its own configuration instead, and Preferences show it.
 
 - The same content copied twice is one card, moved to the front.
 - A copy that carries `x-kde-passwordManagerHint` is not read at all. KeePassXC
   sets this mark, and so do the private windows of Firefox. A program that does
   not mark its secrets cannot be told from another one: its copies are kept.
-- When the program that made the last copy ends, Tachy offers this copy again.
-  It does not after a secret. On Hyprland a text comes back only if the program
-  that had the keyboard has ended: one that still runs has emptied the clipboard
-  on purpose.
+- A picture or a list of files stays on the clipboard after its program has
+  closed, because Tachy offers it again. It does not after a secret.
+- A text comes back only when Tachy sees that the program behind it has closed,
+  within two seconds. This needs Hyprland, which tells the window that had the
+  keyboard. If that program still runs, or had closed while the copy was still
+  there, the text was taken away on purpose, as password managers do. On other
+  desktops a text never comes back by itself. Its card is in the history.
 - By default the history keeps 200 cards for one day, 20 MB each and 200 MB in
   all. Pinned cards are outside these limits.
 - `tachy pause` and `tachy resume` stop and start recording. A pause lasts until
@@ -159,6 +167,7 @@ network code and connects to no server.
 | Pinned cards | stored on this computer | `pins.db` in the data folder, until you delete them |
 | The program that had the keyboard when you copied | stored on this computer | with the card, on Hyprland only: its name and the class of its window, never its title |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
+| Whether the shortcut was proposed | stored on this computer | an empty file named `shortcut` in the data folder |
 | Logs | stored on this computer | `tachy.log` and `daemon.log` in the data folder: the version, then warnings and errors. What you copy is never written there. Each launch starts its file over |
 
 | Platform | Config folder | Data folder |

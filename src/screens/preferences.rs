@@ -1,7 +1,7 @@
 //! The Preferences page: the categories of the Colony kit, then the history,
 //! the privacy and the shortcuts.
 
-use crate::app::{self, App, Edit, Message, keys_label};
+use crate::app::{self, App, Edit, Message, Turn, keys_label};
 use crate::engine::Settings;
 use crate::engine::control::Request;
 use crate::engine::service::State as Service;
@@ -9,7 +9,9 @@ use crate::i18n::{t, t_with};
 use crate::logging::Log;
 use crate::preferences::Language;
 use crate::ui::Look;
-use crate::ui::controls::{choice, outline, pill, sample, scroll, tick, words};
+use crate::ui::controls::{
+    SWITCH_SIDE, bold, choice, danger, outline, sample, scroll, switch, words,
+};
 use crate::ui::look::Ink;
 use crate::ui::reach::Reach;
 use crate::{NAME, wording};
@@ -40,8 +42,9 @@ const KEYS: [(&str, &str); 14] = [
     ("keys_escape", "keys_escape_do"),
 ];
 
-/// A setting and its control stay close to each other on a wide screen.
-const WIDEST: f32 = 960.0;
+/// A setting and its control stay close to each other on a wide screen, and all
+/// of the page is in the middle.
+const WIDEST: f32 = 1100.0;
 
 const HOURS: [u32; 4] = [1, 24, 7 * 24, 30 * 24];
 const ITEMS: [u32; 5] = [50, 100, 200, 500, 1000];
@@ -62,11 +65,12 @@ pub fn view(app: &App, width: f32, margin: f32) -> Element<'_, Message> {
         |change| Message::Edit(Edit::Standard(change)),
         section_message,
     );
+    let page_ink = look.on(look.ground);
     let page = Page {
         app,
         typo,
         look,
-        ink: look.on(look.ground),
+        ink: page_ink,
         is_narrow: width < 760.0 * look.typo.scale,
     };
     let content: Element<'_, Message> = match app.page.category {
@@ -91,11 +95,20 @@ pub fn view(app: &App, width: f32, margin: f32) -> Element<'_, Message> {
     let labels: Vec<&'static str> = STANDARD_CATEGORIES.into_iter().chain(own).map(t).collect();
     let select = |index| Message::Edit(Edit::Category(index));
 
-    let content =
-        container(Reach::new(content, &look)).padding(Padding::ZERO.right(14.0).bottom(24.0));
+    let content = container(Reach::new(content, &look)).padding(Padding {
+        top: 0.0,
+        right: 14.0,
+        bottom: 24.0,
+        // For what a switch has around its words.
+        left: SWITCH_SIDE,
+    });
     let content = scroll(&look, content).id(PAGE).height(Length::Fill);
-    let content = container(container(content).max_width(look.px(WIDEST))).width(Length::Fill);
-    let head = widgets::preferences_header(&typo, Message::TogglePreferences);
+    // One way out, which says its key.
+    let head = row![
+        bold(&look, t("settings_title"), 22.0, page_ink.text).width(Length::Fill),
+        outline(&look, t("back_to_cards"), Some(Message::TogglePreferences)),
+    ]
+    .align_y(Vertical::Center);
     let body: Element<'_, Message> = if width < 640.0 * look.typo.scale {
         let categories = labels.iter().enumerate().map(|(index, label)| {
             choice(&look, label, index == app.page.category, select(index)).into()
@@ -107,8 +120,9 @@ pub fn view(app: &App, width: f32, margin: f32) -> Element<'_, Message> {
         let categories = widgets::category_list(&typo, labels, app.page.category, select);
         row![Reach::new(categories, &look), content].into()
     };
-    column![Reach::new(head, &look), body]
-        .spacing(14)
+    let page = column![head, body].spacing(14).max_width(look.px(WIDEST));
+    container(page)
+        .center_x(Length::Fill)
         .padding(Padding::from([0.0, margin]))
         .into()
 }
@@ -186,47 +200,35 @@ impl<'a> Page<'a> {
     fn startup(&self) -> Element<'a, Message> {
         let app = self.app;
         let look = &self.look;
-        let mut content = Column::new().spacing(8);
-        content = match app.service {
-            Some(Service::Unsupported) | None => {
-                let words = match app.desktop.file() {
-                    Some(file) => t_with("step_start_line", &[("file", file)]),
-                    None => t("step_start_command").to_string(),
-                };
-                content
-                    .push(self.say(words))
-                    .push(self.sample(app.start_line()))
-            }
+        let line = |key: &str| {
+            let words = match app.desktop.file() {
+                Some(file) => t_with(&format!("{key}_line"), &[("file", file)]),
+                None => t(&format!("{key}_command")).to_string(),
+            };
+            column![self.say(words), self.sample(app.start_line())].spacing(8)
+        };
+        let content = match app.service {
+            Some(Service::Unsupported) | None => line("step_start"),
             Some(service) => {
-                let starts = service != Service::Missing;
+                let starts = match app.turn {
+                    Some(turn) => turn == Turn::On,
+                    None => service != Service::Missing,
+                };
                 let change = Message::Edit(Edit::StartWithSession(!starts));
-                let change = (!app.is_starting).then_some(change);
-                content
-                    .push(tick(look, t("startup_session"), starts, change))
-                    .push(self.say(t_with("startup_session_desc", &[("name", NAME)])))
+                let change = app.turn.is_none().then_some(change);
+                let about = t_with("startup_session_desc", &[("name", NAME)]);
+                let once = service == Service::ActiveOnce;
+                Column::new()
+                    .push(switch(look, t("startup_session"), &about, starts, change))
+                    .push(once.then(|| line("startup_once")))
+                    .spacing(8)
             }
         };
-        let state = if app.is_starting {
-            self.say(t("step_starting"))
-        } else if app.status().is_some() {
-            self.say(t("startup_running"))
-        } else if app.not_offered {
-            self.warn(t_with("stop_not_offered", &[("name", NAME)]))
-        } else {
-            let start = app.can_start().then_some(Message::Start);
-            row![
-                self.warn(t("state_stopped")),
-                outline(look, t("start"), start)
-            ]
-            .spacing(12)
-            .align_y(Vertical::Center)
-            .into()
-        };
-        self.section(
-            "startup",
-            "preferences_section_startup",
-            content.push(state),
-        )
+        // The line at the top of the band says the rest.
+        let why = app
+            .not_offered
+            .then(|| self.warn(t_with("stop_not_offered", &[("name", NAME)])));
+        self.section("startup", "preferences_section_startup", content.push(why))
     }
 
     fn language(&self) -> Element<'a, Message> {
@@ -253,9 +255,10 @@ impl<'a> Page<'a> {
         let megabytes = |number: u32| wording::size(u64::from(number) * 1_000_000);
         let limit = |title: &str,
                      choices: &[u32],
-                     current: u32,
+                     read: fn(&Settings) -> u32,
                      label: &dyn Fn(u32) -> String,
                      change: fn(&mut Settings, u32)| {
+            let current = read(settings);
             // One written by hand in the file is shown too.
             let mut choices = choices.to_vec();
             if !choices.contains(&current) {
@@ -269,7 +272,24 @@ impl<'a> Page<'a> {
                 change(&mut settings, choice);
                 Message::Edit(Edit::Limits(settings))
             });
-            self.setting(title, &format!("{title}_desc"), list)
+            // The question is under what was changed.
+            let question = app
+                .page
+                .lowered
+                .as_ref()
+                .filter(|lowered| read(&lowered.settings) != current)
+                .map(|lowered| {
+                    self.question(
+                        cards_words("history_lowered", lowered.cards),
+                        &cards_words("delete_cards", lowered.cards),
+                        Edit::AcceptLimits,
+                        Edit::RefuseLimits,
+                    )
+                });
+            Column::new()
+                .push(self.setting(title, &format!("{title}_desc"), list))
+                .push(question)
+                .spacing(8)
         };
 
         let mut page = self
@@ -277,41 +297,31 @@ impl<'a> Page<'a> {
             .push(limit(
                 "history_hours",
                 &HOURS,
-                settings.hours,
-                &duration,
-                |settings, hours| {
-                    settings.hours = hours;
-                },
+                |settings| settings.hours,
+                &wording::duration,
+                |settings, hours| settings.hours = hours,
             ))
             .push(limit(
                 "history_items",
                 &ITEMS,
-                settings.items,
+                |settings| settings.items,
                 &|items| items.to_string(),
                 |settings, items| settings.items = items,
             ))
             .push(limit(
                 "history_item_size",
                 &ITEM_MEGABYTES,
-                settings.item_megabytes,
+                |settings| settings.item_megabytes,
                 &megabytes,
                 |settings, size| settings.item_megabytes = size,
             ))
             .push(limit(
                 "history_total_size",
                 &TOTAL_MEGABYTES,
-                settings.total_megabytes,
+                |settings| settings.total_megabytes,
                 &megabytes,
                 |settings, size| settings.total_megabytes = size,
             ));
-        if let Some(lowered) = &app.page.lowered {
-            page = page.push(self.question(
-                &cards_words("history_lowered", lowered.cards),
-                t("apply"),
-                Edit::AcceptLimits,
-                Edit::RefuseLimits,
-            ));
-        }
         if let Some(space) = &app.page.space {
             page = page.push(self.say(t_with(
                 "history_space",
@@ -325,16 +335,28 @@ impl<'a> Page<'a> {
     }
 
     /// A choice that cannot be undone waits for a yes.
-    fn question(&self, words: &str, yes: &str, accept: Edit, refuse: Edit) -> Element<'a, Message> {
+    fn question(
+        &self,
+        words: String,
+        yes: &str,
+        accept: Edit,
+        refuse: Edit,
+    ) -> Element<'a, Message> {
         let look = &self.look;
-        row![
-            container(self.warn(words)).width(Length::FillPortion(3)),
-            pill(look, yes, Some(Message::Edit(accept))),
+        let answers = row![
+            danger(look, yes, Message::Edit(accept)),
             outline(look, t("cancel"), Some(Message::Edit(refuse))),
         ]
-        .spacing(10)
-        .align_y(Vertical::Center)
-        .into()
+        .spacing(10);
+        let words = self.warn(words);
+        if self.is_narrow {
+            column![words, answers].spacing(8).into()
+        } else {
+            row![container(words).width(Length::Fill), answers]
+                .spacing(20)
+                .align_y(Vertical::Center)
+                .into()
+        }
     }
 
     fn privacy(&self) -> Element<'a, Message> {
@@ -344,24 +366,23 @@ impl<'a> Page<'a> {
         let clears = app.prefs.history.clear_on_lock;
         let lock_unknown = status.is_some_and(|status| status.lock_unknown);
 
-        let (label, words, request) = if status.is_some_and(|status| status.paused) {
-            ("resume", "privacy_paused", Request::Resume)
-        } else {
-            ("pause", "privacy_pause_desc", Request::Pause)
+        let (label, words, request) = match status {
+            Some(status) if status.paused => ("resume", "privacy_paused", Request::Resume),
+            Some(_) => ("pause", "privacy_pause_desc", Request::Pause),
+            None => ("pause", "privacy_stopped", Request::Pause),
         };
         let pause = outline(look, t(label), status.map(|_| Message::Ask(request)));
 
         let loose = app.deck.loose();
         let clear: Element<'a, Message> = if app.page.clears {
             self.question(
-                &cards_words("privacy_clear_sure", loose),
-                t("delete"),
+                cards_words("privacy_clear_sure", loose),
+                &cards_words("delete_cards", loose),
                 Edit::AcceptClear,
                 Edit::RefuseClear,
             )
         } else {
-            let can_clear = loose > 0 && status.is_some();
-            let clear = can_clear.then_some(Message::Edit(Edit::Clear));
+            let clear = (loose > 0).then_some(Message::Edit(Edit::Clear));
             self.setting(
                 "privacy_clear",
                 "privacy_clear_desc",
@@ -373,15 +394,13 @@ impl<'a> Page<'a> {
 
         self.heading("preferences_cat_privacy", "privacy_desc")
             .push(
-                column![
-                    tick(
-                        look,
-                        t("privacy_lock"),
-                        clears,
-                        Some(Message::Edit(Edit::ClearOnLock(!clears)))
-                    ),
-                    self.say(t("privacy_lock_desc")),
-                ]
+                column![switch(
+                    look,
+                    t("privacy_lock"),
+                    t("privacy_lock_desc"),
+                    clears,
+                    Some(Message::Edit(Edit::ClearOnLock(!clears)))
+                )]
                 .push(lock_unknown.then(|| self.warn(t("state_lock_unknown"))))
                 .spacing(3),
             )
@@ -390,6 +409,10 @@ impl<'a> Page<'a> {
             .push(paragraph(
                 "step_secrets",
                 t_with("privacy_secrets", &[("name", NAME)]),
+            ))
+            .push(paragraph(
+                "privacy_return",
+                t_with("privacy_return_desc", &[("name", NAME)]),
             ))
             .push(paragraph(
                 "privacy_disk",
@@ -484,18 +507,5 @@ fn cards_words(key: &str, cards: usize) -> String {
         t(&format!("{key}_one")).to_string()
     } else {
         t_with(key, &[("count", &cards.to_string())])
-    }
-}
-
-fn duration(hours: u32) -> String {
-    let (key, count) = if hours.is_multiple_of(24) {
-        ("duration_days", hours / 24)
-    } else {
-        ("duration_hours", hours)
-    };
-    if count == 1 {
-        t(&format!("{key}_one")).to_string()
-    } else {
-        t_with(key, &[("count", &count.to_string())])
     }
 }

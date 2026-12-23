@@ -163,6 +163,12 @@ impl Look {
         contrast_on(self.ground)
     }
 
+    /// The outline of a control on the band, and the signs that are no letters.
+    pub fn edge(&self) -> Color {
+        let faded = mix(self.ground, self.accent, 0.4);
+        readable(faded, self.ground, self.accent_on(self.ground), 3.0)
+    }
+
     /// The accent as a colour of letters, on `fill`.
     pub fn accent_on(&self, fill: Color) -> Color {
         let floor = if self.strong { 4.5 } else { 3.0 };
@@ -240,6 +246,8 @@ mod tests {
                     seen(look.raised, look.card, "the raised card");
                     seen(look.line, look.card, "the edge of a card");
                     seen(look.sheets[2], look.card, "the files");
+                    let edge = contrast_ratio(look.edge(), look.ground);
+                    assert!(edge >= 3.0, "{family} {variant}: buttons at {edge}");
                 }
             }
         });

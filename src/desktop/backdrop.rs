@@ -5,8 +5,9 @@
 //! surfaces only, so the hand is no larger than what it shows.
 
 use iced::Size;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
+use std::time::Duration;
 use wayland_client::globals::{BindError, GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_compositor::WlCompositor;
@@ -49,9 +50,22 @@ impl Drop for Veil {
     }
 }
 
+/// For the desktop to give a size.
+const PATIENCE: Duration = Duration::from_secs(2);
+
 impl Backdrop {
-    /// `None` on a desktop that has no place over the windows.
-    pub fn open() -> Option<Self> {
+    /// `Ok(None)` on a desktop that has no place over the windows, and an error
+    /// on one that does not say in time how much there is.
+    pub fn open() -> Result<Option<Self>, RecvTimeoutError> {
+        let (sender, receiver) = channel();
+        // One that comes too late goes with this message.
+        thread::spawn(move || {
+            let _ = sender.send(Self::ask());
+        });
+        receiver.recv_timeout(PATIENCE)
+    }
+
+    fn ask() -> Option<Self> {
         let desktop = Connection::connect_to_env().ok()?;
         let (globals, mut queue) = registry_queue_init::<Behind>(&desktop).ok()?;
         let handle = queue.handle();

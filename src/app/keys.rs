@@ -142,15 +142,23 @@ impl App {
         if is_press && deed != Deed::Verbatim {
             self.verbatim = false;
         }
-        let had_notice = self.notice.is_some();
+        let had_question = self.about_to_delete.is_some() && self.notice.is_some();
         self.clear_notice();
 
         let done = match deed {
-            Deed::Focus { forward } => return focus::step(forward),
+            Deed::Focus { forward } => return focus::step(forward, Message::Focused),
+            // There is nothing to search in yet, and no place that shows it.
+            Deed::Write(_) | Deed::EraseLetter | Deed::EraseWord | Deed::Verbatim
+                if self.shows_steps() =>
+            {
+                Task::none()
+            }
+            // The raised card is not the one that is searched for.
+            Deed::Pin | Deed::Delete if self.deck.is_waiting() => Task::none(),
             Deed::Step(steps) => self.step_by(steps),
             Deed::First => self.go_to(0),
             Deed::Last => self.go_to(usize::MAX),
-            Deed::Take { paste } => self.take(paste),
+            Deed::Take { paste } => self.take_raised(paste),
             Deed::TakeAt { place, paste } => {
                 if place < self.count() {
                     self.raise(place);
@@ -177,8 +185,8 @@ impl App {
                 Task::none()
             }
             Deed::Preferences => self.toggle_page(),
-            // One thing at a time.
-            Deed::Back if had_notice => Task::none(),
+            // It answers no to the question.
+            Deed::Back if had_question => Task::none(),
             Deed::Back if !self.deck.query().is_empty() => self.search(String::new()),
             Deed::Back => return self.leave(),
         };
@@ -197,11 +205,7 @@ impl App {
         };
         match key {
             Key::Named(Named::Tab) if !modifiers.command() && !modifiers.alt() => {
-                focus::step(!modifiers.shift())
-            }
-            Key::Named(Named::Escape) if self.notice.is_some() => {
-                self.notice = None;
-                Task::none()
+                focus::step(!modifiers.shift(), Message::Focused)
             }
             Key::Named(Named::Escape) if self.page.lowered.is_some() || self.page.clears => {
                 self.page.lowered = None;

@@ -20,7 +20,7 @@ pub enum Step {
     Secrets,
 }
 
-pub const STEPS: [Step; 3] = [Step::Start, Step::Shortcut, Step::Secrets];
+const STEPS: [Step; 3] = [Step::Start, Step::Shortcut, Step::Secrets];
 
 /// Enough outlines for a wide screen.
 const GHOSTS: usize = 24;
@@ -32,22 +32,32 @@ impl App {
             Reading::Coming => ghosts(None),
             Reading::Failed(problem) => ghosts(Some(wording::storage(problem))),
             Reading::Here if self.shows_steps() => {
-                let steps = STEPS.iter().enumerate();
+                let steps = self.steps().iter().enumerate();
                 let steps = steps.map(|(place, step)| self.step(place, *step));
-                steps.chain(ghosts(None)).collect()
+                let cards = self.cards(now);
+                let ghosts = if self.deck.is_empty() {
+                    ghosts(None)
+                } else {
+                    Vec::new()
+                };
+                steps.chain(cards).chain(ghosts).collect()
             }
             Reading::Here if self.deck.is_empty() => ghosts(Some(t("hand_empty").to_string())),
+            Reading::Here if self.deck.found().len() == 0 && self.deck.cannot_search() => {
+                ghosts(Some(t("hand_cannot_search").to_string()))
+            }
             Reading::Here if self.deck.found().len() == 0 => ghosts(Some(t_with(
                 "hand_nothing_found",
                 &[("words", self.deck.query())],
             ))),
-            Reading::Here => self
-                .deck
-                .found()
-                .enumerate()
-                .map(|(place, card)| self.leaf(place, card, now))
-                .collect(),
+            Reading::Here => self.cards(now).collect(),
         }
+    }
+
+    fn cards(&self, now: i64) -> impl Iterator<Item = Leaf<'_>> {
+        let first = self.steps().len();
+        let cards = self.deck.found().enumerate();
+        cards.map(move |(place, card)| self.leaf(first + place, card, now))
     }
 
     fn leaf<'a>(&'a self, place: usize, card: &'a Card, now: i64) -> Leaf<'a> {
@@ -110,34 +120,32 @@ impl App {
                 (faces::Face::Picture { title, picture }, note, long_note)
             }
             Face::Files { count, first } => {
-                let lost = match detail {
-                    Some(Detail::Files { lost }) => *lost,
-                    _ => 0,
+                let (names, lost) = match detail {
+                    Some(Detail::Files { names, lost }) => (names.as_slice(), *lost),
+                    _ => (&[][..], 0),
                 };
                 let title = if *count == 1 {
                     first.clone()
                 } else {
                     t_with("kind_files", &[("count", &count.to_string())])
                 };
-                let (note, long_note) = if lost > 0 {
+                let note = if lost > 0 {
                     let words = if lost == *count {
                         t("files_lost").to_string()
                     } else {
                         t_with("files_some_lost", &[("count", &lost.to_string())])
                     };
-                    (words.clone(), format!("{words}, {age}"))
-                } else if *count == 1 {
-                    let note = from(t("kind_file"));
-                    (note.clone(), note)
+                    format!("{words}, {age}")
                 } else {
-                    (from(t("kind_file")), format!("{first}…, {age}"))
+                    from(t("kind_file"))
                 };
                 let face = faces::Face::Files {
                     title,
+                    names,
                     count: *count,
                     lost: lost > 0,
                 };
-                (face, note, long_note)
+                (face, note.clone(), note)
             }
         };
         Leaf {
@@ -150,12 +158,33 @@ impl App {
         }
     }
 
-    /// The steps show until there is a card, and come back when Tachy does not
-    /// follow the clipboard and has nothing else to show.
     pub fn shows_steps(&self) -> bool {
-        self.reading == Reading::Here
-            && self.deck.is_empty()
-            && (self.is_new || matches!(self.daemon, Some(Err(_))))
+        self.reading == Reading::Here && self.is_new
+    }
+
+    /// The steps that show, before the cards.
+    pub(super) fn steps(&self) -> &'static [Step] {
+        match self.shows_steps() {
+            false => &[],
+            // The others would lead nowhere.
+            true if self.cannot_work_here() => &STEPS[..1],
+            true => &STEPS,
+        }
+    }
+
+    /// This system or this desktop does not let Tachy follow the clipboard.
+    pub fn cannot_work_here(&self) -> bool {
+        self.not_offered || matches!(self.daemon, Some(Err(Refusal::NotOnThisSystem)))
+    }
+
+    /// Of the button that copies the line of the shortcut, or its command where
+    /// the desktop has no file for it.
+    pub(super) fn copy_label(&self) -> &'static str {
+        if self.desktop.file().is_some() {
+            "copy_line"
+        } else {
+            "copy_command"
+        }
     }
 
     fn step(&self, place: usize, step: Step) -> Leaf<'static> {
@@ -167,7 +196,7 @@ impl App {
                     None => t("step_shortcut_command").to_string(),
                 };
                 let copied = self.copied.as_deref() == Some(&self.toggle_line());
-                let action = t(if copied { "copied" } else { "copy" });
+                let action = t(if copied { "copied" } else { self.copy_label() });
                 ('\u{f11c}', keys_label(), words, Some(action))
             }
             Step::Secrets => (
@@ -203,11 +232,14 @@ impl App {
                 None,
             );
         }
-        if self.is_starting {
+        if self.turn.is_some() {
             return say("step_start", t("step_starting").to_string());
         }
         if matches!(self.daemon, Some(Err(Refusal::NotOnThisSystem))) {
-            return say("step_not_here", wording::refusal(&Refusal::NotOnThisSystem));
+            return say(
+                "step_not_on_this_system",
+                wording::refusal(&Refusal::NotOnThisSystem),
+            );
         }
         if self.not_offered {
             return say(
@@ -224,13 +256,19 @@ impl App {
                 CLIPBOARD,
                 t("step_start").to_string(),
                 words,
-                Some(t("copy")),
+                Some(t(self.copy_label())),
             );
         }
         (
             CLIPBOARD,
             t("step_start").to_string(),
-            t_with("step_start_words", &[("name", NAME)]),
+            t_with(
+                "step_start_words",
+                &[
+                    ("name", NAME),
+                    ("duration", &wording::duration(self.prefs.history.hours)),
+                ],
+            ),
             Some(t("start")),
         )
     }

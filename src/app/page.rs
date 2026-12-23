@@ -1,6 +1,6 @@
 //! Preferences: what is open on the page, and what each control changes.
 
-use super::{App, Message, Tone, errands};
+use super::{App, Message, Tone, Turn, errands};
 use crate::engine::control::Request;
 use crate::engine::history::{self, Space};
 use crate::engine::{Card, Settings};
@@ -17,7 +17,7 @@ pub const HISTORY: usize = 3;
 pub const PRIVACY: usize = 4;
 pub const SHORTCUTS: usize = 5;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Page {
     pub open: bool,
     pub category: usize,
@@ -28,6 +28,20 @@ pub struct Page {
     /// Clearing the history waits for a yes.
     pub clears: bool,
     pub space: Option<Space>,
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self {
+            open: false,
+            category: 0,
+            // General would be empty without them.
+            expanded: ["startup", "language"].map(str::to_string).into(),
+            lowered: None,
+            clears: false,
+            space: None,
+        }
+    }
 }
 
 /// Limits that delete cards at once.
@@ -123,13 +137,13 @@ impl App {
             }
             Edit::StartWithSession(true) => return self.start(),
             Edit::StartWithSession(false) => {
-                self.is_starting = true;
+                self.turn = Some(Turn::Off);
                 return errands::remove_service();
             }
             Edit::Clear => self.page.clears = true,
             Edit::AcceptClear => {
                 self.page.clears = false;
-                return self.ask(Request::Clear);
+                return self.places.as_ref().map_or(Task::none(), errands::clear);
             }
             Edit::RefuseClear => self.page.clears = false,
         }

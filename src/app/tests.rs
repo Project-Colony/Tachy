@@ -3,7 +3,8 @@
 
 use super::demo::{self, OVERLAY, app, id, opening, with, with_globals};
 use super::driver::Driver;
-use super::{App, Edit, HISTORY, Message, Tone};
+use super::{App, Edit, HISTORY, Message, Tone, Turn, Wanted};
+use crate::engine::Places;
 use crate::engine::StorageProblem;
 use crate::engine::control::{NotKept, Refusal, Request, Status};
 use crate::engine::service::State as Service;
@@ -182,15 +183,74 @@ fn a_card_that_cannot_be_taken_keeps_the_hand_open_and_says_why() {
     with_globals(|| {
         let mut driver = on_screen(app(demo::hand()));
         driver.press(Key::Named(Named::Enter), Code::Enter, Modifiers::SHIFT);
-        let refused = Message::Answered(Request::Take(id(2)), Err(Refusal::NotRunning));
+        let refused = Message::Answered(Request::Take(id(2)), Err(Refusal::NoCard));
         let _ = driver.app.update(refused);
         let line = driver.app.state_line();
-        assert_eq!(line.tone, Tone::Error);
-        assert!(line.action.is_some(), "a button starts the daemon");
+        assert_eq!(
+            (line.tone, line.words.as_str()),
+            (Tone::Error, t("refusal_no_card"))
+        );
         assert!(!driver.app.is_leaving && !driver.app.pastes);
-        // Escape takes the sentence away before the hand.
+        // Nothing was asked, so Escape closes at once.
         driver.named(Named::Escape, Code::Escape);
-        assert!(!driver.app.is_leaving);
+        assert!(driver.app.is_leaving);
+    });
+}
+
+#[test]
+fn a_card_taken_while_the_service_is_stopped_starts_it_first() {
+    with_globals(|| {
+        let stopped = [
+            Message::Service(Ok(Service::Stopped)),
+            Message::Heard(Err(Refusal::NotRunning)),
+        ];
+        let take = |app: App| {
+            let refused = Message::Answered(Request::Take(id(3)), Err(Refusal::NotRunning));
+            with(app, [refused])
+        };
+        let app = take(with(app(demo::hand()), stopped));
+        assert_eq!(app.turn, Some(Turn::On));
+        assert_eq!(app.wanted, Some(Wanted::Card(id(3))));
+        assert_eq!(words(&app), t("step_starting"));
+
+        // It cannot start: the reason shows, and nothing is asked again.
+        let failed = Message::Service(Err("La raison.".into()));
+        let app = with(app, [failed]);
+        assert_eq!(words(&app), "La raison.");
+        assert_eq!((app.wanted, app.turn), (None, None));
+
+        // Something else was done while it started.
+        let mut driver = on_screen(take(app));
+        driver.named(Named::ArrowRight, Code::ArrowRight);
+        assert_eq!(driver.app.wanted, None);
+    });
+}
+
+#[test]
+fn enter_waits_for_a_search_that_is_not_over() {
+    with_globals(|| {
+        let mut driver = on_screen(app(demo::hand()));
+        driver.write("xion");
+        driver.press(Key::Named(Named::Enter), Code::Enter, Modifiers::SHIFT);
+        assert_eq!(driver.app.wanted, Some(Wanted::Found { paste: true }));
+        assert!(!driver.app.pastes, "nothing was asked for yet");
+        // Nor is a card deleted that nobody searched for.
+        driver.press(Key::Named(Named::Enter), Code::Enter, Modifiers::empty());
+        let texts = ["", "cargo", "capture", "github", "#ff7c1e", "xion"];
+        let indexed = Message::Indexed(Ok(demo::index(&texts)));
+        let _ = driver.app.update(indexed);
+        assert_eq!(raised(&driver), 5);
+        assert_eq!(driver.app.wanted, None);
+
+        // The texts cannot be read: Enter takes nothing.
+        let mut driver = on_screen(app(demo::hand()));
+        driver.write("xion");
+        driver.named(Named::Enter, Code::Enter);
+        let unread = Message::Indexed(Err(StorageProblem::Lost));
+        let _ = driver.app.update(unread);
+        driver.named(Named::Enter, Code::Enter);
+        assert!(driver.app.deck.chosen_card().is_none());
+        assert_eq!(driver.app.wanted, None);
     });
 }
 
@@ -244,27 +304,52 @@ fn cards_that_cannot_be_read_can_be_asked_for_again() {
     });
 }
 
+/// Before the first copy, on a computer where the service can be started.
+fn new_user() -> App {
+    let new = [
+        Message::Read(Ok(None)),
+        Message::Service(Ok(Service::Missing)),
+        Message::Heard(Err(Refusal::NotRunning)),
+    ];
+    with(opening(OVERLAY), new)
+}
+
 #[test]
-fn the_first_steps_leave_when_the_first_copy_comes() {
+fn the_first_steps_stay_beside_the_first_copy() {
     with_globals(|| {
-        let new = [
-            Message::Read(Ok(None)),
-            Message::Service(Ok(Service::Missing)),
-            Message::Heard(Err(Refusal::NotRunning)),
-        ];
-        let app = with(opening(OVERLAY), new);
+        let app = with(new_user(), [Message::Start]);
         assert!(app.shows_steps());
-        let app = with(app, [Message::Start]);
-        assert!(app.is_starting);
+        assert_eq!(app.turn, Some(Turn::On));
+        // The daemon records what the clipboard holds already.
+        let status = Status {
+            on_clipboard: Some(id(1)),
+            ..Status::default()
+        };
         let started = [
             Message::Service(Ok(Service::Active)),
-            Message::Read(Ok(Some(Vec::new()))),
-            Message::Heard(Ok(Status::default())),
+            Message::Heard(Ok(status)),
+            Message::Read(Ok(Some(vec![demo::text(1, "already there")]))),
         ];
-        let app = with(app, started);
-        assert!(app.shows_steps(), "the shortcut is still to be set");
-        let app = with(app, [Message::Read(Ok(Some(demo::hand())))]);
-        assert!(!app.shows_steps());
+        let mut driver = on_screen(with(app, started));
+        assert_eq!(driver.app.chosen(), 1, "the shortcut is next");
+        let leaves = driver.app.leaves(0);
+        assert_eq!(leaves.len(), 4, "three steps and the card");
+        assert_eq!(leaves[3].number, Some(4));
+
+        // Letters have nothing to search in yet.
+        driver.write("a");
+        assert_eq!(driver.app.deck.query(), "");
+        driver.named(Named::Enter, Code::Enter);
+        assert_eq!(driver.app.copied, Some(driver.app.toggle_line()));
+
+        // Keys that act on a card leave the steps alone.
+        let pin = |driver: &mut Driver| {
+            driver.press(Key::Character("p".into()), Code::KeyP, Modifiers::COMMAND);
+            driver.app.raised_card().map(|card| card.id)
+        };
+        assert_eq!(pin(&mut driver), None);
+        driver.named(Named::End, Code::End);
+        assert_eq!(pin(&mut driver), Some(id(1)));
 
         // Someone who cleared the history is not new.
         let empty = with(super::demo::app(Vec::new()), []);
@@ -273,20 +358,50 @@ fn the_first_steps_leave_when_the_first_copy_comes() {
 }
 
 #[test]
-fn a_line_copied_here_outlives_the_hand_without_a_daemon() {
+fn a_desktop_that_cannot_be_followed_gets_an_explanation_and_nothing_to_do() {
+    with_globals(|| {
+        let app = with(new_user(), [Message::Support(false)]);
+        assert_eq!(app.steps().len(), 1);
+        assert_eq!(words(&app), t("hint_close"));
+        let elsewhere = [
+            Message::Read(Ok(None)),
+            Message::Heard(Err(Refusal::NotOnThisSystem)),
+        ];
+        let app = with(opening(super::Surface::Window), elsewhere);
+        assert_eq!(app.steps().len(), 1);
+    });
+}
+
+#[test]
+fn the_shortcut_is_proposed_until_its_line_is_copied() {
+    with_globals(|| {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::new(folder.path().join("data"), None);
+        assert!(!places.has_shortcut());
+        let mut app = app(demo::hand());
+        app.places = Some(places.clone());
+        app.lacks_shortcut = true;
+        let line = app.state_line();
+        assert_eq!(line.words, t("state_no_shortcut"));
+        let (_, copy) = line.action.unwrap();
+        let app = with(app, [copy, Message::DismissNotice]);
+        assert_eq!(words(&app), t("hint_paste"));
+        assert!(places.has_shortcut(), "and it is not proposed next time");
+    });
+}
+
+#[test]
+fn a_line_copied_here_outlives_the_hand_unless_a_card_is_taken() {
     with_globals(|| {
         let copy = || Message::Copy("a line".into());
-        let alone = with(
-            opening(OVERLAY),
-            [
-                Message::Heard(Err(Refusal::NotRunning)),
-                copy(),
-                Message::Leave,
-            ],
-        );
-        assert_eq!(alone.ending().copied.as_deref(), Some("a line"));
-        let followed = with(app(demo::hand()), [copy(), Message::Leave]);
-        assert_eq!(followed.ending().copied, None);
+        for daemon in [Err(Refusal::NotRunning), Ok(Status::default())] {
+            let left = [Message::Heard(daemon), copy(), Message::Leave];
+            let app = with(app(demo::hand()), left);
+            assert_eq!(app.ending().copied.as_deref(), Some("a line"));
+        }
+        let taken = Message::Answered(Request::Take(id(2)), Ok(Status::default()));
+        let app = with(app(demo::hand()), [copy(), taken]);
+        assert_eq!(app.ending().copied, None, "the card is on the clipboard");
     });
 }
 
@@ -410,7 +525,6 @@ fn a_change_is_saved_at_once_and_a_broken_file_is_left_alone() {
 #[cfg(target_os = "linux")]
 mod with_a_daemon {
     use super::*;
-    use crate::engine::Places;
     use crate::engine::control;
     use iced::Task;
     use iced::futures::StreamExt;

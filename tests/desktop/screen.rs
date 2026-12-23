@@ -32,7 +32,10 @@ pub const HEIGHT: u32 = 560;
 pub const ESCAPE: u32 = 1;
 pub const SECOND_DIGIT: u32 = 3;
 pub const TAB: u32 = 15;
+pub const E: u32 = 18;
 pub const ENTER: u32 = 28;
+pub const D: u32 = 32;
+pub const N: u32 = 49;
 const LEFT_SHIFT: u32 = 42;
 
 const KEYMAP: &str = r#"xkb_keymap {
@@ -48,6 +51,8 @@ pub struct Screen {
     keyboards: Vec<wl_keyboard::WlKeyboard>,
     pointers: Vec<wl_pointer::WlPointer>,
     serial: u32,
+    /// Gives no size to any surface, as a desktop without a screen.
+    pub is_off: bool,
 }
 
 /// A surface of the program under test.
@@ -222,6 +227,7 @@ impl Screen {
         let size = (fill(shown.asked.0, WIDTH), fill(shown.asked.1, HEIGHT));
         if let Some((role, _)) = &shown.role
             && shown.given != Some(size)
+            && !self.is_off
         {
             role.configure(size_serial, size.0, size.1);
             shown.given = Some(size);

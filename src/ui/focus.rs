@@ -51,8 +51,12 @@ impl Focusable for Focus {
     }
 }
 
-/// Goes to the next control, or the previous one, and scrolls to it.
-pub fn step<Message: Send + 'static>(forward: bool) -> Task<Message> {
+/// Goes to the next control, or the previous one, scrolls to it, and tells
+/// whether there is one.
+pub fn step<Message: Send + 'static>(
+    forward: bool,
+    told: impl Fn(bool) -> Message + Send + 'static,
+) -> Task<Message> {
     let step = if forward {
         operate(focusable::focus_next())
     } else {
@@ -62,6 +66,24 @@ pub fn step<Message: Send + 'static>(forward: bool) -> Task<Message> {
         shifts,
         area: 0,
     })))
+    .chain(operate(IsAny(false)).map(told))
+}
+
+/// Whether the keyboard is on a control.
+struct IsAny(bool);
+
+impl Operation<bool> for IsAny {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<bool>)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
+        self.0 |= state.is_focused();
+    }
+
+    fn finish(&self) -> Outcome<bool> {
+        Outcome::Some(self.0)
+    }
 }
 
 /// Leaves every control.
