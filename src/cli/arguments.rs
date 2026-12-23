@@ -10,10 +10,17 @@ pub enum Command {
     /// `tachy` and `tachy toggle`.
     Window,
     Daemon,
-    /// For this many seconds, or without an end.
-    Pause(Option<u32>),
-    Skip,
-    Resume,
+    Pause {
+        /// `None` without an end.
+        seconds: Option<u32>,
+        notify: bool,
+    },
+    Skip {
+        notify: bool,
+    },
+    Resume {
+        notify: bool,
+    },
     Status {
         json: bool,
     },
@@ -46,6 +53,7 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Command {
     let known: &[&str] = match name.as_str() {
         "status" => &["--json"],
         "list" => &["--json", "--content"],
+        "pause" | "skip" | "resume" => &["--notify"],
         _ => &[],
     };
     if let Some(odd) = options.iter().find(|it| !known.contains(&it.as_str())) {
@@ -77,13 +85,19 @@ fn command(
     Ok(Some(match name {
         "toggle" => Command::Window,
         "daemon" => Command::Daemon,
-        "pause" if words.is_empty() => Command::Pause(None),
-        "pause" => {
-            let time = needed(name, words.pop(), "argument_time", seconds)?;
-            Command::Pause(Some(time))
-        }
-        "skip" => Command::Skip,
-        "resume" => Command::Resume,
+        "pause" => Command::Pause {
+            seconds: match words.pop() {
+                None => None,
+                time => Some(needed(name, time, "argument_time", seconds)?),
+            },
+            notify: has("--notify"),
+        },
+        "skip" => Command::Skip {
+            notify: has("--notify"),
+        },
+        "resume" => Command::Resume {
+            notify: has("--notify"),
+        },
         "status" => Command::Status {
             json: has("--json"),
         },
@@ -152,14 +166,17 @@ mod tests {
 
     #[test]
     fn only_the_known_arguments_are_accepted() {
+        let pause = |seconds, notify| Command::Pause { seconds, notify };
         for (line, command) in [
             ("", Command::Window),
             ("toggle", Command::Window),
             ("daemon", Command::Daemon),
-            ("pause", Command::Pause(None)),
-            ("pause 10m", Command::Pause(Some(600))),
-            ("skip", Command::Skip),
-            ("resume", Command::Resume),
+            ("pause", pause(None, false)),
+            ("pause 10m", pause(Some(600), false)),
+            ("pause 10m --notify", pause(Some(600), true)),
+            ("skip", Command::Skip { notify: false }),
+            ("skip --notify", Command::Skip { notify: true }),
+            ("resume", Command::Resume { notify: false }),
             ("clear", Command::Clear),
             ("status", Command::Status { json: false }),
             ("status --json", Command::Status { json: true }),
@@ -180,6 +197,7 @@ mod tests {
             ("clear now", Command::Unknown("now".into())),
             ("take 12 13", Command::Unknown("13".into())),
             ("clear --json", Command::Unknown("--json".into())),
+            ("clear --notify", Command::Unknown("--notify".into())),
             ("status --content", Command::Unknown("--content".into())),
         ] {
             assert_eq!(parsed(line), command, "{line}");

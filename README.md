@@ -121,13 +121,17 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
 | `tachy`, `tachy toggle` | open the hand, or close it |
 | `tachy daemon` | follow the clipboard until the session ends |
 | `tachy pause`, `tachy pause 10m` | stop recording, until `resume` or for a time (`30s`, `10m`, `2h`, `1d`). A pause outlives a restart |
-| `tachy skip` | leave the next copy out, and no other |
+| `tachy skip` | leave the next copy out, and no other. An empty copy counts too, and some programs make one to clear the clipboard |
 | `tachy resume` | record again |
 | `tachy status` | what is followed, what became of the last copy, the space used, how long the last 20 openings took |
 | `tachy list` | the cards with their number, age, size, kind and program. What they hold is left out unless you add `--content` |
 | `tachy show ID` | write what a card holds, byte for byte; a terminal gets a text without its control characters |
 | `tachy take ID` | put a card on the clipboard |
 | `tachy clear` | delete everything but the pinned cards |
+
+`pause`, `skip` and `resume` also answer with a notification when you add
+`--notify`, for a shortcut that has no terminal. Preferences show the lines that
+bind Super+Ctrl+V to `skip` and Super+Alt+V to `pause 10m`.
 
 `status` and `list` write JSON with `--json`. `status` exits with code 1 when
 nothing follows the clipboard.
@@ -239,7 +243,7 @@ network code and connects to no server.
 | What you copy | stored on this computer | `history/history.db` in the data folder, until it passes the limits or you delete it |
 | Pinned cards | stored on this computer | `pins.db` in the data folder, until you delete them |
 | The program that had the keyboard when you copied | stored on this computer | with the card, on Hyprland only: its name and the class of its window, never its title |
-| The page of a browser | stored on this computer | with the card, when the browser gives it: its address, and the words of a copied link. Tachy does not open it |
+| The page of a browser | stored on this computer | with the card, when the browser gives it: its full address, and the words of a copied link. Tachy does not open it. The window does not show it yet, `tachy list --json --content` does |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
 | A pause, whether the shortcut is known, how long the last 20 openings took | stored on this computer | three small files named `paused`, `shortcut` and `openings` in the data folder |
 | Why the present copy must not be read | stored in memory | `$XDG_RUNTIME_DIR/tachy/left-out`, until the next copy: one word such as `"skipped"` |

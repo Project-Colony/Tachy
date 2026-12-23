@@ -93,7 +93,7 @@ pub fn hand(by_shortcut: bool, started: Instant) -> ExitCode {
 fn refuse(words: &'static str) -> ExitCode {
     eprintln!("{words}");
     #[cfg(target_os = "linux")]
-    notification::show(words);
+    notification::show(words.to_string());
     ExitCode::FAILURE
 }
 
@@ -220,7 +220,7 @@ impl Around {
             && let Err(error) = target.paste(&face)
         {
             tracing::warn!("nothing was pasted: {error:?}");
-            notification::show(t("paste_failed"));
+            notification::show(t("paste_failed").to_string());
         }
         // This line went with the window. The daemon does not give it back: it
         // cannot tell this from a program that takes its copy back. So the

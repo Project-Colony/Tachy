@@ -1679,6 +1679,38 @@ fn a_lock_clears_the_history_if_the_user_wants_it() {
     });
 }
 
+#[test]
+fn a_shortcut_is_answered_by_a_notification() {
+    let world = World::new();
+    let Some(bus) = bus::Bus::start(&world.path("bus")) else {
+        assert!(std::env::var_os("CI").is_none(), "dbus-daemon is missing");
+        println!("SKIPPED: dbus-daemon is not installed");
+        return;
+    };
+    let address = format!("unix:path={}", world.path("bus").display());
+    let run = |arguments: &[&str]| {
+        let mut command = world.command(arguments[0]);
+        command.args(&arguments[1..]);
+        command.env("DBUS_SESSION_BUS_ADDRESS", &address);
+        command.status().unwrap().success()
+    };
+    assert!(run(&["skip", "--notify"]));
+    assert!(run(&["pause", "10m", "--notify"]));
+    // It fails, and says so too.
+    assert!(!run(&["skip", "--notify"]));
+    assert!(run(&["resume"]));
+    let shown = bus.shown.0.lock().unwrap();
+    let expected = [
+        "next copy will not be kept",
+        "paused for 10 min",
+        "paused already",
+    ];
+    assert_eq!(shown.len(), expected.len(), "{shown:?}");
+    for (shown, expected) in shown.iter().zip(expected) {
+        assert!(shown.contains(expected), "{shown}");
+    }
+}
+
 /// The orange of the raised card.
 const ACCENT: [u8; 3] = [0xff, 0x7c, 0x1e];
 

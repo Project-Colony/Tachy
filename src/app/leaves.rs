@@ -3,7 +3,7 @@
 
 use super::deck::Detail;
 use super::{App, Reading};
-use crate::desktop::shortcuts::KEYS;
+use crate::desktop::shortcuts::Shortcut;
 use crate::engine::control::Refusal;
 use crate::engine::service::State as Service;
 use crate::engine::{Card, Face};
@@ -221,7 +221,8 @@ impl App {
                 };
                 let copied = self.copied.as_deref() == Some(&self.toggle_line());
                 let action = t(if copied { "copied" } else { self.copy_label() });
-                ('\u{f11c}', keys_label(), words, Some(action))
+                let keys = keys_label(Shortcut::Toggle);
+                ('\u{f11c}', keys, words, Some(action))
             }
             Step::Secrets => (
                 '\u{f023}',
@@ -298,7 +299,11 @@ impl App {
     }
 
     pub fn toggle_line(&self) -> String {
-        self.desktop.toggle(&self.program)
+        self.line_for(Shortcut::Toggle)
+    }
+
+    pub fn line_for(&self, shortcut: Shortcut) -> String {
+        self.desktop.bind(shortcut, &self.program)
     }
 
     pub fn start_line(&self) -> String {
@@ -306,9 +311,9 @@ impl App {
     }
 }
 
-/// The shortcut to propose, with the names of the keys on the user's keyboard.
-pub fn keys_label() -> String {
-    KEYS.replace("Shift", t("key_shift"))
+/// With the names of the keys on the user's keyboard.
+pub fn keys_label(shortcut: Shortcut) -> String {
+    shortcut.keys().replace("Shift", t("key_shift"))
 }
 
 /// The number of a card is a time, far below.

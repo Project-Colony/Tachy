@@ -19,6 +19,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          Options:\n\
          \x20 --json         Write JSON (status, list)\n\
          \x20 --content      Add what each card holds (list)\n\
+         \x20 --notify       Answer with a notification (pause, skip, resume)\n\
          \x20 -h, --help     Print this help and exit\n\
          \x20 -V, --version  Print the version and exit",
     ),
@@ -460,7 +461,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Clear the history when the session is locked",
     ),
     ("privacy_lock_desc", "Pinned cards stay."),
-    ("privacy_pause", "Recording"),
+    ("privacy_pause", "Pause recording"),
     (
         "privacy_pause_desc",
         "Nothing is read or kept during a pause, even if Tachy starts again in between. It ends by itself after the time you choose, or when you end it.",
@@ -471,7 +472,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("privacy_skip", "One copy only"),
     (
         "privacy_skip_desc",
-        "For a password that its program does not mark: the next copy leaves no card, the one after it is kept again.",
+        "For a password that its program does not mark: the next copy leaves no card, the one after it is kept again. An empty copy counts too: some programs make one to clear the clipboard.",
     ),
     ("skip", "Skip the next copy"),
     (
@@ -493,7 +494,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "privacy_secrets",
-        "{name} does not read a copy that its program marks as secret. KeePassXC and the private windows of Firefox set this mark. {name} cannot recognise a password that is not marked, and keeps it like any text: pause the recording before, or delete its card.",
+        "{name} does not read a copy that its program marks as secret. KeePassXC and the private windows of Firefox set this mark. {name} cannot recognise a password that is not marked, and keeps it like any text: choose “{skip}” before you copy it, or delete its card afterwards.",
     ),
     ("privacy_return", "When a program closes"),
     (
@@ -508,7 +509,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("privacy_page", "Copies from a browser"),
     (
         "privacy_page_desc",
-        "Firefox and the browsers built on Chromium give the address of the page with a copy. {name} keeps it with the card and deletes it with the card.",
+        "Firefox and the browsers built on Chromium give the full address of the page with a copy. {name} keeps it with the card and deletes it with the card. To read it: tachy list --json --content.",
     ),
     ("privacy_disk", "On the disk"),
     (
@@ -517,7 +518,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "shortcuts_desc",
-        "The shortcut that opens Tachy, and the keys that work in it.",
+        "The shortcuts of your desktop for Tachy, and the keys that work in it.",
     ),
     ("shortcut_open", "Open and close Tachy"),
     (
@@ -527,6 +528,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "shortcut_command",
         "Give this command to a shortcut in the settings of your desktop, {keys} for example.",
+    ),
+    ("shortcut_skip", "Leave the next copy out"),
+    ("shortcut_pause", "Pause for 10 minutes"),
+    (
+        "shortcut_line_too",
+        "{keys}: this line goes into the same file. A notification answers the shortcut.",
     ),
     ("shortcut_sharing", "Hide Tachy from a shared screen"),
     (

@@ -2,6 +2,7 @@
 //! the privacy and the shortcuts.
 
 use crate::app::{self, App, Edit, Message, Turn, keys_label};
+use crate::desktop::shortcuts::Shortcut;
 use crate::engine::Settings;
 use crate::engine::control::Request;
 use crate::engine::history::{MOST_PINNED_BYTES, MOST_PINS};
@@ -451,7 +452,7 @@ impl<'a> Page<'a> {
             .push(clear)
             .push(paragraph(
                 "step_secrets",
-                t_with("privacy_secrets", &[("name", NAME)]),
+                t_with("privacy_secrets", &[("name", NAME), ("skip", t("skip"))]),
             ))
             .push(paragraph(
                 "privacy_return",
@@ -475,20 +476,27 @@ impl<'a> Page<'a> {
     fn shortcuts(&self) -> Element<'a, Message> {
         let app = self.app;
         let look = &self.look;
-        let toggle = match app.desktop.file() {
-            Some(file) => t_with("shortcut_line", &[("keys", &keys_label()), ("file", file)]),
-            None => t_with("shortcut_command", &[("keys", &keys_label())]),
+        let bind = |title: &str, shortcut| {
+            let keys = keys_label(shortcut);
+            let words = match app.desktop.file() {
+                Some(file) if shortcut == Shortcut::Toggle => {
+                    t_with("shortcut_line", &[("keys", &keys), ("file", file)])
+                }
+                Some(_) => t_with("shortcut_line_too", &[("keys", &keys)]),
+                None => t_with("shortcut_command", &[("keys", &keys)]),
+            };
+            column![
+                self.title(t(title)),
+                self.say(words),
+                self.sample(app.line_for(shortcut)),
+            ]
+            .spacing(6)
         };
         let mut page = self
             .heading("preferences_cat_shortcuts", "shortcuts_desc")
-            .push(
-                column![
-                    self.title(t("shortcut_open")),
-                    self.say(toggle),
-                    self.sample(app.toggle_line()),
-                ]
-                .spacing(6),
-            );
+            .push(bind("shortcut_open", Shortcut::Toggle))
+            .push(bind("shortcut_skip", Shortcut::Skip))
+            .push(bind("shortcut_pause", Shortcut::Pause));
         if let Some(rule) = app.desktop.hide_from_sharing() {
             page = page.push(
                 column![

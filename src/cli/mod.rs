@@ -34,11 +34,10 @@ pub fn answer(arguments: impl Iterator<Item = OsString>) -> Option<ExitCode> {
     Some(match command {
         Command::Window => return None,
         Command::Daemon => daemon(),
-        Command::Pause(None) => ask(Request::Pause, "cli_paused"),
-        Command::Pause(Some(seconds)) => pause_for(seconds),
-        Command::Skip => ask(Request::Skip, "cli_skips"),
-        Command::Resume => ask(Request::Resume, "cli_resumed"),
-        Command::Take(card) => ask(Request::Take(card), "cli_taken"),
+        Command::Pause { seconds, notify } => pause(seconds, notify),
+        Command::Skip { notify } => ask(Request::Skip, "cli_skips", notify),
+        Command::Resume { notify } => ask(Request::Resume, "cli_resumed", notify),
+        Command::Take(card) => ask(Request::Take(card), "cli_taken", false),
         Command::Status { json } => tell(|places| report::status(places, json)),
         Command::List { json, content } => tell(|places| report::list(places, json, content)),
         Command::Show(card) => tell(|places| report::show(places, card)),
@@ -74,16 +73,19 @@ fn asked(request: Request) -> Result<control::Status, String> {
         .map_err(|refusal| told(&refusal))
 }
 
-fn ask(request: Request, done: &str) -> ExitCode {
-    say(asked(request).map(|_| t(done).to_string()))
+fn ask(request: Request, done: &str, notify: bool) -> ExitCode {
+    say(asked(request).map(|_| t(done).to_string()), notify)
 }
 
-fn pause_for(seconds: u32) -> ExitCode {
+fn pause(seconds: Option<u32>, notify: bool) -> ExitCode {
+    let Some(seconds) = seconds else {
+        return ask(Request::Pause, "cli_paused", notify);
+    };
     let left = |_| {
         let left = wording::left(i64::from(seconds));
         t_with("cli_paused_for", &[("left", &left)])
     };
-    say(asked(Request::PauseFor(seconds)).map(left))
+    say(asked(Request::PauseFor(seconds)).map(left), notify)
 }
 
 /// Writes what a report says, which can be the bytes of a picture.
@@ -122,7 +124,7 @@ fn places() -> Result<Places, String> {
 fn clear() -> ExitCode {
     speak_the_chosen_language();
     let cleared = places().and_then(|places| clear_history(&places));
-    say(cleared.map(|()| t("cli_cleared").to_string()))
+    say(cleared.map(|()| t("cli_cleared").to_string()), false)
 }
 
 /// Works without the daemon too: the history is still on the disk then.
@@ -137,7 +139,15 @@ pub fn clear_history(places: &Places) -> Result<(), String> {
     }
 }
 
-fn say(result: Result<String, String>) -> ExitCode {
+/// `notify` is for a shortcut, which has no terminal.
+fn say(result: Result<String, String>, notify: bool) -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if notify {
+        let (Ok(words) | Err(words)) = &result;
+        crate::desktop::notification::show(words.clone());
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = notify;
     match result {
         Ok(words) => {
             println!("{words}");

@@ -21,6 +21,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          Options\u{a0}:\n\
          \x20 --json         Écrit du JSON (status, list)\n\
          \x20 --content      Ajoute le contenu de chaque carte (list)\n\
+         \x20 --notify       Répond par une notification (pause, skip, resume)\n\
          \x20 -h, --help     Affiche cette aide et quitte\n\
          \x20 -V, --version  Affiche la version et quitte",
     ),
@@ -474,7 +475,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Vider l’historique au verrouillage de la session",
     ),
     ("privacy_lock_desc", "Les cartes épinglées restent."),
-    ("privacy_pause", "Enregistrement"),
+    ("privacy_pause", "Mettre l’enregistrement en pause"),
     (
         "privacy_pause_desc",
         "Rien n’est lu ni gardé pendant une pause, même si Tachy redémarre entre-temps. Elle finit seule après la durée choisie, ou quand vous y mettez fin.",
@@ -485,7 +486,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("privacy_skip", "Une seule copie"),
     (
         "privacy_skip_desc",
-        "Pour un mot de passe que son programme ne marque pas\u{a0}: la prochaine copie ne laisse pas de carte, la suivante est gardée comme avant.",
+        "Pour un mot de passe que son programme ne marque pas\u{a0}: la prochaine copie ne laisse pas de carte, la suivante est gardée comme avant. Une copie vide compte aussi\u{a0}: certains programmes en font une pour vider le presse-papiers.",
     ),
     ("skip", "Ignorer la prochaine"),
     (
@@ -507,7 +508,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "privacy_secrets",
-        "{name} ne lit pas une copie que son programme marque secrète. KeePassXC et les fenêtres privées de Firefox posent cette marque. {name} ne peut pas reconnaître un mot de passe sans marque et le garde comme un texte\u{a0}: mettez l’enregistrement en pause avant, ou supprimez sa carte.",
+        "{name} ne lit pas une copie que son programme marque secrète. KeePassXC et les fenêtres privées de Firefox posent cette marque. {name} ne peut pas reconnaître un mot de passe sans marque et le garde comme un texte\u{a0}: avant de le copier, choisissez «\u{a0}{skip}\u{a0}», ou supprimez sa carte ensuite.",
     ),
     ("privacy_return", "Quand un programme se ferme"),
     (
@@ -522,7 +523,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("privacy_page", "Copies faites dans un navigateur"),
     (
         "privacy_page_desc",
-        "Firefox et les navigateurs issus de Chromium donnent l’adresse de la page avec une copie. {name} la garde avec la carte, et l’efface avec elle.",
+        "Firefox et les navigateurs issus de Chromium donnent l’adresse complète de la page avec une copie. {name} la garde avec la carte, et l’efface avec elle. Pour la lire\u{a0}: tachy list --json --content.",
     ),
     ("privacy_disk", "Sur le disque"),
     (
@@ -541,6 +542,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "shortcut_command",
         "Donnez cette commande à un raccourci dans les réglages du bureau, {keys} par exemple.",
+    ),
+    ("shortcut_skip", "Ne pas garder la prochaine copie"),
+    ("shortcut_pause", "Mettre en pause pendant 10 minutes"),
+    (
+        "shortcut_line_too",
+        "{keys}\u{a0}: cette ligne va dans le même fichier. Une notification répond au raccourci.",
     ),
     ("shortcut_sharing", "Cacher Tachy d’un écran partagé"),
     (
