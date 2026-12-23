@@ -80,12 +80,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("stop_desktop_gone", "Le bureau a fermé la connexion."),
     (
+        "stop_no_session",
+        "La session n’a pas de dossier à elle\u{a0}: XDG_RUNTIME_DIR n’est pas défini. Démarrez {name} depuis le bureau.",
+    ),
+    (
         "stop_session",
         "Le dossier de la session (XDG_RUNTIME_DIR) est inutilisable\u{a0}: {detail}",
     ),
     // The hand
     ("key_shift", "Maj"),
     ("search_hint", "Tapez pour chercher"),
+    ("search_hint_short", "Chercher"),
     ("search_steps", "Trois étapes pour commencer"),
     ("search_not_here", "Tachy ne fonctionne pas ici"),
     ("search_verbatim", "La prochaine touche s’écrit ici"),
@@ -109,6 +114,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Les textes n’ont pas pu être lus\u{a0}: la recherche ne trouve rien. Échap montre toutes les cartes.",
     ),
     ("hand_no_answer", "Tachy est déjà ouvert et ne répond pas."),
+    (
+        "hand_cannot_open",
+        "Tachy n’a pas pu s’ouvrir\u{a0}: le bureau n’a pas affiché sa fenêtre. Réessayez, ou fermez puis rouvrez la session.",
+    ),
     (
         "no_data_folder",
         "ce système n’a pas de dossier pour les données de l’utilisateur",

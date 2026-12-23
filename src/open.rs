@@ -9,7 +9,8 @@ use crate::{NAME, background, cli, logging};
 use crate::{
     desktop::backdrop::{Backdrop, Veil},
     desktop::{notification, overlay},
-    engine::{clipboard, paste::Target},
+    engine::{clipboard, daemon::Stop, paste::Target},
+    wording,
 };
 use iced::{Size, Task};
 use std::cell::RefCell;
@@ -28,14 +29,20 @@ static IS_CLOSING: AtomicBool = AtomicBool::new(false);
 /// `tachy` and `tachy toggle`: opens the hand, or closes the one that is open.
 /// Only a shortcut says `toggle`.
 pub fn hand(by_shortcut: bool) -> ExitCode {
+    cli::speak_the_chosen_language();
+    #[cfg(target_os = "linux")]
+    if !has_desktop() {
+        eprintln!("{}", wording::stop(&Stop::NoDesktop));
+        return ExitCode::FAILURE;
+    }
     let places = Places::of_user().ok();
     let claim = places.as_ref().map_or(Ok(Claim::Alone(None)), alone::claim);
     let place = match claim {
         Ok(Claim::Alone(place)) => place,
         Ok(Claim::Closed) => return ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{} ({error})", t("hand_no_answer"));
-            return ExitCode::FAILURE;
+            eprintln!("{error}");
+            return refuse(t("hand_no_answer"));
         }
     };
     // After the claim: the log belongs to the hand that is open.
@@ -46,11 +53,11 @@ pub fn hand(by_shortcut: bool) -> ExitCode {
     let next = place.map(hear_the_next);
     let Some((around, beside)) = Around::look() else {
         tracing::error!("the desktop does not show the hand");
-        return ExitCode::FAILURE;
+        return refuse(t("hand_cannot_open"));
     };
     let ending = SharedEnding::default();
     let (app, tasks) = App::boot(Setup {
-        places,
+        places: places.clone(),
         surface: around.surface(),
         can_paste: around.can_paste(),
         by_shortcut,
@@ -70,11 +77,33 @@ pub fn hand(by_shortcut: bool) -> ExitCode {
     }
     if let Err(error) = shown {
         tracing::error!("cannot open the hand: {error}");
-        return ExitCode::FAILURE;
+        return refuse(t("hand_cannot_open"));
+    }
+    if let Some(places) = places.filter(|_| by_shortcut) {
+        places.remember_shortcut();
     }
     let ending = std::mem::take(&mut *ending.lock().unwrap_or_else(PoisonError::into_inner));
     around.finish(ending);
     ExitCode::SUCCESS
+}
+
+/// Says why there is no hand, on the desktop too: a shortcut has no terminal.
+fn refuse(words: &'static str) -> ExitCode {
+    eprintln!("{words}");
+    #[cfg(target_os = "linux")]
+    notification::show(words);
+    ExitCode::FAILURE
+}
+
+/// Whether there is a desktop to open a window on. iced panics without one.
+#[cfg(target_os = "linux")]
+fn has_desktop() -> bool {
+    let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if is_set("WAYLAND_DISPLAY") {
+        wayland_client::Connection::connect_to_env().is_ok()
+    } else {
+        is_set("WAYLAND_SOCKET") || is_set("DISPLAY")
+    }
 }
 
 /// Waits for the next `tachy toggle`, which closes this hand. One that does not

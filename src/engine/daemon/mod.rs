@@ -32,7 +32,9 @@ pub enum Stop {
     /// The desktop has ended, most often.
     DesktopGone(String),
     Storage(StorageProblem),
-    /// The folder of the session is missing or cannot be used.
+    /// Nothing says which folder is the one of the session.
+    NoSession,
+    /// The folder of the session cannot be used.
     Session(io::Error),
 }
 
@@ -122,9 +124,7 @@ fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
 
 /// The locked file, until it is dropped or the process ends.
 fn be_alone(places: &Places) -> Result<File, Stop> {
-    let file = places
-        .daemon_lock()
-        .ok_or_else(|| Stop::Session(io::ErrorKind::NotFound.into()))?;
+    let file = places.daemon_lock().ok_or(Stop::NoSession)?;
     create_private_folder_of(&file).map_err(Stop::Session)?;
     let file = create_private_file(&file).map_err(Stop::Session)?;
     file.try_lock().map_err(|error| match error {

@@ -37,6 +37,7 @@ pub fn stop(stop: &crate::engine::daemon::Stop) -> String {
         Stop::NotOffered => "stop_not_offered",
         Stop::NoDesktop => "stop_no_desktop",
         Stop::DesktopGone(_) => "stop_desktop_gone",
+        Stop::NoSession => "stop_no_session",
         Stop::Storage(problem) => return storage(problem),
         Stop::Session(error) => {
             return t_with("stop_session", &[("detail", &error.to_string())]);

@@ -863,6 +863,11 @@ fn a_desktop_that_cannot_be_followed_is_named() {
     let (status, message) = run_to_its_end(elsewhere);
     assert_eq!(status.code(), Some(1));
     assert!(message.contains("No Wayland desktop"), "{message}");
+
+    let mut alone = world.command("daemon");
+    alone.env_remove("XDG_RUNTIME_DIR");
+    let (_, message) = run_to_its_end(alone);
+    assert!(message.contains("XDG_RUNTIME_DIR is not set"), "{message}");
 }
 
 #[test]
@@ -968,11 +973,13 @@ fn a_paste_goes_to_the_window_that_was_there_or_nowhere() {
     );
 }
 
-/// logind, on a bus of its own. The program under test finds it through
-/// `DBUS_SYSTEM_BUS_ADDRESS`.
-mod logind {
+/// logind and the notifications, on a bus of their own. The program under test
+/// finds logind through `DBUS_SYSTEM_BUS_ADDRESS`.
+mod bus {
     use super::*;
     use iced::futures::executor::block_on;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
     use zbus::{Connection, OwnedObjectPath};
 
     pub struct Session {
@@ -994,7 +1001,31 @@ mod logind {
         }
     }
 
+    /// Keeps what it is asked to show.
+    #[derive(Clone, Default)]
+    pub struct Notifications(pub Arc<Mutex<Vec<String>>>);
+
+    #[zbus::interface(name = "org.freedesktop.Notifications")]
+    impl Notifications {
+        #[allow(clippy::too_many_arguments, reason = "the protocol has eight")]
+        fn notify(
+            &self,
+            _program: &str,
+            _replaces: u32,
+            _icon: &str,
+            _title: &str,
+            words: String,
+            _actions: Vec<String>,
+            _hints: HashMap<String, zbus::wire::OwnedVariant>,
+            _lasts: i32,
+        ) -> u32 {
+            self.0.lock().unwrap().push(words);
+            1
+        }
+    }
+
     pub struct Bus {
+        pub shown: Notifications,
         daemon: Child,
         connection: Connection,
     }
@@ -1010,13 +1041,17 @@ mod logind {
                 .spawn()
                 .ok()?;
             until("the bus is there", || socket.exists().then_some(()));
+            let shown = Notifications::default();
             let connection = block_on(async {
                 zbus::connection::Builder::address(address.as_str())
                     .name("org.freedesktop.login1")
+                    .name("org.freedesktop.Notifications")
+                    .serve_at("/org/freedesktop/Notifications", shown.clone())
                     .build()
                     .await
             });
             Some(Self {
+                shown,
                 daemon,
                 connection: connection.unwrap(),
             })
@@ -1072,7 +1107,7 @@ mod logind {
 #[test]
 fn a_lock_clears_the_history_if_the_user_wants_it() {
     let mut world = World::quiet(Protocol::Ext);
-    let Some(bus) = logind::Bus::start(&world.path("bus")) else {
+    let Some(bus) = bus::Bus::start(&world.path("bus")) else {
         assert!(std::env::var_os("CI").is_none(), "dbus-daemon is missing");
         println!("SKIPPED: dbus-daemon is not installed");
         return;
@@ -1314,6 +1349,45 @@ fn a_hand_without_a_screen_does_not_keep_the_shortcut_for_itself() {
     let hand = world.open_hand();
     world.press(screen::ESCAPE, false);
     ends_well(hand);
+}
+
+#[test]
+fn a_hand_that_cannot_open_says_so_and_still_proposes_its_shortcut() {
+    let world = World::quiet(Protocol::Ext);
+    let marker = world.path("data/Colony/Tachy/shortcut");
+    for display in ["", "nothing-here"] {
+        let mut nowhere = world.command("toggle");
+        nowhere.env("WAYLAND_DISPLAY", display);
+        let (status, message) = run_to_its_end(nowhere);
+        assert_eq!(status.code(), Some(1), "{message}");
+        assert!(message.contains("No Wayland desktop"), "{message}");
+    }
+
+    world.desktop.on_screen(|screen| screen.is_off = true);
+    let bus = bus::Bus::start(&world.path("bus"));
+    let mut shortcut = world.command("toggle");
+    let address = format!("unix:path={}", world.path("bus").display());
+    shortcut.env("DBUS_SESSION_BUS_ADDRESS", address);
+    let (status, message) = run_to_its_end(shortcut);
+    assert_eq!(status.code(), Some(1), "{message}");
+    assert!(message.contains("could not open"), "{message}");
+    if let Some(bus) = bus {
+        let shown = bus.shown.0.lock().unwrap();
+        assert!(
+            matches!(&shown[..], [words] if words.contains("could not open")),
+            "{shown:?} {message}"
+        );
+    }
+    assert!(!marker.exists(), "no hand was opened");
+
+    world.desktop.on_screen(|screen| screen.is_off = false);
+    let hand = world.command("toggle").spawn().unwrap();
+    until("the first steps show", || {
+        (world.hand()?.count(ACCENT) > 500).then_some(())
+    });
+    world.press(screen::ESCAPE, false);
+    ends_well(hand);
+    assert!(marker.exists(), "the shortcut works");
 }
 
 #[test]

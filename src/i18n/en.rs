@@ -81,12 +81,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "The desktop has closed the connection.",
     ),
     (
+        "stop_no_session",
+        "The session has no folder of its own: XDG_RUNTIME_DIR is not set. Start {name} from the desktop.",
+    ),
+    (
         "stop_session",
         "The folder of the session (XDG_RUNTIME_DIR) cannot be used: {detail}",
     ),
     // The hand
     ("key_shift", "Shift"),
     ("search_hint", "Type to search"),
+    ("search_hint_short", "Search"),
     ("search_steps", "Three steps to begin"),
     ("search_not_here", "Tachy does not work here"),
     ("search_verbatim", "The next key is written here"),
@@ -112,6 +117,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "hand_no_answer",
         "Tachy is open already and does not answer.",
+    ),
+    (
+        "hand_cannot_open",
+        "Tachy could not open: the desktop did not show its window. Try again, or log out and back in.",
     ),
     (
         "no_data_folder",

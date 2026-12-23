@@ -56,9 +56,15 @@ impl Places {
         self.shortcut().try_exists().unwrap_or(true)
     }
 
-    pub fn remember_shortcut(&self) -> io::Result<()> {
-        create_private_folder_of(&self.shortcut())?;
-        create_private_file(&self.shortcut()).map(drop)
+    pub fn remember_shortcut(&self) {
+        if self.has_shortcut() {
+            return;
+        }
+        let file = self.shortcut();
+        let written = create_private_folder_of(&file).and_then(|()| create_private_file(&file));
+        if let Err(error) = written {
+            tracing::warn!("the shortcut will be proposed again: {error}");
+        }
     }
 
     /// The socket that the daemon answers on.

@@ -178,13 +178,16 @@ impl Header {
             );
             row![words(look, title, SEARCH, ink.muted).wrapping(text::Wrapping::None)]
         } else if query.is_empty() {
+            let room = self.search - gap - look.px(10.0);
+            let (font, size) = (look.typo.regular, look.size(SEARCH));
             let hint = if app.verbatim {
                 "search_verbatim"
-            } else {
+            } else if measure(t("search_hint"), font, size, f32::INFINITY).width <= room {
                 "search_hint"
+            } else {
+                "search_hint_short"
             };
-            let room = self.search - gap - look.px(10.0);
-            let hint = fit(t(hint), look.typo.regular, look.size(SEARCH), room, 1);
+            let hint = fit(t(hint), font, size, room, 1);
             row![
                 caret,
                 words(look, hint, SEARCH, ink.faint).wrapping(text::Wrapping::None)

@@ -2,7 +2,7 @@
 
 use crate::engine::control::{self, Refusal, Request};
 use crate::engine::service::NO_NEW_TRY;
-use crate::engine::{Places, Settings, program};
+use crate::engine::{Places, Settings, StorageProblem, program};
 use crate::i18n::{self, t, t_with};
 use crate::preferences;
 use crate::{NAME, wording};
@@ -104,11 +104,14 @@ fn told(refusal: &Refusal) -> String {
     }
 }
 
+fn places() -> Result<Places, String> {
+    let missing = || StorageProblem::Other(t("no_data_folder").to_string());
+    Places::of_user().map_err(|_| wording::storage(&missing()))
+}
+
 fn clear() -> ExitCode {
     speak_the_chosen_language();
-    let cleared = Places::of_user()
-        .map_err(|error| error.to_string())
-        .and_then(|places| clear_history(&places));
+    let cleared = places().and_then(|places| clear_history(&places));
     say(cleared, "cli_cleared")
 }
 
@@ -137,7 +140,7 @@ fn say<T>(result: Result<T, String>, done: &str) -> ExitCode {
     }
 }
 
-fn speak_the_chosen_language() {
+pub fn speak_the_chosen_language() {
     if let Some(Ok(prefs)) = preferences::file_path().map(|path| preferences::load(&path)) {
         i18n::set_locale(prefs.language.locale());
     }
@@ -157,7 +160,7 @@ fn daemon() -> ExitCode {
     use crate::{engine, logging};
 
     speak_the_chosen_language();
-    let places = match Places::of_user() {
+    let places = match places() {
         Ok(places) => places,
         Err(error) => {
             eprintln!("{error}");

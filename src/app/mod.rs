@@ -217,11 +217,13 @@ impl App {
         // Before the notice below, so it is written in the chosen language.
         prefs.apply();
 
-        let by_shortcut = setup.by_shortcut;
+        let lacks_shortcut = !setup.by_shortcut
+            && (setup.places.as_ref()).is_some_and(|places| !places.has_shortcut());
         let mut app = Self {
             prefs_path,
             desktop: Desktop::current(),
             program: crate::engine::program::path().unwrap_or_else(|_| crate::cli::BINARY.into()),
+            lacks_shortcut,
             ..Self::new(prefs, setup)
         };
         if let Some(error) = error {
@@ -230,10 +232,6 @@ impl App {
                 Tone::Warning,
                 t_with("preferences_load_failed", &[("error", &error)]),
             );
-        }
-        app.lacks_shortcut = (app.places.as_ref()).is_some_and(|places| !places.has_shortcut());
-        if by_shortcut {
-            app.has_shortcut();
         }
         app.height = app.needed_height();
         let first = match &app.places {
@@ -383,10 +381,8 @@ impl App {
 
     /// The user is not told of the shortcut any more.
     fn has_shortcut(&mut self) {
-        if let Some(places) = self.places.as_ref().filter(|_| self.lacks_shortcut)
-            && let Err(error) = places.remember_shortcut()
-        {
-            tracing::warn!("the shortcut will be proposed again: {error}");
+        if let Some(places) = &self.places {
+            places.remember_shortcut();
         }
         self.lacks_shortcut = false;
     }
