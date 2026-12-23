@@ -28,7 +28,8 @@ async fn notify(words: &str) -> zbus::Result<()> {
     const SERVICE: &str = "org.freedesktop.Notifications";
     let bus = Connection::session().await?;
     let service = Proxy::new(&bus, SERVICE, "/org/freedesktop/Notifications", SERVICE).await?;
-    let actions: [&str; 0] = [];
+    // Not an array: zbus would send another type.
+    let actions: Vec<&str> = Vec::new();
     let hints: HashMap<&str, Variant<'_>> = HashMap::new();
     let notification = (NAME, 0u32, "", NAME, words, actions, hints, -1i32);
     service.call_method("Notify", &notification).await?;
