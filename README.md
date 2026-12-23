@@ -39,8 +39,9 @@ fuzzel, where each copy is a line of text.
 - A card shows what was copied: the picture itself, the colour, the site of a
   link, the names of the files.
 - When the last copy has no card, a dashed outline takes the first place and
-  says why: marked secret, too large, made during a pause, sent too late by its
-  program, taken back by it, or Tachy itself was stopped.
+  says why: marked secret, too large, made during a pause, made by a program of
+  your list, sent too late by its program, taken back by it, or Tachy itself was
+  stopped.
 - The history has a limit of age, number and size. A pinned card is outside all
   of them, in a file of its own that a backup can keep.
 
@@ -53,7 +54,8 @@ it too.
 |---|---|
 | Letters | search, without case or accents. What is found is marked on the cards |
 | `/image`, `/link`, `/file`, `/colour`, `/pinned` | show one kind of card, alone or with other words. The French words work too: `/lien`, `/fichier`, `/couleur`, `/épinglée` |
-| Left, Right, wheel | raise the next card; Page Up and Page Down move by five |
+| Left, Right, wheel | raise the next card; Page Up and Page Down move by five. The pinned cards are on the left of the last copy |
+| Home, End | the last copy, the oldest one |
 | Enter | put the raised card on the clipboard and close |
 | Shift+Enter | the same, then paste it in the window below (Hyprland only) |
 | 1 to 9 | take that card. The place of the key counts, so an AZERTY keyboard needs no Shift |
@@ -64,7 +66,11 @@ it too.
 | Ctrl+S | save the card as a file |
 | Ctrl+O | open the link, or the page that the copy comes from |
 | Ctrl+P | pin the raised card, or unpin it |
+| Ctrl+Shift+Left, Ctrl+Shift+Right | move a pinned card among the others |
+| F2 | name the raised card |
 | Shift+Delete | delete it; a pinned card asks for the keys twice |
+| Ctrl+Z | bring back the card deleted last, for 10 seconds |
+| Ctrl+H | erase the last minutes for good |
 | Ctrl+, | open Preferences, as a click on the program's name does |
 | Escape | put the card back, then end the search, then close |
 
@@ -73,7 +79,8 @@ already. It needs the `wlr-layer-shell` protocol to stand over the windows.
 Without it, the hand is an ordinary window.
 
 The search looks at the texts, the names of the files, the words of a link, the
-address of the page a copy comes from and the name of the program. All the words
+address of the page a copy comes from, the name of the program and the name that
+you gave to a card. All the words
 have to be there, in any order. The first Escape brings all the cards back around
 the one that was found, so that you see what you copied before and after it.
 
@@ -104,6 +111,36 @@ can be read and not edited.
 
 Saving writes in a `Tachy` folder of your pictures or your documents, and never
 over a file that exists.
+
+### Pinned cards
+
+![Five pinned cards, folded into their edges on the left of the last copy](assets/screenshots/pinned.png)
+
+A pinned card has no limit of age. Pinned cards stand on the left of the last
+copy and show only their edges, with their number, so that the hand still opens on
+what you copied last. They fan out when you reach them with Left, click on them or
+search. Their order is yours. The digits always take the last copies.
+
+F2 gives a name to any card, pinned or not. When you type words of a name, that
+card rises before the others that are found.
+
+### Deleting and forgetting
+
+Shift+Delete hides a card at once. Ctrl+Z brings it back for 10 seconds, on the
+clipboard too if it was there; then it is erased from the file. Closing the hand
+does not shorten this. A daemon that starts, and a lock of the
+session, erase what was waiting.
+
+![The line of Ctrl+H: the three cards of the last hour have a red edge](assets/screenshots/forget.png)
+
+Ctrl+H erases what was copied, or taken from the hand, in the last 5 minutes, 15
+minutes or hour, or everything. The cards that would go are marked and counted
+first. There is no undo. A copy that is still arriving goes too, and so do the
+cards that Ctrl+Z could bring back, and the clipboard when its copy is of that
+time. Pinned cards stay unless you answer otherwise. A second clipboard history
+that runs beside Tachy keeps its own copies.
+
+### First launch
 
 On the first launch three cards come before the history. The first one starts the
 service, the second one copies the line that binds a key, for Hyprland, Sway or
@@ -147,12 +184,25 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
 - A copy that was left out, or whose card you deleted, is still on the clipboard.
   Tachy remembers that until the next copy, so that it does not record it when
   the service starts again.
+- Programs can be put on a list, in Preferences, among those that have a window
+  open and the password managers found on the computer (KeePassXC, Bitwarden,
+  Lilypad). While a window of theirs has the keyboard, nothing of a copy is read.
+  This needs Hyprland. It follows the window, so it does not replace the mark
+  that a program sets on its secrets. If Hyprland does not answer, the copy is
+  not read.
 - By default the history keeps 200 cards for one day, 20 MB each and 200 MB in
-  all. Pinned cards are outside these limits and have their own: 100 cards or
+  all. Texts, pictures and lists of files can each have their own duration.
+  Pinned cards are outside these limits and have their own: 100 cards or
   500 MB.
 - When the disk is full, or refuses for another reason, new cards stay in memory
   (`$XDG_RUNTIME_DIR/tachy`) and go to the disk as soon as it takes them. They are
   lost if the session ends before that.
+- The history can stay in memory only, in `$XDG_RUNTIME_DIR/tachy`. It is lost
+  when the session ends, or at shutdown for a user who lingers. Pinned cards stay
+  on the disk. A change of mode copies the cards, checks their number, then erases
+  the old file.
+- When the session is locked the hand closes, and nothing is pasted. Preferences
+  can also have the history cleared then.
 - A damaged database is renamed, and the cards that can still be read go into a
   new one.
 
@@ -169,9 +219,10 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
 | `tachy list` | the cards with their number, age, size, kind and program. What they hold is left out unless you add `--content` |
 | `tachy show ID` | write what a card holds, byte for byte; a terminal gets a text without its control characters |
 | `tachy take ID` | put a card on the clipboard |
-| `tachy clear` | delete everything but the pinned cards |
+| `tachy clear` | delete everything but the pinned cards. The clipboard keeps its copy if another program made it |
+| `tachy forget 15m` | erase what was copied in that time, and the clipboard if its copy is of that time. `--pins` takes the pinned cards of that time too. Without the daemon the clipboard stays as it is |
 
-`pause`, `skip` and `resume` also answer with a notification when you add
+`pause`, `skip`, `resume` and `forget` also answer with a notification when you add
 `--notify`, for a shortcut that has no terminal. Preferences show the lines that
 bind Super+Ctrl+V to `skip` and Super+Alt+V to `pause 10m`.
 
@@ -196,7 +247,7 @@ Limits:
 - The search reads texts to their end up to 20 MB of long texts in all, the last
   copied first. After that it reads the first 100 000 bytes of each one. When it
   finds nothing and left something out, it says so.
-- A deleted card cannot be brought back.
+- A deleted card can be brought back for 10 seconds, and not after that.
 
 ## Installation
 
@@ -285,8 +336,8 @@ your browser does the rest.
 
 | Data | Stored or sent | Where, and why |
 |---|---|---|
-| What you copy | stored on this computer | `history/history.db` in the data folder, until it passes the limits or you delete it |
-| Pinned cards | stored on this computer | `pins.db` in the data folder, until you delete them |
+| What you copy | stored on this computer | `history/history.db` in the data folder, until it passes the limits or you delete it. With "in memory only": `$XDG_RUNTIME_DIR/tachy/history.db`, until the session ends |
+| Pinned cards | stored on this computer | `pins.db` in the data folder, until you delete them. The names that you give to cards are stored with them |
 | The program that had the keyboard when you copied | stored on this computer | with the card, on Hyprland only: its name and the class of its window, never its title |
 | The page of a browser | stored on this computer | with the card, when the browser gives it: its full address, and the words of a copied link. The card shows it from close, and your browser opens it when you press Ctrl+O |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
@@ -305,7 +356,8 @@ your browser does the rest.
 The databases are not encrypted. Other users of the computer cannot read them;
 a program that runs under your account can. Deleted cards are overwritten in the
 file, but a file system that never writes in place, such as btrfs, can keep the
-old blocks until it needs the room. A damaged history file stays beside the new
+old blocks until it needs the room, and a snapshot keeps them until it is deleted.
+Memory can go to the swap, which is on the disk unless it is zram. A damaged history file stays beside the new
 one for as long as the cards in it would have, or until you clear the history; a
 damaged file of pinned cards stays until you delete it. The `history` folder has a `CACHEDIR.TAG`, so
 that backup programs that know it, restic with `--exclude-caches` for one, leave
