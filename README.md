@@ -12,19 +12,47 @@
 Tachy keeps the text, images and files you copy, so that you can take them
 again later. It skips the copies that a password manager marks as secret.
 
-> **Status:** in development, no release yet. The part that follows the
-> clipboard and keeps the history works. The window that shows the cards is not
-> written: `tachy` opens a page that only has Preferences.
+> **Status:** in development, no release yet. The history and the window that
+> shows it are written. They are tested on a small Wayland desktop made for the
+> tests, and have not been used on a real one so far.
 
 ## What it does
 
+`tachy` opens a hand of cards at the bottom of the screen, over the other
+windows. The same command closes it. Each card is one copy: a text, a link, a
+colour, a picture or a list of files.
+
+| Key | What it does |
+|---|---|
+| Letters | search, without case or accents |
+| Left, Right, wheel | raise the next card; Page Up and Page Down move by five |
+| Enter | put the raised card on the clipboard and close |
+| Shift+Enter | the same, then paste it in the window below (Hyprland only) |
+| 1 to 9 | take that card. The place of the key counts, so an AZERTY keyboard needs no Shift |
+| Alt+1 to Alt+9 | the same during a search |
+| Ctrl+F | write the next key in the search, even a digit |
+| Ctrl+P | pin the raised card, or unpin it |
+| Shift+Delete | delete it; a pinned card asks for the keys twice |
+| Ctrl+, | open Preferences, as a click on the program's name does |
+| Escape | end the search, then close |
+
+The hand opens on the second card, because the first one is what a paste gives
+already. It needs the `wlr-layer-shell` protocol to stand over the windows.
+Without it, on GNOME for example, the hand is an ordinary window.
+
+On the first launch three cards take the place of the history. The first one
+starts the service, the second one copies the line that binds a key, for
+Hyprland, Sway or niri. Tachy proposes Super+Shift+V and never changes the
+configuration of the desktop itself.
+
+### Following the clipboard
+
 `tachy daemon` follows the clipboard on Wayland desktops that have the
 `ext-data-control` or `wlr-data-control` protocol. Hyprland, Sway, niri, KDE
-Plasma and COSMIC list one of them; GNOME has neither, and the command says so
-there. The tests run it on a small Wayland desktop written for them.
+Plasma and COSMIC list one of them; GNOME has neither, and Tachy says so there.
+Preferences can start it with the session through a systemd user service.
 
-- Each copy becomes a card: a text, a link, a colour, a picture or a list of
-  files. The same content copied twice is one card, moved to the front.
+- The same content copied twice is one card, moved to the front.
 - A copy that carries `x-kde-passwordManagerHint` is not read at all. KeePassXC
   sets this mark, and so do the private windows of Firefox. A program that does
   not mark its secrets cannot be told from another one: its copies are kept.
@@ -38,9 +66,12 @@ there. The tests run it on a small Wayland desktop written for them.
   you end it, even after a restart. `tachy clear` deletes everything but the
   pinned cards.
 
-Click the program's name in the window to open Preferences: the Colony themes
-and accent colours, text size, high contrast, a dyslexia-friendly font, reduced
-motion, and the interface language (English, French or the system's).
+Preferences also have the Colony themes and accent colours, text size, high
+contrast, a dyslexia-friendly font, reduced motion, and the interface language
+(English, French or the system's).
+
+On Windows and macOS the program starts, and says that it does not follow the
+clipboard there yet.
 
 ## Installation
 
@@ -58,9 +89,10 @@ cargo build --release
 Requires Rust 1.100 or newer. The binary is `target/release/tachy`
 (`tachy.exe` on Windows).
 
-You also need a C compiler, which builds the SQLite inside the program. On Linux
-no development package is needed: Wayland, X11 and the graphics drivers are
-loaded when the program starts.
+You also need a C compiler, which builds the SQLite inside the program, and on
+Linux the development files of libxkbcommon (`libxkbcommon-dev` on Debian and
+Ubuntu, `libxkbcommon` on Arch). Wayland, X11 and the graphics drivers are loaded
+when the program starts.
 
 Before you open a pull request, run what CI runs:
 
@@ -68,6 +100,13 @@ Before you open a pull request, run what CI runs:
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+```
+
+The tests draw every state of the hand without a display. To look at them, give
+the name of an existing folder:
+
+```bash
+TACHY_PICTURES=/tmp/pictures cargo test --locked
 ```
 
 The rest is in the
