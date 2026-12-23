@@ -7,8 +7,8 @@ mod desktop;
 use desktop::screen::{self, Picture};
 use desktop::{Copy, DISPLAY, Desktop, Hyprland, INSTANCE, Protocol, Reply};
 use std::fs;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
@@ -548,7 +548,7 @@ fn a_text_that_its_program_takes_back_goes_with_its_card() {
         assert_eq!(world.desktop.request_count() - asked, 2);
 
         let status = world.ask(Request::Status);
-        assert_eq!(status.taken_back, Some(card));
+        assert_eq!(status.taken_back.unwrap().card, card);
         assert_eq!(world.texts(), ["before"], "nobody sees it any more");
         assert_eq!(
             control::ask(&world.places, Request::Take(card)),
@@ -557,7 +557,7 @@ fn a_text_that_its_program_takes_back_goes_with_its_card() {
     }
     // The other one was hidden first, and is on its way out too.
     let status = world.ask(Request::Status);
-    world.ask(Request::Restore(status.taken_back.unwrap()));
+    world.ask(Request::Restore(status.taken_back.unwrap().card));
     assert_eq!(world.texts(), ["hunter2-marker-1", "before"]);
     assert_eq!(world.ask(Request::Status).taken_back, None);
     let start = Instant::now();
@@ -565,6 +565,43 @@ fn a_text_that_its_program_takes_back_goes_with_its_card() {
         assert!(start.elapsed() < Duration::from_secs(13), "never erased");
         thread::sleep(Duration::from_millis(200));
     }
+}
+
+#[test]
+fn a_text_that_is_copied_again_is_not_on_its_way_out() {
+    let world = World::new();
+    world.copy(text("before"));
+    world.copy(text("hunter2"));
+    assert_eq!(world.copy_in_vain(text("")), NotKept::Emptied);
+    assert!(world.ask(Request::Status).taken_back.is_some());
+    world.copy(text("hunter2"));
+    assert_eq!(world.texts(), ["hunter2", "before"]);
+    assert_eq!(world.ask(Request::Status).taken_back, None);
+}
+
+/// Out of file descriptors, the daemon cannot ask for anything. That is no reason
+/// to believe that the copy is empty.
+#[test]
+fn a_copy_that_cannot_be_asked_for_is_not_an_empty_one() {
+    use rustix::process::{Pid, Resource, Rlimit, getrlimit, prlimit};
+    let world = World::new();
+    world.copy(text("before"));
+    let pid = Pid::from_child(world.daemon.as_ref().unwrap());
+    // The daemon has those of this process.
+    let usual = getrlimit(Resource::Nofile);
+    let limit = |current| {
+        let limit = Rlimit { current, ..usual };
+        prlimit(Some(pid), Resource::Nofile, limit).unwrap();
+    };
+    let asked = world.desktop.request_count();
+    limit(Some(3));
+    world.desktop.copy(text("not asked for"));
+    thread::sleep(Duration::from_millis(200));
+    limit(usual.current);
+    let reason = until("the copy is refused", || world.last_refused());
+    assert_eq!(reason, NotKept::NoAnswer);
+    assert_eq!(world.desktop.request_count(), asked);
+    assert_eq!(world.texts(), ["before"]);
 }
 
 #[test]
@@ -892,6 +929,148 @@ fn one_copy_is_left_out_and_the_next_one_kept() {
     assert!(!world.ask(Request::Resume).skips, "it can be called off");
     world.copy(text("kept"));
     assert_eq!(world.cards().len(), 3);
+}
+
+impl World {
+    /// The daemon that starts sees the copy that is there once more.
+    fn restart_and_look(&mut self) -> (Vec<String>, Option<NotKept>) {
+        self.stop();
+        self.desktop.requests();
+        self.start();
+        until("the present copy is seen", || {
+            (!self.ask(Request::Status).offered.is_empty()).then_some(())
+        });
+        thread::sleep(LATER);
+        assert_eq!(self.desktop.requests(), Vec::<String>::new());
+        (self.texts(), self.last_refused())
+    }
+}
+
+#[test]
+fn a_copy_left_out_stays_out_when_the_daemon_starts_again() {
+    let mut world = World::new();
+    world.copy(text("before"));
+    world.ask(Request::Skip);
+    assert_eq!(world.copy_in_vain(text("hunter2")), NotKept::Skipped);
+    let before = || vec!["before".to_string()];
+    // More than once.
+    for _ in 0..2 {
+        let expected = (before(), Some(NotKept::Skipped));
+        assert_eq!(world.restart_and_look(), expected);
+    }
+
+    world.ask(Request::Pause);
+    assert_eq!(world.copy_in_vain(text("private")), NotKept::Paused);
+    world.ask(Request::Resume);
+    let expected = (before(), Some(NotKept::Paused));
+    assert_eq!(world.restart_and_look(), expected);
+
+    // Copied during a pause that ended while no daemon was there.
+    world.ask(Request::PauseFor(1));
+    world.stop();
+    world.desktop.copy(text("private too"));
+    thread::sleep(Duration::from_millis(2100));
+    let expected = (before(), Some(NotKept::Paused));
+    assert_eq!(world.restart_and_look(), expected);
+
+    // The next copy is an ordinary one, for the next daemon too.
+    let card = world.copy(text("after")).id;
+    world.stop();
+    world.start();
+    until("the present copy is known", || {
+        let status = world.ask(Request::Status);
+        (status.on_clipboard == Some(card)).then_some(())
+    });
+
+    // Nothing is left to leave out once the clipboard is empty.
+    world.ask(Request::Skip);
+    world.copy_in_vain(text("hunter2"));
+    world.desktop.empty();
+    until("the clipboard is empty", || {
+        world.ask(Request::Status).offered.is_empty().then_some(())
+    });
+    world.stop();
+    world.desktop.copy(text("while it was stopped"));
+    world.start();
+    until("it is kept", || (world.texts().len() == 3).then_some(()));
+}
+
+#[test]
+fn a_deleted_card_does_not_return_when_the_daemon_starts_again() {
+    let mut world = World::new();
+    let gone = (Vec::new(), Some(NotKept::Deleted));
+    let card = world.copy(text("deleted")).id;
+    world.ask(Request::Delete(card));
+    assert_eq!(world.restart_and_look(), gone);
+
+    world.copy(text("cleared"));
+    world.ask(Request::Clear);
+    assert_eq!(world.restart_and_look(), gone);
+
+    // Cleared before it was a card.
+    let slow = Reply::Slowly(Duration::from_millis(300), b"late".to_vec());
+    world.desktop.copy(vec![(TEXT, slow)]);
+    thread::sleep(Duration::from_millis(100));
+    let status = world.ask(Request::Clear);
+    assert_eq!(status.last, None, "nothing arrives any more");
+    thread::sleep(LATER);
+    assert_eq!(world.ask(Request::Status).last, None);
+    assert_eq!(world.restart_and_look(), gone);
+
+    // Cleared without a daemon.
+    world.copy(text("cleared later"));
+    world.stop();
+    assert_eq!(run(&world, &["clear"]).0, Some(0));
+    assert_eq!(world.restart_and_look(), gone);
+
+    // Its time was over: it does not get a second one.
+    world.copy(text("old"));
+    rusqlite::Connection::open(world.places.history())
+        .unwrap()
+        .execute("UPDATE cards SET copied_at = copied_at - 100000", [])
+        .unwrap();
+    world.ask(Request::Reload);
+    assert_eq!(world.restart_and_look(), gone);
+}
+
+/// Of a daemon, in hundredths of a second.
+fn time_on_a_processor(daemon: &Child) -> u64 {
+    let stat = fs::read_to_string(format!("/proc/{}/stat", daemon.id())).unwrap();
+    let (_, fields) = stat.rsplit_once(')').unwrap();
+    let fields: Vec<_> = fields.split_whitespace().collect();
+    [11, 12]
+        .map(|field| fields[field].parse::<u64>().unwrap())
+        .iter()
+        .sum()
+}
+
+/// As on a file system that turns read-only after an error.
+#[test]
+fn a_pause_ends_in_peace_when_its_file_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    world.ask(Request::PauseFor(1));
+    let data = world.path("data/Colony/Tachy");
+    let allow = |mode| fs::set_permissions(&data, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
+    if fs::write(data.join("probe"), "").is_ok() {
+        println!("SKIPPED: this user may write everywhere");
+        return;
+    }
+    until("the pause ends", || {
+        (!world.ask(Request::Status).paused).then_some(())
+    });
+    assert_eq!(world.ask(Request::Status).paused_until, None);
+    let daemon = world.daemon.as_ref().unwrap();
+    let before = time_on_a_processor(daemon);
+    thread::sleep(Duration::from_secs(1));
+    let taken = time_on_a_processor(daemon) - before;
+    let log = fs::read_to_string(data.join("daemon.log")).unwrap();
+    allow(0o700);
+    assert!(taken < 20, "{taken} hundredths of a second");
+    assert_eq!(log.matches("its file stays").count(), 1, "{log}");
+    assert!(world.places.paused().exists());
+    world.copy(text("public"));
 }
 
 #[test]
@@ -1224,6 +1403,29 @@ fn a_script_can_ask_for_the_state_and_the_cards() {
     assert_eq!(status["space"]["cards"], 1);
     assert_eq!(run(&world, &["show", &number(second)]).0, Some(0));
     assert_eq!(run(&world, &["take", &number(second)]).0, Some(1));
+}
+
+/// The daemon of 0.1.0 hangs up on a request that it does not know, and does not
+/// say its version.
+#[test]
+fn a_daemon_of_an_older_version_is_named() {
+    let world = World::quiet(Protocol::Ext);
+    let socket = world.places.socket().unwrap();
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let server = UnixListener::bind(socket).unwrap();
+    thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = String::new();
+            BufReader::new(&stream).read_line(&mut request).unwrap();
+            if request == "\"status\"\n" {
+                stream.write_all(b"{\"Ok\":{\"paused\":false}}\n").unwrap();
+            }
+        }
+    });
+    let (status, message) = run_to_its_end(world.command("skip"));
+    assert_eq!(status.code(), Some(1));
+    assert!(message.contains("version 0.1.0. Restart it"), "{message}");
 }
 
 #[test]

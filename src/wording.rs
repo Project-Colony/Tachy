@@ -16,8 +16,18 @@ pub fn refusal(refusal: &Refusal) -> String {
         Refusal::Paused => "refusal_paused",
         Refusal::NotOnThisSystem => "refusal_not_on_this_system",
         Refusal::Storage(problem) => return storage(problem),
+        Refusal::OtherVersion(version) => return other_version(version),
     };
     t_with(key, &[("name", NAME)])
+}
+
+/// The daemon of an older version runs until it starts again.
+pub fn other_version(version: &str) -> String {
+    // The only version that does not say its own.
+    let version = if version.is_empty() { "0.1.0" } else { version };
+    let current = env!("CARGO_PKG_VERSION");
+    let versions = [("version", version), ("current", current)];
+    t_with("status_other_version", &versions)
 }
 
 pub fn storage(problem: &StorageProblem) -> String {
@@ -67,6 +77,7 @@ pub fn not_kept(reason: &NotKept) -> Option<String> {
         NotKept::Secret => "not_kept_secret",
         NotKept::Paused => "not_kept_paused",
         NotKept::Skipped => "not_kept_skipped",
+        NotKept::Deleted => "not_kept_deleted",
         NotKept::OtherKind => "not_kept_other_kind",
         NotKept::NoAnswer => "not_kept_no_answer",
     };
@@ -85,6 +96,7 @@ pub fn absent(reason: &NotKept) -> String {
         NotKept::Secret => "absent_secret_words",
         NotKept::Paused => "absent_paused_words",
         NotKept::Skipped => "absent_skipped_words",
+        NotKept::Deleted => "absent_deleted_words",
         NotKept::OtherKind => "absent_other_kind_words",
         NotKept::NoAnswer => "absent_no_answer_words",
     };

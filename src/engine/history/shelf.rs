@@ -286,7 +286,9 @@ impl Shelf {
                 params![card.0, small],
             )?;
         }
-        delete_over(&change, limits, arrival.at)?;
+        // Not the time of the arrival: the copy can have taken long to come, and
+        // a card that was hidden since still has its seconds.
+        delete_over(&change, limits, super::now())?;
         change.commit()?;
         give_room_back(&self.database)
     }

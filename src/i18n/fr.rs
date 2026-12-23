@@ -228,7 +228,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("state_skips", "La prochaine copie ne sera pas gardée."),
     (
         "state_taken_back",
-        "Un programme a repris sa copie. Sa carte s’efface.",
+        "La dernière copie, retirée par son programme, sera effacée dans {left} s.",
     ),
     (
         "state_behind",
@@ -273,6 +273,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "La dernière copie n’est pas gardée, comme demandé.",
     ),
     (
+        "not_kept_deleted",
+        "La dernière copie n’a plus de carte\u{a0}: elle a été supprimée.",
+    ),
+    (
         "not_kept_other_kind",
         "La dernière copie n’est pas gardée\u{a0}: ni texte, ni image, ni fichiers.",
     ),
@@ -293,6 +297,16 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "absent_skipped_words",
         "Vous avez demandé de ne pas garder cette copie.",
+    ),
+    ("absent_deleted", "Sans carte"),
+    (
+        "absent_deleted_words",
+        "Sa carte a été supprimée. Pour en avoir une autre, copiez à nouveau.",
+    ),
+    ("absent_taken_back", "Retirée"),
+    (
+        "absent_taken_back_words",
+        "Son programme a repris cette copie. Elle sera effacée dans {left} s.",
     ),
     ("absent_other_kind", "Pas gardée"),
     (
@@ -517,7 +531,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "shortcuts_desc",
-        "Le raccourci qui ouvre Tachy, et les touches qui y servent.",
+        "Les raccourcis du bureau pour Tachy, et les touches qui y servent.",
     ),
     ("shortcut_open", "Ouvrir et fermer Tachy"),
     (

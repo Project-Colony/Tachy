@@ -85,14 +85,8 @@ fn status_words(
             } else {
                 t_with("status_follows", &[("protocol", &status.protocol)])
             });
-            let current = env!("CARGO_PKG_VERSION");
-            if status.version != current {
-                let version = match status.version.as_str() {
-                    "" => "0.1.0",
-                    version => version,
-                };
-                let versions = [("version", version), ("current", current)];
-                lines.push(t_with("status_other_version", &versions));
+            if !status.is_current() {
+                lines.push(wording::other_version(&status.version));
             }
             if status.paused {
                 lines.push(paused(status));

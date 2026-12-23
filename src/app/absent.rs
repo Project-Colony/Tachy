@@ -2,8 +2,8 @@
 //! says why, and nothing of what was copied.
 
 use super::{App, Reading};
-use crate::engine::control::{Became, NotKept, Refusal};
-use crate::i18n::t;
+use crate::engine::control::{Became, NotKept, Refusal, TakenBack};
+use crate::i18n::{t, t_with};
 use crate::ui::faces::{Face, Leaf};
 use crate::wording;
 
@@ -37,6 +37,8 @@ impl App {
         };
         let status = match self.daemon.as_ref()? {
             Ok(status) => status,
+            // On its way: the line at the top says it.
+            Err(Refusal::NotRunning) if self.turn.is_some() => return None,
             Err(Refusal::NotRunning) if !self.not_offered => {
                 let words = t("absent_stopped_words").to_string();
                 return say('\u{f1e6}', "absent_stopped", words, None);
@@ -46,6 +48,14 @@ impl App {
         if self.is_left_behind {
             let words = t("absent_behind_words").to_string();
             return say('\u{f127}', "absent_behind", words, None);
+        }
+
+        if let Some(taken) = &status.taken_back {
+            let words = t_with(
+                "absent_taken_back_words",
+                &[("left", &erased_in(taken, now))],
+            );
+            return say('\u{f0e2}', "absent_taken_back", words, None);
         }
 
         let last = status.last.as_ref()?;
@@ -62,6 +72,7 @@ impl App {
             NotKept::Secret => ('\u{f023}', "absent_secret"),
             NotKept::Paused => ('\u{f04c}', "absent_paused"),
             NotKept::Skipped => ('\u{f051}', "absent_skipped"),
+            NotKept::Deleted => ('\u{f1f8}', "absent_deleted"),
             NotKept::OtherKind => ('\u{f059}', "absent_other_kind"),
             NotKept::TooLarge(_) => ('\u{f5cd}', "absent_too_large"),
             NotKept::NoAnswer => ('\u{f252}', "absent_no_answer"),
@@ -69,4 +80,9 @@ impl App {
         };
         say(icon, title, wording::absent(reason), Some(last.at))
     }
+}
+
+/// The seconds that are left to keep a card.
+pub(super) fn erased_in(taken: &TakenBack, now: i64) -> String {
+    (taken.until - now).max(1).to_string()
 }

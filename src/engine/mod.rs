@@ -26,6 +26,8 @@ pub mod daemon;
 #[cfg(target_os = "linux")]
 mod hyprland;
 #[cfg(target_os = "linux")]
+mod left_out;
+#[cfg(target_os = "linux")]
 mod lock;
 #[cfg(target_os = "linux")]
 mod origin;

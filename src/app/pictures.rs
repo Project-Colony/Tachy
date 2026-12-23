@@ -7,7 +7,7 @@ use super::demo::{self, OVERLAY, app, opening, refused_copy, with, with_globals}
 use super::driver::Driver;
 use super::{App, Edit, HISTORY, Message, PRIVACY, SHORTCUTS, Surface};
 use crate::engine::StorageProblem;
-use crate::engine::control::{NotKept, Refusal, Request, Status};
+use crate::engine::control::{NotKept, Refusal, Request, Status, TakenBack};
 use crate::engine::history::{self, Space};
 use crate::engine::service::State as Service;
 use crate::i18n::{Locale, set_locale};
@@ -192,6 +192,12 @@ fn pictures_of_the_movement() {
         driver.named(Named::ArrowRight, Code::ArrowRight);
         driver.wait(0.03);
         save(&mut driver, "between-two-cards");
+        let gone = Message::Heard(Err(Refusal::NotRunning));
+        let _ = driver.app.update(gone);
+        for frame in 0..3 {
+            driver.wait(0.03);
+            save(&mut driver, &format!("outline-comes-{frame}"));
+        }
     });
 }
 
@@ -258,6 +264,7 @@ fn pictures_of_the_last_copy() {
             (NotKept::TooLarge(20_000_000), "absent-too-large"),
             (NotKept::Paused, "absent-paused"),
             (NotKept::Skipped, "absent-skipped"),
+            (NotKept::Deleted, "absent-deleted"),
             (NotKept::OtherKind, "absent-other-kind"),
             (NotKept::NoAnswer, "absent-no-answer"),
             (NotKept::Storage(StorageProblem::ReadOnly), "absent-storage"),
@@ -305,7 +312,11 @@ fn pictures_of_the_line() {
         for (status, name) in [
             (
                 Status {
-                    taken_back: Some(demo::id(9)),
+                    taken_back: Some(TakenBack {
+                        card: demo::id(9),
+                        until: history::now() + 8,
+                    }),
+                    last: refused_copy(NotKept::Emptied),
                     ..status()
                 },
                 "taken-back",
@@ -340,6 +351,9 @@ fn pictures_of_the_line() {
         );
         shot(with(design(), [pins_full]), "pins-full");
         shot(with(design(), [Message::Restart]), "restarting");
+        let old = Refusal::OtherVersion(String::new());
+        let old = Message::Answered(Request::Skip, Err(old));
+        shot(with(design(), [old]), "other-version");
     });
 }
 

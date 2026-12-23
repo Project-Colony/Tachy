@@ -40,7 +40,7 @@ fuzzel, where each copy is a line of text.
   link, the names of the files.
 - When the last copy has no card, a dashed outline takes the first place and
   says why: marked secret, too large, made during a pause, sent too late by its
-  program, or Tachy itself was stopped.
+  program, taken back by it, or Tachy itself was stopped.
 - The history has a limit of age, number and size. A pinned card is outside all
   of them, in a file of its own that a backup can keep.
 
@@ -100,7 +100,11 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
 - Some programs, Bitwarden for one, clear the clipboard by copying an empty text.
   If the copy before it was one line shorter than 1 KB, less than 5 minutes old,
   neither pinned nor taken from the hand, Tachy hides its card and erases it 10
-  seconds later. Until then the hand has a button to keep it.
+  seconds later. Until then a dashed outline counts the seconds in its first
+  place, and a button keeps the card.
+- A copy that was left out, or whose card you deleted, is still on the clipboard.
+  Tachy remembers that until the next copy, so that it does not record it when
+  the service starts again.
 - By default the history keeps 200 cards for one day, 20 MB each and 200 MB in
   all. Pinned cards are outside these limits and have their own: 100 cards or
   500 MB.
@@ -238,6 +242,7 @@ network code and connects to no server.
 | The page of a browser | stored on this computer | with the card, when the browser gives it: its address, and the words of a copied link. Tachy does not open it |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
 | A pause, whether the shortcut is known, how long the last 20 openings took | stored on this computer | three small files named `paused`, `shortcut` and `openings` in the data folder |
+| Why the present copy must not be read | stored in memory | `$XDG_RUNTIME_DIR/tachy/left-out`, until the next copy: one word such as `"skipped"` |
 | The service | stored on this computer | `~/.config/systemd/user/tachy.service`, written when you start it from Tachy and removed when you turn it off |
 | Logs | stored on this computer | `tachy.log` and `daemon.log` in the data folder: the version, then warnings and errors. What you copy is never written there. Each launch starts its file over |
 

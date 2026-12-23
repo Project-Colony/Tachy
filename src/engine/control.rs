@@ -54,9 +54,8 @@ pub struct Status {
     pub on_clipboard: Option<CardId>,
     /// `None` until something is copied.
     pub last: Option<LastCopy>,
-    /// The card that a program has just taken back. It is hidden, and erased
-    /// after a few seconds.
-    pub taken_back: Option<CardId>,
+    /// The copy that a program has just taken back.
+    pub taken_back: Option<TakenBack>,
     /// The types on the clipboard, sorted, as the daemon knows them. If the
     /// desktop says otherwise, the daemon does not follow any more.
     pub offered: Vec<String>,
@@ -73,6 +72,11 @@ pub struct Status {
 }
 
 impl Status {
+    /// Whether the daemon is of the version of this program.
+    pub fn is_current(&self) -> bool {
+        self.version == env!("CARGO_PKG_VERSION")
+    }
+
     /// Why the last copy is not in the history. `None` when it is.
     pub fn last_refused(&self) -> Option<&NotKept> {
         match &self.last.as_ref()?.became {
@@ -80,6 +84,14 @@ impl Status {
             _ => None,
         }
     }
+}
+
+/// A card that is hidden, and erased in a few seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakenBack {
+    pub card: CardId,
+    /// When it is erased, in seconds since 1970.
+    pub until: i64,
 }
 
 /// The last thing that was copied.
@@ -108,6 +120,8 @@ pub enum NotKept {
     Paused,
     /// The user asked for that copy to be left out.
     Skipped,
+    /// It had a card, which was deleted. The daemon has started again since.
+    Deleted,
     /// Only spaces.
     Blank,
     /// An empty text, or one zero byte: how some programs clear the clipboard.
@@ -128,6 +142,8 @@ pub enum Refusal {
     NotRunning,
     /// The daemon, or the desktop behind it, did not answer.
     NoAnswer,
+    /// The daemon of this other version does not know the request.
+    OtherVersion(String),
     /// The card is gone.
     NoCard,
     /// Nothing is recorded already, so there is no copy to leave out.
@@ -177,6 +193,14 @@ mod linux {
         let stream = UnixStream::connect(socket).map_err(|_| Refusal::NotRunning)?;
         exchange(&stream, request).unwrap_or_else(|error| {
             tracing::warn!("the daemon does not answer: {error}");
+            let has_hung_up = error.kind() == io::ErrorKind::UnexpectedEof;
+            if has_hung_up
+                && request != Request::Status
+                && let Ok(status) = ask(places, Request::Status)
+                && !status.is_current()
+            {
+                return Err(Refusal::OtherVersion(status.version));
+            }
             Err(Refusal::NoAnswer)
         })
     }
@@ -186,7 +210,9 @@ mod linux {
         stream.set_write_timeout(Some(PATIENCE))?;
         stream.write_all(&line(&request)?)?;
         let mut answer = String::new();
-        BufReader::new(stream).read_line(&mut answer)?;
+        if BufReader::new(stream).read_line(&mut answer)? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
         Ok(serde_json::from_str(&answer)?)
     }
 

@@ -103,16 +103,17 @@ pub enum Watch {
 }
 
 /// Starts to follow the clipboard. The first report is about what it holds now,
-/// if anything.
+/// which is not read when `left_out` says why.
 pub fn start(
     shared: Arc<Shared>,
+    left_out: Option<NotKept>,
     report: impl Fn(Watched) + Clone + Send + 'static,
 ) -> Result<(), Support> {
     let mut watcher = Watcher::new(ClipboardType::Regular, Seat::Unspecified)
         .inspect_err(|error| tracing::error!("cannot follow the clipboard: {error}"))
         .map_err(|error| support_from(&error))?;
     thread::spawn(move || {
-        let end = follow(&mut watcher, &shared, &report);
+        let end = follow(&mut watcher, &shared, left_out.as_ref(), &report);
         report(Watched::Ended(end));
     });
     Ok(())
@@ -121,6 +122,7 @@ pub fn start(
 fn follow(
     watcher: &mut Watcher,
     shared: &Arc<Shared>,
+    left_out: Option<&NotKept>,
     report: &(impl Fn(Watched) + Clone + Send + 'static),
 ) -> String {
     let (take_place, free_place) = sync_channel::<()>(READERS);
@@ -153,7 +155,9 @@ fn follow(
             continue;
         }
         shared.newest.store(ticket, Ordering::Relaxed);
-        let refusal = shared.refusal(ticket == 1);
+        let is_first = ticket == 1;
+        let left_out = left_out.filter(|_| is_first).cloned();
+        let refusal = shared.refusal(is_first).or(left_out);
         let mut wanted = match (choice, refusal) {
             (Choice::Secret, _) => {
                 tell(Watch::NotKept(NotKept::Secret));
@@ -171,21 +175,7 @@ fn follow(
         };
         tell(Watch::Reading);
 
-        let mut pipes = ask(&mut offer, &wanted);
-        if wanted.html.is_some() {
-            // The picture of a text is never asked for: a spreadsheet would
-            // draw it for nothing. The text is on its way already, so a quick
-            // second copy loses none of the two.
-            if pipes.html.take().is_some_and(is_picture) {
-                pipes.text = None;
-                wanted.text = None;
-                pipes.picture = ask_picture(&mut offer, &wanted);
-            } else {
-                wanted.picture = None;
-            }
-            wanted.html = None;
-        }
-
+        let pipes = ask_and_choose(&mut offer, &mut wanted);
         let limit = shared.item_bytes.load(Ordering::Relaxed);
         let (report, take_place, free_place) =
             (report.clone(), take_place.clone(), free_place.clone());
@@ -197,7 +187,7 @@ fn follow(
             let _ = take_place.send(());
             // A picture can be made to break its decoder. The next copy must
             // still be read.
-            let read = || match pipes.read(limit) {
+            let read = || match pipes.and_then(|pipes| pipes.read(limit)) {
                 Err(NotKept::Emptied) => read_again(&types, &wanted, limit, || {
                     shared.newest.load(Ordering::Relaxed) == ticket
                 }),
@@ -250,7 +240,9 @@ fn read_again(
             mime_types,
             mut offer,
             ..
-        })) if sorted(mime_types.clone()) == types => ask(&mut offer, wanted).read(limit),
+        })) if sorted(mime_types.clone()) == types => {
+            ask(&mut offer, wanted).and_then(|pipes| pipes.read(limit))
+        }
         // It was emptied for good.
         Ok(Some(ClipboardEvent::Cleared { .. })) => Err(NotKept::Emptied),
         _ => return Err(NotKept::Blank),
@@ -278,38 +270,68 @@ struct Pipes {
     link: Option<File>,
 }
 
-fn receive(offer: &mut Offer<'_>, name: Option<&String>) -> Option<File> {
-    let name = name?;
-    offer
-        .receive(name)
-        .inspect_err(|error| tracing::warn!("cannot ask for {name}: {error}"))
-        .ok()
-        .map(|pipe| OwnedFd::from(pipe).into())
+/// `None` for a type that the copy does not have. One that cannot be asked for,
+/// without a file descriptor left for example, is not an empty one.
+fn receive(offer: &mut Offer<'_>, name: Option<&String>) -> Result<Option<File>, NotKept> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    match offer.receive(name) {
+        Ok(pipe) => Ok(Some(OwnedFd::from(pipe).into())),
+        Err(error) => {
+            tracing::warn!("cannot ask for {name}: {error}");
+            Err(NotKept::NoAnswer)
+        }
+    }
+}
+
+/// Asks for a copy, and for its text or its picture, not both, when it has HTML.
+/// `wanted` is then what a second try has to ask for.
+fn ask_and_choose(offer: &mut Offer<'_>, wanted: &mut Wanted) -> Result<Pipes, NotKept> {
+    let mut pipes = ask(offer, wanted)?;
+    if wanted.html.take().is_some() {
+        // The picture of a text is never asked for: a spreadsheet would draw it
+        // for nothing. The text is on its way already, so a quick second copy
+        // loses none of the two.
+        if pipes.html.take().is_some_and(is_picture) {
+            pipes.text = None;
+            wanted.text = None;
+            pipes.picture = ask_picture(offer, wanted)?;
+        } else {
+            wanted.picture = None;
+        }
+    }
+    Ok(pipes)
 }
 
 /// Asks for everything at once, but for a picture that has HTML beside it.
-fn ask(offer: &mut Offer<'_>, wanted: &Wanted) -> Pipes {
+fn ask(offer: &mut Offer<'_>, wanted: &Wanted) -> Result<Pipes, NotKept> {
     let mut ask = |name: &Option<String>| receive(offer, name.as_ref());
     let mut pipes = Pipes {
-        gnome_files: ask(&wanted.gnome_files),
-        files: ask(&wanted.files),
-        html: ask(&wanted.html),
-        text: ask(&wanted.text),
-        picture_name: ask(&wanted.picture_name),
+        gnome_files: ask(&wanted.gnome_files)?,
+        files: ask(&wanted.files)?,
+        html: ask(&wanted.html)?,
+        text: ask(&wanted.text)?,
+        // A copy can do without these.
+        picture_name: ask(&wanted.picture_name).unwrap_or_default(),
         picture: None,
-        firefox_page: ask(&wanted.firefox_page),
-        chromium_page: ask(&wanted.chromium_page),
-        link: ask(&wanted.link),
+        firefox_page: ask(&wanted.firefox_page).unwrap_or_default(),
+        chromium_page: ask(&wanted.chromium_page).unwrap_or_default(),
+        link: ask(&wanted.link).unwrap_or_default(),
     };
     if wanted.html.is_none() {
-        pipes.picture = ask_picture(offer, wanted);
+        pipes.picture = ask_picture(offer, wanted)?;
     }
-    pipes
+    Ok(pipes)
 }
 
-fn ask_picture(offer: &mut Offer<'_>, wanted: &Wanted) -> Option<(String, File)> {
-    let name = wanted.picture.as_ref()?;
-    Some((name.to_ascii_lowercase(), receive(offer, Some(name))?))
+fn ask_picture(offer: &mut Offer<'_>, wanted: &Wanted) -> Result<Option<(String, File)>, NotKept> {
+    let pipe = receive(offer, wanted.picture.as_ref())?;
+    let name = wanted
+        .picture
+        .as_ref()
+        .map(|name| name.to_ascii_lowercase());
+    Ok(name.zip(pipe))
 }
 
 impl Pipes {

@@ -7,8 +7,9 @@
 mod keeper;
 
 use super::clipboard::{self, Shared, Support, Watched};
-use super::control::{self, Answer, Refusal, Request};
+use super::control::{self, Answer, NotKept, Refusal, Request};
 use super::history::{self, History, StorageProblem};
+use super::left_out;
 use super::lock::{self, Lock};
 use super::places::{Places, create_private_file, create_private_folder_of};
 use super::settings::Settings;
@@ -94,7 +95,7 @@ fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
     );
 
     let events = sender.clone();
-    clipboard::start(shared, move |watched| {
+    clipboard::start(shared, keeper.left_out(), move |watched| {
         let _ = events.send(Event::Watched(Box::new(watched)));
     })
     .map_err(|support| match support {
@@ -142,12 +143,10 @@ fn be_alone(places: &Places) -> Result<File, Stop> {
 /// What [`Request::Clear`] does, when no daemon is there to do it.
 pub fn clear_without_daemon(places: &Places) -> Result<(), Stop> {
     let _alone = be_alone(places)?;
-    // A damaged one is opened below, which mends it.
-    if matches!(History::read(places), Ok(None)) {
-        return Ok(());
-    }
-    let mut history = History::open(places).map_err(Stop::Storage)?;
-    history.clear().map_err(Stop::Storage)
+    History::clear_closed(places).map_err(Stop::Storage)?;
+    // The next daemon would find the last copy where it was.
+    left_out::write(places, Some(&NotKept::Deleted));
+    Ok(())
 }
 
 /// Brings a request to the keeper and waits for what it says.

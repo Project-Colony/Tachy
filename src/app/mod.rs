@@ -29,6 +29,7 @@ use crate::i18n::{t, t_with};
 use crate::preferences::{self, Prefs};
 use crate::ui::hand::Touch;
 use crate::{screens, wording};
+use absent::erased_in;
 use colony_ui::theme::{Palette, active_palette, effective_accent};
 use deck::{Deck, Detail};
 use iced::time::Instant;
@@ -143,7 +144,8 @@ pub struct App {
     in_doubt: Option<Vec<String>>,
     /// The daemon runs and does not hear of the copies any more.
     is_left_behind: bool,
-    /// The daemon of another version was replaced, or could not be.
+    /// The daemon of another version was replaced, or could not be, or a card
+    /// was asked of it.
     is_renewed: bool,
 
     /// What just happened. The next key or click takes it away.
@@ -492,6 +494,11 @@ impl App {
         let Some(Ok(status)) = &self.daemon else {
             return;
         };
+        if status.on_clipboard.is_none() && status.last.is_none() {
+            // Nothing is known yet by a daemon that has just started: the cards
+            // must not jump under the next key.
+            return;
+        }
         let first = self.deck.card(0).map(|card| card.id);
         if first.is_some() {
             self.deck.choose(usize::from(first == status.on_clipboard));
@@ -520,11 +527,17 @@ impl App {
             }
             (_, Err(refusal)) => {
                 self.pastes = false;
+                let action = match refusal {
+                    Refusal::NotRunning if self.can_start() => Some(("start", Message::Start)),
+                    Refusal::OtherVersion(_) if self.has_service() => {
+                        Some(("restart", Message::Restart))
+                    }
+                    _ => None,
+                };
                 self.notice = Some(Notice {
                     words: wording::refusal(refusal),
                     tone: Tone::Error,
-                    action: (*refusal == Refusal::NotRunning && self.can_start())
-                        .then_some(("start", Message::Start)),
+                    action,
                 });
             }
             _ => {}
@@ -652,9 +665,7 @@ impl App {
     /// to this one, unless the clipboard would be empty then: Tachy holds the
     /// copy itself.
     fn renew_daemon(&mut self) -> Task<Message> {
-        let is_old = self
-            .status()
-            .is_some_and(|status| status.version != env!("CARGO_PKG_VERSION"));
+        let is_old = self.status().is_some_and(|status| !status.is_current());
         let is_safe = self
             .on_desktop
             .as_ref()
@@ -760,6 +771,12 @@ impl App {
             return Task::none();
         };
         self.pastes = paste && self.can_paste;
+        // A daemon that ends would take the card off the clipboard with it.
+        if self.turn.is_some() {
+            self.wanted = Some(Wanted::Card(card));
+            return Task::none();
+        }
+        self.is_renewed = true;
         self.ask(Request::Take(card))
     }
 
@@ -888,9 +905,11 @@ impl App {
                 return warn(t("state_behind").to_string(), restart);
             }
             Some(Ok(status)) => {
-                if let Some(card) = status.taken_back {
-                    let keep = Message::Ask(Request::Restore(card));
-                    return warn(t("state_taken_back").to_string(), Some(("keep", keep)));
+                if let Some(taken) = &status.taken_back {
+                    let keep = Message::Ask(Request::Restore(taken.card));
+                    let left = erased_in(taken, history::now());
+                    let words = t_with("state_taken_back", &[("left", &left)]);
+                    return warn(words, Some(("keep", keep)));
                 }
                 if let Some(problem) = &status.in_memory {
                     let reason = wording::storage(problem);

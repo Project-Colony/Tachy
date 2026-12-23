@@ -50,6 +50,12 @@ impl Places {
         self.data.join("paused")
     }
 
+    /// This file exists while the clipboard holds something that a daemon must
+    /// not read.
+    pub fn left_out(&self) -> Option<PathBuf> {
+        Some(self.session.as_ref()?.join("left-out"))
+    }
+
     /// How long the last hands took to open.
     pub fn openings(&self) -> PathBuf {
         self.data.join("openings")

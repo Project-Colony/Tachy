@@ -220,7 +220,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("state_skips", "The next copy will not be kept."),
     (
         "state_taken_back",
-        "A program took its copy back. Its card is going.",
+        "The last copy, taken back by its program, will be erased in {left} s.",
     ),
     (
         "state_behind",
@@ -265,6 +265,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "The last copy was not kept, as you asked.",
     ),
     (
+        "not_kept_deleted",
+        "The last copy has no card any more: it was deleted.",
+    ),
+    (
         "not_kept_other_kind",
         "The last copy was not kept: it is neither text, nor a picture, nor files.",
     ),
@@ -283,6 +287,16 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("absent_paused_words", "It was copied during the pause."),
     ("absent_skipped", "Left out"),
     ("absent_skipped_words", "You asked not to keep this copy."),
+    ("absent_deleted", "No card"),
+    (
+        "absent_deleted_words",
+        "Its card was deleted. Copy it again to get another one.",
+    ),
+    ("absent_taken_back", "Taken back"),
+    (
+        "absent_taken_back_words",
+        "Its program took this copy back. It will be erased in {left} s.",
+    ),
     ("absent_other_kind", "Not kept"),
     (
         "absent_other_kind_words",

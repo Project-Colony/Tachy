@@ -872,3 +872,73 @@ fn the_page_of_a_copy_lives_and_dies_with_its_card() {
     bench.history.delete(card).unwrap();
     assert!(!bench.is_on_the_disk(b"a-page"));
 }
+
+#[test]
+fn a_slow_copy_leaves_a_hidden_card_its_time() {
+    let mut bench = Bench::new();
+    // It began to arrive before the other one was hidden.
+    let slow = Arrival {
+        at: now() - 3,
+        ..bench.history.arrival()
+    };
+    let password = bench.copy("hunter2");
+    assert!(bench.history.take_back(password, now()).unwrap());
+    let draft = Draft::of_text("slow".into());
+    bench.history.add(&draft, slow, &bench.limits).unwrap();
+    assert!(bench.history.show(password).unwrap());
+}
+
+#[test]
+fn a_closed_history_is_cleared_to_its_last_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let nowhere = Places::new(folder.path().join("nothing"), None);
+    History::clear_closed(&nowhere).unwrap();
+    assert!(!folder.path().join("nothing").exists());
+
+    let marker = b"Xq7-unusual-marker";
+    for has_history in [true, false] {
+        let mut bench = in_a_session();
+        bench.history.recent.pretend("PRAGMA max_page_count = 20");
+        bench.add(&Draft::of_text(marker.repeat(12_000)));
+        let unsaved = bench.places.unsaved().unwrap();
+        fs::write(unsaved.with_extension("damaged"), marker).unwrap();
+        let history = bench.places.history();
+        // Closed, as when the daemon has ended.
+        let elsewhere = Places::new(bench.folder.path().join("elsewhere"), None);
+        bench.history = History::open(&elsewhere).unwrap();
+        fs::write(history.with_extension("db.damaged"), marker).unwrap();
+        if !has_history {
+            fs::remove_file(&history).unwrap();
+        }
+        History::clear_closed(&bench.places).unwrap();
+        for file in [&unsaved, &unsaved.with_extension("damaged")] {
+            assert!(!file.exists(), "{file:?}, {has_history}");
+        }
+        assert!(!bench.is_on_the_disk(marker));
+    }
+}
+
+/// Or the daemon would try again without an end.
+#[cfg(unix)]
+#[test]
+fn a_damaged_file_that_cannot_be_deleted_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut bench = Bench::new();
+    fs::write(bench.places.history(), "not a database at all").unwrap();
+    bench.restart();
+    let folder = bench.places.history();
+    let folder = folder.parent().unwrap();
+    let allow = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
+    // Whoever may write everywhere cannot try this.
+    let is_refused = fs::write(folder.join("probe"), "").is_err();
+    let limits = bench.limits;
+    let cleaned = bench.history.clean(&limits, now() + limits.seconds + 1);
+    allow(0o700);
+    if is_refused {
+        assert_eq!(cleaned, Err(StorageProblem::ReadOnly));
+        let later = now() + limits.seconds + 1;
+        bench.history.clean(&limits, later).unwrap();
+        assert_eq!(bench.history.next_expiry(&limits).unwrap(), None);
+    }
+}

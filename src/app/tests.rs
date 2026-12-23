@@ -6,7 +6,7 @@ use super::driver::Driver;
 use super::{App, Edit, HISTORY, Message, Tone, Turn, Wanted};
 use crate::engine::Places;
 use crate::engine::StorageProblem;
-use crate::engine::control::{Became, LastCopy, NotKept, Refusal, Request, Status};
+use crate::engine::control::{Became, LastCopy, NotKept, Refusal, Request, Status, TakenBack};
 use crate::engine::history;
 use crate::engine::service::State as Service;
 use crate::i18n::t;
@@ -228,6 +228,48 @@ fn a_card_taken_while_the_service_is_stopped_starts_it_first() {
     });
 }
 
+/// The first gesture after an update: the hand opens, and Enter follows while the
+/// daemon of the older version gives way.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_card_taken_while_the_daemon_changes_is_taken_from_the_new_one() {
+    with_globals(|| {
+        let free = || Message::Offered(Some(vec!["text/plain".into()]));
+        let old = [Message::Heard(Ok(Status::default())), free()];
+        let mut driver = on_screen(with(app(demo::hand()), old));
+        assert_eq!(driver.app.turn, Some(Turn::Again));
+        driver.press(Key::Named(Named::Enter), Code::Enter, Modifiers::SHIFT);
+        let gone = Message::Heard(Err(Refusal::NotRunning));
+        let mut app = with(driver.app, [gone]);
+        assert_eq!(app.wanted, Some(Wanted::Card(id(2))));
+        assert_eq!(words(&app), t("state_restarting"));
+        assert_eq!(absent(&app), None, "nothing is wrong");
+        app = with(app, [Message::Service(Ok(Service::Active))]);
+        assert_eq!((app.wanted, app.turn), (None, None));
+        let taken = Message::Answered(Request::Take(id(2)), Ok(current(Status::default())));
+        app = with(app, [taken]);
+        assert!(app.is_leaving);
+        assert!(app.ending().paste.is_some(), "it is still to be pasted");
+
+        // In the other order the older one has the card, and must not end.
+        let old = Message::Heard(Ok(Status::default()));
+        let mut driver = on_screen(with(super::demo::app(demo::hand()), [old]));
+        driver.named(Named::Enter, Code::Enter);
+        assert_eq!(with(driver.app, [free()]).turn, None);
+    });
+}
+
+#[test]
+fn a_daemon_that_does_not_know_a_request_can_be_restarted() {
+    with_globals(|| {
+        let old = Refusal::OtherVersion(String::new());
+        let refused = Message::Answered(Request::Skip, Err(old));
+        let line = with(app(demo::hand()), [refused]).state_line();
+        assert!(line.words.contains("0.1.0"), "{}", line.words);
+        assert!(matches!(line.action, Some((_, Message::Restart))));
+    });
+}
+
 #[test]
 fn enter_waits_for_a_search_that_is_not_over() {
     with_globals(|| {
@@ -287,6 +329,7 @@ fn a_copy_without_a_card_leaves_its_reason_in_the_first_place() {
             (NotKept::Secret, "absent_secret"),
             (NotKept::Paused, "absent_paused"),
             (NotKept::Skipped, "absent_skipped"),
+            (NotKept::Deleted, "absent_deleted"),
             (NotKept::OtherKind, "absent_other_kind"),
             (NotKept::TooLarge(20_000_000), "absent_too_large"),
             (NotKept::NoAnswer, "absent_no_answer"),
@@ -327,6 +370,23 @@ fn a_copy_without_a_card_leaves_its_reason_in_the_first_place() {
         };
         assert_eq!(reading(0), None);
         assert_eq!(reading(5).unwrap().0, t("absent_reading"));
+
+        // Its card was hidden: the first card is not the one that goes.
+        let taken_back = Some(TakenBack {
+            card: id(9),
+            until: history::now() + 8,
+        });
+        let taken_back = hand(current(Status {
+            taken_back,
+            last: refused_copy(NotKept::Emptied),
+            ..Status::default()
+        }));
+        let (title, words) = absent(&taken_back).unwrap();
+        assert_eq!(title, t("absent_taken_back"));
+        assert!(
+            words.ends_with("8 s.") || words.ends_with("7 s."),
+            "{words}"
+        );
     });
 }
 
@@ -392,10 +452,13 @@ fn the_line_says_what_goes_on_and_offers_what_can_be_done() {
         assert!(soon.words.contains("encore 8 min"), "{}", soon.words);
 
         let taken_back = || Status {
-            taken_back: Some(id(9)),
+            taken_back: Some(TakenBack {
+                card: id(9),
+                until: history::now() + 8,
+            }),
             ..Status::default()
         };
-        assert_eq!(line(taken_back()).words, t("state_taken_back"));
+        assert!(line(taken_back()).words.contains("effacée dans "));
         assert_eq!(asks(taken_back()), Some(Request::Restore(id(9))));
         let skips = || Status {
             skips: true,

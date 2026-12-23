@@ -190,7 +190,7 @@ impl History {
         })?;
         create_private_folder_of(file)?;
         // One of another version is not worth a migration.
-        match Shelf::open_or_mend(file, |file| Ok(file.with_extension("damaged"))) {
+        match Shelf::open_or_mend(file, |file| Ok(damaged_unsaved(file))) {
             Err(StorageProblem::TooRecent) => {
                 schema::remove(file)?;
                 create_private_file(file)?;
@@ -435,7 +435,7 @@ impl History {
         self.unsaved = None;
         self.refused = None;
         if let Some(file) = &self.unsaved_file
-            && let Err(error) = schema::remove(file)
+            && let Err(error) = remove_unsaved(file)
         {
             tracing::error!("cards stay in memory: {error}");
         }
@@ -537,17 +537,37 @@ impl History {
         Ok(())
     }
 
+    /// The same for whoever knows that no daemon runs. Nothing is created when
+    /// nothing was kept.
+    pub fn clear_closed(places: &Places) -> Result<()> {
+        // First, or opening the history would write these cards on the disk.
+        if let Some(unsaved) = places.unsaved() {
+            remove_unsaved(&unsaved)?;
+        }
+        let history = places.history();
+        if !is_there(&history)? && damaged_beside(&history).is_empty() {
+            return Ok(());
+        }
+        Self::open(places)?.clear()
+    }
+
     /// Deletes what is over the limits. The history does it by itself when a
     /// copy comes.
     pub fn clean(&mut self, limits: &Limits, now: i64) -> Result<()> {
+        let mut done = Ok(());
         self.damaged.retain(|(file, changed_at)| {
-            // One that cannot be deleted is tried again.
-            *changed_at > now - limits.seconds || schema::remove(file).is_err()
+            if *changed_at > now - limits.seconds {
+                return true;
+            }
+            // One that cannot be deleted is tried again. The others go all the
+            // same.
+            let removed = schema::remove(file).map_err(|error| done = Err(error.into()));
+            removed.is_err()
         });
         for shelf in [&mut self.recent].into_iter().chain(&mut self.unsaved) {
             shelf.clean(limits, now)?;
         }
-        Ok(())
+        done
     }
 
     /// When the next card, or the next damaged file, has to go.
@@ -573,6 +593,16 @@ fn free_name(file: &Path) -> io::Result<PathBuf> {
         number += 1;
     }
     Ok(aside)
+}
+
+/// Where a damaged file of unsaved cards goes. One is enough: it ends with the
+/// session.
+fn damaged_unsaved(file: &Path) -> PathBuf {
+    file.with_extension("damaged")
+}
+
+fn remove_unsaved(file: &Path) -> io::Result<()> {
+    schema::remove(file).and(schema::remove(&damaged_unsaved(file)))
 }
 
 fn is_there(file: &Path) -> Result<bool> {

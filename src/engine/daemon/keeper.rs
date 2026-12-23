@@ -4,8 +4,9 @@
 use super::{Asker, Event, ReadSettings};
 use crate::engine::card::{CardId, Content, Draft};
 use crate::engine::clipboard::{self, Shared, Watch, Watched};
-use crate::engine::control::{Became, LastCopy, NotKept, Refusal, Request, Status};
+use crate::engine::control::{Became, LastCopy, NotKept, Refusal, Request, Status, TakenBack};
 use crate::engine::history::{self, Arrival, History, StorageProblem};
+use crate::engine::left_out;
 use crate::engine::lock::Lock;
 use crate::engine::origin::Owner;
 use crate::engine::pause::Pause;
@@ -29,6 +30,9 @@ const OFFERING: Duration = Duration::from_secs(1);
 /// Between two tries to take the cards in memory to a disk that refuses them, in
 /// seconds.
 const NEXT_TRY: i64 = 30;
+/// Before something that the disk refused is tried again, in seconds. Without it
+/// the daemon would try without an end.
+const REST: i64 = 60;
 /// A computer that slept does not count that time, so the limits are looked at
 /// again after this much, whatever was planned.
 const ROUND: Duration = Duration::from_secs(300);
@@ -114,10 +118,10 @@ pub struct Keeper {
     last_offer: u64,
     /// After a failure to clean, until when not to try again.
     rest_until: i64,
+    /// The same for the file of a pause that is over.
+    pause_rests_until: Option<i64>,
     /// When the disk is asked again to take the cards that are in memory.
     save_at: i64,
-    /// Until when the card in [`Status::taken_back`] can be shown again.
-    taken_back_until: i64,
     status: Status,
     lock_is_known: bool,
 }
@@ -147,8 +151,8 @@ impl Keeper {
             offered: None,
             last_offer: 0,
             rest_until: 0,
+            pause_rests_until: None,
             save_at: 0,
-            taken_back_until: 0,
             status: Status {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 ..Status::default()
@@ -158,6 +162,12 @@ impl Keeper {
         };
         keeper.reload();
         keeper
+    }
+
+    /// Why the present copy must not be read, when the last daemon knew it. A
+    /// pause can also have ended while no daemon was there.
+    pub fn left_out(&self) -> Option<NotKept> {
+        left_out::read(&self.places).or_else(|| self.has_old_pause().then_some(NotKept::Paused))
     }
 
     pub fn follows_through(&mut self, protocol: Option<&str>) {
@@ -214,9 +224,25 @@ impl Keeper {
     fn copied(&mut self, ticket: u64, watch: Watch) {
         self.ticket = ticket;
         self.emptied = None;
-        if !matches!(watch, Watch::Own(_)) {
+        let is_own = matches!(watch, Watch::Own(_));
+        if !is_own {
             no_answer(self.offered.take_if(|offered| !offered.is_sent));
-            self.write_pause_if_used();
+        }
+        let is_on_purpose = |reason: &&NotKept| {
+            matches!(
+                reason,
+                NotKept::Paused | NotKept::Skipped | NotKept::Deleted
+            )
+        };
+        let left_out = match &watch {
+            Watch::NotKept(reason) => Some(reason).filter(is_on_purpose),
+            Watch::Own(_) | Watch::Reading => None,
+        };
+        left_out::write(&self.places, left_out);
+        if !is_own {
+            // Only now: whenever the daemon stops, one of the two files says that
+            // this copy is not to be read.
+            self.forget_old_pause(history::now());
         }
         match watch {
             Watch::Own(number) => self.offer_shown(number),
@@ -253,6 +279,7 @@ impl Keeper {
                 .with_history(|history| history.add(&draft, arrival, &limits))
                 .inspect_err(|error| tracing::error!("a copy is not kept: {error:?}"))
                 .map_err(NotKept::Storage)?;
+            self.is_shown_again(card);
             Ok(Held::Kept {
                 card,
                 comes_back: ComesBack::of(&draft, owner),
@@ -274,12 +301,19 @@ impl Keeper {
         match self.with_history(|history| history.take_back(card, now)) {
             Ok(true) => {
                 tracing::info!("a program took its copy back");
-                self.status.taken_back = Some(card);
-                self.taken_back_until = now + history::HIDDEN;
+                self.status.taken_back = Some(TakenBack {
+                    card,
+                    until: now + history::HIDDEN,
+                });
             }
             Ok(false) => {}
             Err(problem) => tracing::error!("a copy taken back is still there: {problem:?}"),
         }
+    }
+
+    /// Its content was copied again since, or the user wants it.
+    fn is_shown_again(&mut self, card: CardId) {
+        self.status.taken_back.take_if(|taken| taken.card == card);
     }
 
     fn now_holds(&mut self, at: i64, kept: Result<Held, NotKept>) {
@@ -295,6 +329,7 @@ impl Keeper {
     }
 
     fn emptied(&mut self, at: Instant) {
+        left_out::write(&self.places, None);
         if self.emptied.is_some() {
             return;
         }
@@ -417,7 +452,7 @@ impl Keeper {
                 found
             }
             Request::Restore(card) => {
-                self.status.taken_back = None;
+                self.is_shown_again(card);
                 found(self.with_history(|history| history.show(card)))
             }
             Request::Clear => self.clear(),
@@ -452,11 +487,16 @@ impl Keeper {
         self.reading.clear();
         if matches!(self.held, Held::Reading) {
             self.held = Held::Nothing;
+            self.status.last = None;
         }
         self.with_history(History::clear)?;
         self.status.overdue = None;
         self.status.taken_back = None;
         self.forget_what_is_gone();
+        if matches!(self.held, Held::Nothing) {
+            // Nor after the next start, whatever became of it.
+            self.leave_the_copy_alone();
+        }
         Ok(())
     }
 
@@ -469,12 +509,22 @@ impl Keeper {
         if self.history.has(card).unwrap_or(true) {
             return;
         }
-        if matches!(self.held, Held::Ours(_))
-            && let Err(error) = clipboard::clear()
-        {
-            tracing::error!("cannot empty the clipboard: {error}");
+        if matches!(self.held, Held::Ours(_)) {
+            if let Err(error) = clipboard::clear() {
+                tracing::error!("cannot empty the clipboard: {error}");
+            }
+        } else {
+            self.leave_the_copy_alone();
         }
         self.held = Held::Nothing;
+    }
+
+    /// Its program still offers a copy whose card is gone. The next daemon must
+    /// not make a new card of it.
+    fn leave_the_copy_alone(&self) {
+        if self.emptied.is_none() && left_out::read(&self.places).is_none() {
+            left_out::write(&self.places, Some(&NotKept::Deleted));
+        }
     }
 
     fn pause(&self) -> Pause {
@@ -491,16 +541,36 @@ impl Keeper {
         written.map_err(|error| Refusal::Storage(error.into()))
     }
 
-    /// The thread that watches has left out the one copy that was asked for, or
-    /// the time of the pause is over.
-    fn write_pause_if_used(&mut self) {
-        let pause = self.pause();
-        let is_over = matches!(pause, Pause::Until(end) if end <= history::now());
-        let is_used = pause == Pause::No && self.places.paused().exists();
-        if (is_over || is_used)
-            && let Err(refusal) = self.set_pause(Pause::No)
-        {
-            tracing::error!("the pause is over and its file stays: {refusal:?}");
+    /// The file of a pause that is over: its time has passed, or the one copy
+    /// that was asked for is left out.
+    fn has_old_pause(&self) -> bool {
+        self.pause() == Pause::No && self.places.paused().exists()
+    }
+
+    /// Ends a pause whose time has passed, and removes the file that is left of
+    /// it. The pause ends even if the file stays, which knows its own end.
+    fn forget_old_pause(&mut self, now: i64) {
+        let is_over = |pause: &Pause| pause.end().is_some_and(|end| end <= now);
+        let mut pause = self.shared.pause();
+        if is_over(&pause) {
+            *pause = Pause::No;
+        }
+        drop(pause);
+        if !self.has_old_pause() {
+            self.pause_rests_until = None;
+            return;
+        }
+        if self.pause_rests_until.is_some_and(|until| now < until) {
+            return;
+        }
+        match Pause::No.write(&self.places.paused()) {
+            Ok(()) => self.pause_rests_until = None,
+            Err(error) => {
+                if self.pause_rests_until.is_none() {
+                    tracing::error!("the pause is over and its file stays: {error}");
+                }
+                self.pause_rests_until = Some(now + REST);
+            }
         }
     }
 
@@ -556,12 +626,9 @@ impl Keeper {
                 .on_clipboard()
                 .filter(|card| self.history.has(*card).unwrap_or(false)),
             paused: pause.is_on(now),
-            paused_until: pause.end(),
+            paused_until: pause.end().filter(|end| now < *end),
             skips: pause == Pause::NextCopy,
-            taken_back: self
-                .status
-                .taken_back
-                .filter(|_| now < self.taken_back_until),
+            taken_back: self.status.taken_back.filter(|taken| now < taken.until),
             in_memory: self.history.refused().cloned(),
             rescued: self.history.rescued(),
             lock_unknown: self.settings.clear_on_lock && !self.lock_is_known,
@@ -590,8 +657,9 @@ impl Keeper {
             self.offered
                 .take_if(|offered| offered.until <= Instant::now()),
         );
-        if self.pause().end().is_some_and(|end| end <= now) {
-            self.write_pause_if_used();
+        let is_over = self.pause().end().is_some_and(|end| end <= now);
+        if is_over || self.pause_rests_until.is_some() {
+            self.forget_old_pause(now);
         }
         if self.history.refused().is_some() && self.save_at <= now {
             self.save_at = now + NEXT_TRY;
@@ -609,10 +677,15 @@ impl Keeper {
         self.rest_until = 0;
         if let Err(problem) = &cleaned {
             tracing::error!("old cards are not deleted: {problem:?}");
-            // Or a disk that refuses would keep the daemon busy without an end.
-            self.rest_until = now + 60;
+            self.rest_until = now + REST;
         }
         self.status.overdue = cleaned.err();
+        if let Held::Kept { card, .. } = self.held
+            && !self.history.has(card).unwrap_or(true)
+        {
+            // Its time is over. The next daemon would give it a new one.
+            self.leave_the_copy_alone();
+        }
     }
 }
 
