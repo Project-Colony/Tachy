@@ -86,17 +86,36 @@ wtype -k Return
 closed
 [ "$(wl-paste --no-newline)" = "$(printf 'the first text\n')" ] || fail "the card is not on the clipboard"
 
+# A text from another program goes into the one that is being written.
+printf 'pasted, then ' | wl-copy
+until_true "the second text becomes a card" '[ "$(cards length)" = 3 ]'
+"$tachy" toggle 2> /dev/null &
+hand=$!
+until_true "the hand opens for the editor" '[ "$("$tachy" status --json | jq ".openings_ms | length")" = 2 ]'
+sleep 1
+wtype -M ctrl -k e -m ctrl
+until_true "the editor is there" is_high
+sleep 1
+wtype -M ctrl -k v -m ctrl
+sleep 1
+picture sway-pasted
+wtype -M ctrl -k Return -m ctrl
+until_true "the changed text becomes a card" '[ "$(cards length)" = 4 ]'
+[ "$(cards '.[0].content')" = '"pasted, then the first text\n"' ] || fail "the paste gave $(cards '.[0].content')"
+"$tachy" toggle
+closed
+
 # A picture outlives the program that copied it.
 wl-copy --foreground --type image/png < "$(dirname "$0")/../assets/screenshots/first-launch.png" &
 copier=$!
-until_true "the second picture becomes a card" '[ "$(cards length)" = 3 ]'
+until_true "the second picture becomes a card" '[ "$(cards length)" = 5 ]'
 kill "$copier"
 until_true "the picture comes back" 'wl-paste --list-types | grep -q x-tachy-offer'
 wl-paste --type image/png | cmp - "$(dirname "$0")/../assets/screenshots/first-launch.png"
 
 "$tachy" toggle 2> /dev/null &
 hand=$!
-until_true "the hand opens again" '[ "$("$tachy" status --json | jq ".openings_ms | length")" = 2 ]'
+until_true "the hand opens again" '[ "$("$tachy" status --json | jq ".openings_ms | length")" = 3 ]'
 "$tachy" toggle
 closed
 "$tachy" status
