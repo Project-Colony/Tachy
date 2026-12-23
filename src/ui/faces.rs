@@ -231,6 +231,19 @@ fn with_whole_options(words: &str) -> String {
     joined
 }
 
+/// A line is cut after its indent when its first word is long, which would leave
+/// an empty line above it. No-break spaces hold the two together, half as many
+/// because a card is narrow.
+fn with_held_indent(line: &str) -> String {
+    let words = line.trim_start();
+    let indent = &line[..line.len() - words.len()];
+    let width: usize = indent
+        .chars()
+        .map(|space| if space == '\t' { 4 } else { 1 })
+        .sum();
+    "\u{a0}".repeat(width.div_ceil(2)) + words
+}
+
 struct Pen<'a> {
     renderer: &'a mut Renderer,
     look: &'a Look,
@@ -439,7 +452,8 @@ impl Pen<'_> {
             .char_indices()
             .nth(MOST_LETTERS)
             .map_or(words.len(), |(index, _)| index);
-        let words: Vec<&str> = words[..end].lines().take(MOST_LINES).collect();
+        let lines = words[..end].lines().take(MOST_LINES);
+        let words: Vec<String> = lines.map(with_held_indent).collect();
         let words = with_whole_options(&words.join("\n").replace('\t', "  "));
 
         let height = bottom - top;
@@ -871,5 +885,13 @@ mod tests {
             with_whole_options("a --b-c - d"),
             "a -\u{2060}-\u{2060}b-c -\u{2060} d"
         );
+    }
+
+    #[test]
+    fn an_indent_stays_with_its_word() {
+        assert_eq!(with_held_indent("    let a = 1;"), "\u{a0}\u{a0}let a = 1;");
+        assert_eq!(with_held_indent("\tb  c"), "\u{a0}\u{a0}b  c");
+        assert_eq!(with_held_indent("plain"), "plain");
+        assert_eq!(with_held_indent(""), "");
     }
 }
