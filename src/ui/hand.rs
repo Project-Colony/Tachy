@@ -58,8 +58,8 @@ impl<'a, Message> Hand<'a, Message> {
         self
     }
 
-    /// Whether every card has all that it shows.
-    fn is_complete(&self) -> bool {
+    /// Whether every card on the screen has all that it shows.
+    fn is_complete(&self, state: &State, plan: &Plan, area: Rectangle) -> bool {
         let is_coming = |leaf: &Leaf<'_>| {
             matches!(
                 leaf.face,
@@ -69,7 +69,12 @@ impl<'a, Message> Hand<'a, Message> {
                 }
             )
         };
-        !self.leaves.iter().any(is_coming)
+        let is_seen = |index, leaf: &Leaf<'_>| {
+            let pose = state.pose(plan, index, leaf, area);
+            pose.is_some_and(|pose| pose.bounds.x < area.x + area.width)
+        };
+        let mut leaves = self.leaves.iter().enumerate();
+        !leaves.any(|(index, leaf)| is_coming(leaf) && is_seen(index, leaf))
     }
 
     fn plan(&self, area: Size) -> Plan {
@@ -261,7 +266,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Hand<'_, Message> {
                     }
                 }
                 if let Some(shown) = &self.on_shown
-                    && self.is_complete()
+                    && self.is_complete(state, &plan, area)
                 {
                     // This frame draws them. They are on the screen at the next.
                     if state.is_drawn {

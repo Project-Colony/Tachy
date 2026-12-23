@@ -51,7 +51,8 @@ printf 'the first text\n' | wl-copy
 until_true "a text becomes a card" '[ "$(cards length)" = 1 ]'
 wl-copy --type image/png < "$(dirname "$0")/../assets/screenshots/hand.png"
 until_true "a picture becomes a card" '[ "$(cards length)" = 2 ]'
-wl-copy --sensitive 'a secret'
+# As password managers mark it. Older versions of wl-copy have no --sensitive.
+wl-copy --type x-kde-passwordManagerHint secret
 until_true "a secret is seen" '[ "$("$tachy" status --json | jq -r .last_copy.reason)" = secret ]'
 [ "$(cards length)" = 2 ] || fail "the secret was kept"
 

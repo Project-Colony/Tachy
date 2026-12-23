@@ -51,13 +51,16 @@ impl Shared {
     }
 
     /// Whether this copy is left out. One copy is enough to end a
-    /// [`Pause::NextCopy`].
-    fn refusal(&self) -> Option<NotKept> {
+    /// [`Pause::NextCopy`], but for the one that was there when the watch
+    /// started: it can be from before the user asked.
+    fn refusal(&self, is_first: bool) -> Option<NotKept> {
         let mut pause = self.pause();
         if pause.is_on(history::now()) {
             Some(NotKept::Paused)
         } else if *pause == Pause::NextCopy {
-            *pause = Pause::No;
+            if !is_first {
+                *pause = Pause::No;
+            }
             Some(NotKept::Skipped)
         } else {
             None
@@ -150,7 +153,7 @@ fn follow(
             continue;
         }
         shared.newest.store(ticket, Ordering::Relaxed);
-        let refusal = shared.refusal();
+        let refusal = shared.refusal(ticket == 1);
         let mut wanted = match (choice, refusal) {
             (Choice::Secret, _) => {
                 tell(Watch::NotKept(NotKept::Secret));

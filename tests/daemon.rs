@@ -874,8 +874,8 @@ fn one_copy_is_left_out_and_the_next_one_kept() {
     assert!(world.ask(Request::Skip).skips);
     // It holds over a restart, which sees the present copy again.
     world.stop();
-    world.desktop.empty();
     world.start();
+    until("the present copy is seen", || world.last_refused());
     assert!(world.ask(Request::Status).skips);
     world.desktop.requests();
     assert_eq!(world.copy_in_vain(text("private")), NotKept::Skipped);
@@ -905,7 +905,11 @@ fn the_daemon_says_what_it_follows() {
         assert_eq!(status.protocol, name);
         assert_eq!(status.version, env!("CARGO_PKG_VERSION"));
         assert!(status.offered.is_empty());
-        world.copy(vec![(TEXT, bytes("a")), ("text/html", bytes("a"))]);
+        world.copy(vec![
+            (TEXT, bytes("a")),
+            ("SAVE_TARGETS", Reply::Endless),
+            ("text/html", bytes("a")),
+        ]);
         assert_eq!(world.ask(Request::Status).offered, ["text/html", TEXT]);
         world.desktop.empty();
         until("the clipboard is empty", || {
@@ -1559,17 +1563,22 @@ fn the_hand_opens_quickly_on_a_full_history() {
             world.copy(text(&line.repeat(1 + number as usize)));
         }
     }
-    for _ in 0..5 {
+    let times = || tachy::engine::openings::read(&world.places);
+    for count in 1..=5 {
         let hand = world.open_hand();
+        until("the pictures are there", || {
+            (times().len() == count).then_some(())
+        });
         world.press(screen::ESCAPE, false);
         ends_well(hand);
     }
-    let times = json(&world, &["status", "--json"])["openings_ms"].clone();
-    println!("opening with 200 cards: {times} ms");
-    let times: Vec<u64> = serde_json::from_value(times).unwrap();
-    assert!(!times.is_empty());
+    let times = times();
+    println!("opening with 200 cards: {times:?}");
     // Far from what it takes, so that a busy computer does not fail here.
-    assert!(times.iter().all(|time| *time < 3000), "{times:?}");
+    assert!(
+        times.iter().all(|time| *time < Duration::from_secs(3)),
+        "{times:?}"
+    );
 }
 
 #[test]

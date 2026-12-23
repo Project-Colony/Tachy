@@ -20,9 +20,10 @@ manager marks as secret are not read.
 > also run the program on a small Wayland desktop made for the tests: it
 > copies, opens the hand, presses keys, clicks beside it and reads what comes back
 > on the clipboard. Hyprland, systemd, logind and the notifications are simulated
-> there. Not tried yet: a real Hyprland, Sway, niri or KDE Plasma, the service in
-> a live session, pasting into another program, several monitors, fractional
-> scaling, another clipboard history at the same time.
+> there. One more test does a complete trip on a real Sway without a screen. Not
+> tried yet: a real Hyprland, niri or KDE Plasma, the service in a live session,
+> pasting into another program, several monitors, fractional scaling, another
+> clipboard history at the same time.
 
 ![Five cards at the bottom of the screen: a text, a raised picture, a link, a colour and three files](assets/screenshots/hand.png)
 
@@ -37,8 +38,9 @@ fuzzel, where each copy is a line of text.
 
 - A card shows what was copied: the picture itself, the colour, the site of a
   link, the names of the files.
-- When the last copy has no card, the hand says why: marked secret, too large,
-  made during a pause, sent too late by its program.
+- When the last copy has no card, a dashed outline takes the first place and
+  says why: marked secret, too large, made during a pause, sent too late by its
+  program, or Tachy itself was stopped.
 - The history has a limit of age, number and size. A pinned card is outside all
   of them, in a file of its own that a backup can keep.
 
@@ -95,11 +97,36 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
   keyboard. If that program still runs, or had closed while the copy was still
   there, the text was taken away on purpose, as password managers do. On other
   desktops a text never comes back by itself. Its card is in the history.
+- Some programs, Bitwarden for one, clear the clipboard by copying an empty text.
+  If the copy before it was one line shorter than 1 KB, less than 5 minutes old,
+  neither pinned nor taken from the hand, Tachy hides its card and erases it 10
+  seconds later. Until then the hand has a button to keep it.
 - By default the history keeps 200 cards for one day, 20 MB each and 200 MB in
-  all. Pinned cards are outside these limits.
-- `tachy pause` and `tachy resume` stop and start recording. A pause lasts until
-  you end it, even after a restart. `tachy clear` deletes everything but the
-  pinned cards.
+  all. Pinned cards are outside these limits and have their own: 100 cards or
+  500 MB.
+- When the disk is full, or refuses for another reason, new cards stay in memory
+  (`$XDG_RUNTIME_DIR/tachy`) and go to the disk as soon as it takes them. They are
+  lost if the session ends before that.
+- A damaged database is renamed, and the cards that can still be read go into a
+  new one.
+
+### Command line
+
+| Command | What it does |
+|---|---|
+| `tachy`, `tachy toggle` | open the hand, or close it |
+| `tachy daemon` | follow the clipboard until the session ends |
+| `tachy pause`, `tachy pause 10m` | stop recording, until `resume` or for a time (`30s`, `10m`, `2h`, `1d`). A pause outlives a restart |
+| `tachy skip` | leave the next copy out, and no other |
+| `tachy resume` | record again |
+| `tachy status` | what is followed, what became of the last copy, the space used, how long the last 20 openings took |
+| `tachy list` | the cards with their number, age, size, kind and program. What they hold is left out unless you add `--content` |
+| `tachy show ID` | write what a card holds, byte for byte; a terminal gets a text without its control characters |
+| `tachy take ID` | put a card on the clipboard |
+| `tachy clear` | delete everything but the pinned cards |
+
+`status` and `list` write JSON with `--json`. `status` exits with code 1 when
+nothing follows the clipboard.
 
 Preferences also have the Colony themes and accent colours, text size, high
 contrast, a dyslexia-friendly font, reduced motion, and the interface language
@@ -110,7 +137,7 @@ contrast, a dyslexia-friendly font, reduced motion, and the interface language
 start would change nothing: another one runs already, or the desktop has no
 protocol for it.
 
-Limits of 0.1.0:
+Limits:
 
 - On Windows and macOS the program starts, and says that it does not follow the
   clipboard there yet.
@@ -118,7 +145,6 @@ Limits of 0.1.0:
   when you take its card later.
 - The search reads the first 100 000 bytes of each text.
 - A deleted card cannot be brought back.
-- Pinned cards have no limit of size.
 
 ## Installation
 
@@ -149,6 +175,9 @@ cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
+
+`tests/sway.sh target/debug/tachy` does a complete trip on a Sway without a
+screen, in a folder of its own. It needs sway, wl-clipboard, wtype, grim and jq.
 
 The tests draw every state of the hand without a display. To look at them, give
 the name of an existing folder:
@@ -206,8 +235,9 @@ network code and connects to no server.
 | What you copy | stored on this computer | `history/history.db` in the data folder, until it passes the limits or you delete it |
 | Pinned cards | stored on this computer | `pins.db` in the data folder, until you delete them |
 | The program that had the keyboard when you copied | stored on this computer | with the card, on Hyprland only: its name and the class of its window, never its title |
+| The page of a browser | stored on this computer | with the card, when the browser gives it: its address, and the words of a copied link. Tachy does not open it |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
-| A pause, and whether the shortcut is known | stored on this computer | two empty files named `paused` and `shortcut` in the data folder |
+| A pause, whether the shortcut is known, how long the last 20 openings took | stored on this computer | three small files named `paused`, `shortcut` and `openings` in the data folder |
 | The service | stored on this computer | `~/.config/systemd/user/tachy.service`, written when you start it from Tachy and removed when you turn it off |
 | Logs | stored on this computer | `tachy.log` and `daemon.log` in the data folder: the version, then warnings and errors. What you copy is never written there. Each launch starts its file over |
 
@@ -220,7 +250,9 @@ network code and connects to no server.
 The databases are not encrypted. Other users of the computer cannot read them;
 a program that runs under your account can. Deleted cards are overwritten in the
 file, but a file system that never writes in place, such as btrfs, can keep the
-old blocks until it needs the room. The `history` folder has a `CACHEDIR.TAG`, so
+old blocks until it needs the room. A damaged history file stays beside the new
+one for as long as the cards in it would have, or until you clear the history; a
+damaged file of pinned cards stays until you delete it. The `history` folder has a `CACHEDIR.TAG`, so
 that backup programs that know it, restic with `--exclude-caches` for one, leave
 the history out.
 

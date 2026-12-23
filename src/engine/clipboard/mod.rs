@@ -50,8 +50,13 @@ pub fn offered() -> Option<Vec<String>> {
     }
 }
 
+/// What X11 programs answer questions with, and no content. KWin can add one
+/// after the others, so two lists of the same copy can differ by them.
+const QUESTIONS: [&str; 4] = ["SAVE_TARGETS", "TARGETS", "MULTIPLE", "TIMESTAMP"];
+
 fn sorted(types: impl IntoIterator<Item = String>) -> Vec<String> {
-    let types: std::collections::BTreeSet<_> = types.into_iter().collect();
+    let is_content = |name: &String| !QUESTIONS.contains(&name.as_str());
+    let types: std::collections::BTreeSet<_> = types.into_iter().filter(is_content).collect();
     types.into_iter().collect()
 }
 
