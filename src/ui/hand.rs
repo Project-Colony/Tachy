@@ -162,6 +162,18 @@ impl<Message> Hand<'_, Message> {
         let under = state.under.map(|(card, _)| card);
         let keys: HashSet<u64> = self.leaves.iter().map(|leaf| leaf.key).collect();
         state.spots.retain(|key, _| keys.contains(key));
+        // One that comes before the others pushes them, or it would stand under
+        // the first of them until that one has made room.
+        if let [first, second, ..] = self.leaves.as_slice()
+            && let Some(second) = state.spots.get(&second.key).copied()
+        {
+            state.spots.entry(first.key).or_insert(Spot {
+                left: second.left - plan.left(1),
+                risen: 0.0,
+                hover: 0.0,
+                below: 0.0,
+            });
+        }
         for (index, leaf) in self.leaves.iter().enumerate() {
             let as_part = |yes: bool| f32::from(u8::from(yes));
             let risen = as_part(index == plan.chosen());
@@ -396,5 +408,56 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Hand<'_, Message> {
 impl<'a, Message: Clone + 'a> From<Hand<'a, Message>> for Element<'a, Message> {
     fn from(hand: Hand<'a, Message>) -> Self {
         Self::new(hand)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::demo::with_globals;
+
+    #[test]
+    fn one_that_comes_first_never_covers_the_next() {
+        with_globals(|| {
+            let look = Look::current(560.0);
+            let leaf = |key, face| Leaf {
+                key,
+                number: None,
+                pinned: None,
+                face,
+                note: String::new(),
+                long_note: String::new(),
+            };
+            let cards = || [1, 2, 3].map(|key| leaf(key, faces::Face::Text("a")));
+            let area = Rectangle::with_size(Size::new(1160.0, 222.0));
+            let mut state = State::default();
+            let mut now = Instant::now();
+            let mut frame = |hand: &Hand<'_, ()>, state: &mut State| {
+                now += Duration::from_millis(16);
+                hand.advance(state, &hand.plan(area.size()), now)
+            };
+            let before = Hand::new(&look, cards().into(), 1, |_| ());
+            while frame(&before, &mut state) {}
+
+            let outline = leaf(9, faces::Face::Ghost(None));
+            let leaves = [outline].into_iter().chain(cards()).collect();
+            let after = Hand::new(&look, leaves, 2, |_| ());
+            let plan = after.plan(area.size());
+            let mut frames = 0;
+            loop {
+                let moves = frame(&after, &mut state);
+                let bounds = |index: usize| {
+                    let pose = state.pose(&plan, index, &after.leaves[index], area);
+                    pose.unwrap().bounds
+                };
+                let (outline, first) = (bounds(0), bounds(1));
+                assert!(outline.x + outline.width <= first.x, "frame {frames}");
+                frames += 1;
+                if !moves {
+                    break;
+                }
+            }
+            assert!(frames > 5, "it moves");
+        });
     }
 }
