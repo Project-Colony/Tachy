@@ -59,9 +59,10 @@ it too.
 | Enter | put the raised card on the clipboard and close |
 | Shift+Enter | the same, then paste it in the window below (Hyprland only) |
 | Ctrl+Enter | copy the text without its formatting. Ctrl+Shift+Enter pastes it that way |
-| Shift+Left, Shift+Right | lift the raised card and the next one, to take them together. Going back puts them back |
-| Ctrl+Space, Ctrl+click | lift one card, or put it back |
-| Ctrl+J | join the lifted texts another way |
+| Shift+Left, Shift+Right | select the raised card and the next one, to take them together. Going back takes them out |
+| Ctrl+Space, Ctrl+click | select one card, or take it out of the selection |
+| Ctrl+J | separate the selected texts differently |
+| Ctrl+N | paste the next card of the pile |
 | 1 to 9 | take that card. The place of the key counts, so an AZERTY keyboard needs no Shift |
 | Alt+1 to Alt+9 | the same during a search |
 | Ctrl+F | write the next key in the search, even a digit |
@@ -73,14 +74,14 @@ it too.
 | Ctrl+A | annotate a picture in Photogenic |
 | Ctrl+D | send to another device with Tetrapod |
 | Ctrl+R | show copied files in the file manager |
-| Ctrl+P | pin the raised card or the lifted ones, or unpin them |
+| Ctrl+P | pin the raised card or the selected ones, or unpin them |
 | Ctrl+Shift+Left, Ctrl+Shift+Right | move a pinned card among the others |
 | F2 | name the raised card. Seen from close, a card has buttons for its name and its place |
-| Shift+Delete | delete the raised card or the lifted ones; a pinned card asks for the keys twice |
+| Shift+Delete | delete the raised card or the selected ones; a pinned card asks for the keys twice |
 | Ctrl+Z | bring back what was deleted last, for 10 seconds |
 | Ctrl+H | erase the last minutes for good |
 | Ctrl+, | open Preferences, as a click on the program's name does |
-| Escape | put the card back, then end the search, then put down the lifted cards, then close |
+| Escape | put the card back, then end the search, then clear the selection, then close |
 
 The hand opens on the second card, because the first one is what a paste gives
 already. It needs the `wlr-layer-shell` protocol to stand over the windows.
@@ -122,16 +123,20 @@ over a file that exists.
 
 ### Several cards at once
 
-![Three lifted cards, numbered in the order in which they were chosen](assets/screenshots/lifted.png)
+![Three selected cards, numbered in the order in which they were chosen](assets/screenshots/lifted.png)
 
-Lifted cards stand out and carry the order in which you chose them. A search
-hides some of them without putting them down. Enter then takes them all:
+Selected cards stand out and carry the order in which you chose them. A search
+hides some of them and keeps them selected. Enter then takes them all:
 
 - Texts, links and colours become one text, which has a card of its own. Ctrl+J
   changes what stands between them: a new line, a space, a comma or a tab. Tachy
   remembers the choice. The fifth choice keeps them apart and makes a pile.
 - Lists of files become one list. Files that are gone are counted and left out.
-- Anything else, two pictures for example, becomes a pile.
+- Anything else, two pictures for example, becomes a pile. The first card goes on the
+  clipboard and the others wait. If a pile is open already, they all join it.
+
+While a card outside the selection is seen from close, its buttons and their keys act
+on that card alone.
 
 ### A pile, to paste one by one
 
@@ -141,10 +146,15 @@ hides some of them without putting them down. Enter then takes them all:
 included. `tachy next` pastes the next one in the window that has the keyboard. It
 is made for a form with several fields: copy five times, then paste five times.
 Preferences show the lines that bind both commands to Super+Ctrl+B and
-Super+Ctrl+N.
+Super+Ctrl+N. Without them, Ctrl+N in the hand pastes the next card.
+`tachy next --plain` leaves the formatting out, and so does a pile made with
+Ctrl+Enter.
 
-A tab at the bottom of the screen shows the next card and how many are left. It takes
-neither the keyboard nor clicks. It also counts the copies that could not join the
+When you press `next` several times in a row, each card waits until the window has
+read the one before, for 4 seconds at most.
+
+A tab at the bottom of the screen shows the next card, the keys that paste it and how
+many are left. It takes neither the keyboard nor clicks. It also counts the copies that could not join the
 pile, such as a secret. The tab needs `wlr-layer-shell`, as the hand does.
 
 If the window closes before the card is there, the pile does not move on. `tachy
@@ -289,7 +299,7 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
 | `tachy show ID` | write what a card holds, byte for byte; a terminal gets a text without its control characters |
 | `tachy take ID` | put a card on the clipboard. `--plain` leaves the formatting of the text out |
 | `tachy collect`, `tachy collect --stop` | open a pile that every copy joins, or end it |
-| `tachy next` | paste the next card of the pile |
+| `tachy next`, `tachy next --plain` | paste the next card of the pile, with or without its formatting |
 | `tachy back` | go one step back in the pile |
 | `tachy clear` | delete everything but the pinned cards. The clipboard keeps its copy if another program made it |
 | `tachy forget 15m` | erase what was copied in that time, and the clipboard if its copy is of that time. `--pins` takes the pinned cards of that time too. Without the daemon the clipboard stays as it is, and the answer says so |
@@ -418,10 +428,10 @@ device that you choose there.
 | The program that had the keyboard when you copied | stored on this computer | with the card, on Hyprland only: its name and the class of its window, never its title |
 | The page of a browser | stored on this computer | with the card, when the browser gives it: its full address, and the words of a copied link. The card shows it from close, and your browser opens it when you press Ctrl+O |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
-| A pause, whether the shortcut is known, how long the last 20 openings took | stored on this computer | three small files named `paused`, `shortcut` and `openings` in the data folder |
+| A pause, whether you know the shortcuts and the selection of several cards, how long the last 20 openings took | stored on this computer | small files named `paused`, `shortcut`, `next-shortcut`, `several` and `openings` in the data folder |
 | Why the present copy must not be read | stored in memory | `$XDG_RUNTIME_DIR/tachy/left-out`, until the next copy: one word such as `"skipped"` |
 | A pile | stored in memory | `$XDG_RUNTIME_DIR/tachy/pile`, until it ends: the numbers of its cards |
-| A text or a picture that you send with Tetrapod | stored in memory | a file in `$XDG_RUNTIME_DIR/tachy/outbox` that only you can read. It is removed when Tetrapod ends, or after an hour when Tetrapod was running already, or when you clear or forget cards |
+| A text or a picture that you send with Tetrapod | stored in memory | a file in `$XDG_RUNTIME_DIR/tachy/outbox` that only you can read. It is removed when Tetrapod ends, or after an hour when Tetrapod was running already (by the daemon, or by the next hand that closes when no daemon runs), or when you clear or forget cards |
 | A card that you save | stored on this computer | in the `Tachy` folder of your pictures or documents, until you delete it |
 | The service | stored on this computer | `~/.config/systemd/user/tachy.service`, written when you start it from Tachy and removed when you turn it off |
 | Logs | stored on this computer | `tachy.log` and `daemon.log` in the data folder: the version, then warnings and errors. What you copy is never written there. Each launch starts its file over |
