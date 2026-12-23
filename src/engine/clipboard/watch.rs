@@ -34,6 +34,8 @@ const HTML: u64 = 64 * 1024;
 /// Before an empty copy is read once more. XWayland can deliver nothing at
 /// first.
 const SECOND_TRY: Duration = Duration::from_millis(100);
+/// For the thread that listens to take what the desktop has told it.
+const MOMENT: Duration = Duration::from_millis(30);
 /// For the desktop to say once more what it offers.
 const PATIENCE: Duration = Duration::from_secs(2);
 
@@ -47,6 +49,8 @@ pub struct Shared {
     pub never_kept: Mutex<Vec<String>>,
     /// The number of the last copy.
     newest: AtomicU64,
+    /// The types that are on the clipboard since the last thing that was heard.
+    heard: Mutex<Vec<String>>,
 }
 
 impl Shared {
@@ -57,7 +61,30 @@ impl Shared {
     /// The number of the last copy that this thread heard of. The daemon can hear of
     /// it a little later.
     pub fn newest(&self) -> Ticket {
-        self.newest.load(Ordering::Relaxed)
+        self.newest.load(Ordering::Acquire)
+    }
+
+    fn hear(&self, types: &[String]) {
+        *self.heard.lock().unwrap_or_else(PoisonError::into_inner) = types.to_vec();
+    }
+
+    /// Waits until the thread that listens has heard of the present copy, for
+    /// whoever erases what was copied until now. A busy computer can hold it back.
+    pub fn catch_up(&self) {
+        // The desktop tells its programs in order, so this answer comes last.
+        let Some(present) = super::offered() else {
+            return;
+        };
+        let start = Instant::now();
+        // Another copy of the same types looks the same: it has this moment.
+        thread::sleep(MOMENT);
+        let is_behind = || {
+            let heard = self.heard.lock();
+            *heard.unwrap_or_else(PoisonError::into_inner) != present
+        };
+        while is_behind() && start.elapsed() < PATIENCE {
+            thread::sleep(MOMENT / 10);
+        }
     }
 
     /// Whether this copy is left out. One copy is enough to end a
@@ -170,6 +197,7 @@ fn follow(
                 mime_types, offer, ..
             })) => (mime_types, offer),
             Ok(Some(ClipboardEvent::Cleared { .. })) => {
+                shared.hear(&[]);
                 report(Watched::Emptied(Instant::now()));
                 continue;
             }
@@ -188,10 +216,12 @@ fn follow(
             });
         };
         if let Choice::Own(number) = choice {
+            shared.hear(&types);
             tell(Watch::Own(number));
             continue;
         }
-        shared.newest.store(ticket, Ordering::Relaxed);
+        shared.newest.store(ticket, Ordering::Release);
+        shared.hear(&types);
         let is_first = ticket == 1;
         let left_out = left_out.filter(|_| is_first).cloned();
         let refusal = shared.refusal(is_first).or(left_out);

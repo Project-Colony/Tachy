@@ -346,8 +346,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("act_open_link", "Ouvrir le lien (Ctrl+O)"),
     ("act_open_page", "Ouvrir sa page (Ctrl+O)"),
     ("act_name", "Nommer (F2)"),
-    ("act_pin_left", "Vers la gauche (Ctrl+Maj+Gauche)"),
-    ("act_pin_right", "Vers la droite (Ctrl+Maj+Droite)"),
+    ("act_pin_left", "Vers la gauche"),
+    ("act_pin_right", "Vers la droite"),
     ("edit_title", "Modifier le texte"),
     ("edit_keep", "En faire une carte (Ctrl+Entrée)"),
     ("edit_undo", "Annuler (Ctrl+Z)"),
@@ -421,10 +421,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "state_taken_back",
         "La dernière copie, retirée par son programme, sera effacée dans {left} s.",
     ),
-    (
-        "state_deleted",
-        "Carte supprimée, effacée pour de bon dans {left} s. Ctrl+H en efface plusieurs.",
-    ),
+    ("state_deleted", "Carte supprimée, effacée dans {left} s."),
     (
         "state_not_moved",
         "L’historique n’a pas pu changer de place. {reason}",
@@ -434,6 +431,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Tachy ne suit plus le presse-papiers. Redémarrez son service.",
     ),
     ("state_restarting", "Redémarrage…"),
+    ("state_deleted_more", "Ctrl+H en efface plusieurs."),
     ("working_forget", "Effacement en cours…"),
     ("working_move", "L’historique change de place…"),
     (

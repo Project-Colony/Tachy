@@ -212,6 +212,37 @@ fn a_deleted_card_can_come_back_and_rises_then() {
     });
 }
 
+/// The last chance to bring a card back cannot be left out for want of room.
+#[test]
+fn the_button_that_brings_a_card_back_is_on_every_screen() {
+    use crate::i18n::{Locale, set_locale};
+    with_globals(|| {
+        for locale in [Locale::Fr, Locale::En] {
+            for (width, height) in [(380.0, 300.0), (700.0, 420.0), (1160.0, 560.0)] {
+                set_locale(locale);
+                let deleted = |deleted| {
+                    status(Status {
+                        on_clipboard: Some(id(1)),
+                        deleted,
+                        last: refused_copy(NotKept::Secret),
+                        ..Status::default()
+                    })
+                };
+                let hidden = HiddenCard {
+                    card: id(9),
+                    until: history::now() + 8,
+                };
+                let count = |last: Message| {
+                    let hand = with(app(demo::hand()), [last]);
+                    Driver::new(hand, width, height).stops().len()
+                };
+                assert_eq!(count(deleted(None)), 1, "the name alone");
+                assert_eq!(count(deleted(Some(hidden))), 2, "{locale:?}, {width}");
+            }
+        }
+    });
+}
+
 fn forgetting(cards: Vec<Card>) -> Driver {
     let mut driver = on_screen(app(cards));
     control(&mut driver, "h", Code::KeyH);

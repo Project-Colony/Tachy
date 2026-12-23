@@ -30,9 +30,6 @@ const FAREWELL: Duration = Duration::from_secs(2);
 const PREPARING: Duration = Duration::from_secs(5);
 /// For the desktop to show an offer of Tachy.
 const OFFERING: Duration = Duration::from_secs(1);
-/// For the thread that listens to hear of a copy made just before a request that
-/// erases it.
-const LAST_COPY: Duration = Duration::from_millis(30);
 /// Between two tries to take the cards in memory to a disk that refuses them, in
 /// seconds.
 const NEXT_TRY: i64 = 30;
@@ -589,7 +586,7 @@ impl Keeper {
     /// could still come back, what is arriving, and the clipboard if its copy is
     /// from then. The clipboard goes first: many cards take seconds.
     fn forget(&mut self, since: Option<i64>, with_pins: bool) -> Result<Forgot, Refusal> {
-        thread::sleep(LAST_COPY);
+        self.shared.catch_up();
         let clipboard = self.is_clipboard_from(since, with_pins)?;
         self.forget_what_arrives();
         if clipboard {
@@ -659,7 +656,7 @@ impl Keeper {
     }
 
     fn clear(&mut self) -> Result<(), Refusal> {
-        thread::sleep(LAST_COPY);
+        self.shared.catch_up();
         self.forget_what_arrives();
         self.with_history(|history| history.forget(None, false))?;
         self.status.overdue = None;

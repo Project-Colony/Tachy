@@ -134,10 +134,13 @@ fn label(answer: Answer, is_short: bool) -> &'static str {
 impl Header {
     pub fn new(app: &App, look: &Look, width: f32) -> Self {
         let mut notice = app.state_line();
-        let is_hint = notice.tone == Tone::Quiet && app.notice.is_none();
+        // These two have a button that is wanted now, and nowhere else.
+        let is_wanted = matches!(notice.action, Some(("edit_undo" | "forget_close", _)));
+        let is_hint = notice.tone == Tone::Quiet && app.notice.is_none() && !is_wanted;
         if is_hint && !app.page.open && width < look.px(plan::NARROW) {
             notice = app.why_absent().unwrap_or(notice);
         }
+        let is_hint = is_hint && notice.tone == Tone::Quiet;
         let margin = look.px(MARGIN).min(width * 0.05);
         let room = width - 2.0 * margin;
         let long = |content: &str, font, size| {
@@ -148,8 +151,16 @@ impl Header {
         let button = notice.action.as_ref().map_or(0.0, |(label, _)| {
             long(t(label), look.typo.bold, 12.0) + look.px(32.0 + 12.0)
         });
-        let state = long(&notice.words, look.typo.regular, STATE) + button + look.px(20.0);
+        let state_of = |words: &str| long(words, look.typo.regular, STATE) + button + look.px(20.0);
         let rest = (room - name).max(1.0);
+        if matches!(notice.action, Some(("edit_undo", _))) && !app.page.open {
+            // Whoever deletes a password may have copied more of them.
+            let more = format!("{} {}", notice.words, t("state_deleted_more"));
+            if rest - state_of(&more) >= look.px(NARROWEST_SEARCH) {
+                notice.words = more;
+            }
+        }
+        let state = state_of(&notice.words);
         let forgetting = app.forgetting.as_ref().filter(|_| !app.page.open);
         let answers =
             forgetting.map(|forgetting| Answers::new(forgetting, look, rest - look.px(GAP), room));
@@ -163,7 +174,7 @@ impl Header {
 
         let is_below = rest - state < least;
         // A hint that does not fit is left out. The rest is always said.
-        if is_below && notice.tone == Tone::Quiet && app.notice.is_none() {
+        if is_below && is_hint {
             notice.words.clear();
             notice.action = None;
             return Self {
