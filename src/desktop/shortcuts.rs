@@ -4,8 +4,55 @@
 use colony_ui::paths::locate;
 use std::path::Path;
 
-/// The keys that the line binds, free on the desktops looked at.
-pub const KEYS: &str = "Super+Shift+V";
+/// What Tachy proposes a shortcut for. The keys are free on the desktops looked
+/// at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    /// Opens the hand and closes it.
+    Toggle,
+    Skip,
+    /// For ten minutes.
+    Pause,
+    /// Every copy joins a pile.
+    Collect,
+    /// Pastes the next card of it.
+    Next,
+}
+
+impl Shortcut {
+    /// Held with Super.
+    fn modifier(self) -> &'static str {
+        match self {
+            Self::Toggle => "Shift",
+            Self::Skip | Self::Collect | Self::Next => "Ctrl",
+            Self::Pause => "Alt",
+        }
+    }
+
+    fn key(self) -> char {
+        match self {
+            Self::Toggle | Self::Skip | Self::Pause => 'V',
+            Self::Collect => 'B',
+            Self::Next => 'N',
+        }
+    }
+
+    fn arguments(self) -> &'static [&'static str] {
+        match self {
+            Self::Toggle => &["toggle"],
+            // A shortcut has no terminal to say what became of it.
+            Self::Skip => &["skip", "--notify"],
+            Self::Pause => &["pause", "10m", "--notify"],
+            Self::Collect => &["collect", "--notify"],
+            Self::Next => &["next", "--notify"],
+        }
+    }
+
+    pub fn keys(self) -> String {
+        format!("Super+{}+{}", self.modifier(), self.key())
+    }
+}
+
 /// The name of the surface of the hand, for the rules of a desktop.
 pub const NAMESPACE: &str = "tachy";
 
@@ -56,27 +103,34 @@ impl Desktop {
         }
     }
 
-    /// What opens and closes the hand: a line for the file, or the command
-    /// alone.
-    pub fn toggle(self, program: &Path) -> String {
-        let command = format!("{} toggle", word(program));
+    /// What binds the keys: a line for the file, or the command alone.
+    pub fn bind(self, shortcut: Shortcut, program: &Path) -> String {
+        let command = format!("{} {}", word(program), shortcut.arguments().join(" "));
+        let (modifier, key) = (shortcut.modifier(), shortcut.key());
         match self {
             Self::HyprlandLua => format!(
-                "hl.bind(\"SUPER + SHIFT + V\", hl.dsp.exec_cmd(\"{}\"))",
+                "hl.bind(\"SUPER + {} + {key}\", hl.dsp.exec_cmd(\"{}\"))",
+                modifier.to_uppercase(),
                 in_text(&command)
             ),
             // "#" starts a comment there, even inside a command.
-            Self::HyprlandConf => {
+            Self::HyprlandConf => format!(
+                "bind = SUPER {}, {key}, exec, {}",
+                modifier.to_uppercase(),
+                command.replace('#', "##")
+            ),
+            Self::Sway => {
+                let key = key.to_ascii_lowercase();
+                format!("bindsym Mod4+{modifier}+{key} exec {command}")
+            }
+            Self::Niri => {
+                let words = shortcut.arguments().iter();
                 format!(
-                    "bind = SUPER SHIFT, V, exec, {}",
-                    command.replace('#', "##")
+                    "Mod+{modifier}+{key} {{ spawn \"{}\"{}; }}",
+                    in_text(&program.to_string_lossy()),
+                    words.map(|it| format!(" \"{it}\"")).collect::<String>()
                 )
             }
-            Self::Sway => format!("bindsym Mod4+Shift+v exec {command}"),
-            Self::Niri => format!(
-                "Mod+Shift+V {{ spawn \"{}\" \"toggle\"; }}",
-                in_text(&program.to_string_lossy())
-            ),
             Self::Other => command,
         }
     }
@@ -145,13 +199,33 @@ mod tests {
     fn each_desktop_gets_its_own_lines() {
         let program = Path::new("/apps/tachy");
         assert_eq!(
-            ALL.map(|desktop| desktop.toggle(program)),
+            ALL.map(|desktop| desktop.bind(Shortcut::Toggle, program)),
             [
                 "hl.bind(\"SUPER + SHIFT + V\", hl.dsp.exec_cmd(\"/apps/tachy toggle\"))",
                 "bind = SUPER SHIFT, V, exec, /apps/tachy toggle",
                 "bindsym Mod4+Shift+v exec /apps/tachy toggle",
                 "Mod+Shift+V { spawn \"/apps/tachy\" \"toggle\"; }",
                 "/apps/tachy toggle",
+            ]
+        );
+        assert_eq!(
+            ALL.map(|desktop| desktop.bind(Shortcut::Pause, program)),
+            [
+                "hl.bind(\"SUPER + ALT + V\", hl.dsp.exec_cmd(\"/apps/tachy pause 10m --notify\"))",
+                "bind = SUPER ALT, V, exec, /apps/tachy pause 10m --notify",
+                "bindsym Mod4+Alt+v exec /apps/tachy pause 10m --notify",
+                "Mod+Alt+V { spawn \"/apps/tachy\" \"pause\" \"10m\" \"--notify\"; }",
+                "/apps/tachy pause 10m --notify",
+            ]
+        );
+        assert_eq!(
+            ALL.map(|desktop| desktop.bind(Shortcut::Next, program)),
+            [
+                "hl.bind(\"SUPER + CTRL + N\", hl.dsp.exec_cmd(\"/apps/tachy next --notify\"))",
+                "bind = SUPER CTRL, N, exec, /apps/tachy next --notify",
+                "bindsym Mod4+Ctrl+n exec /apps/tachy next --notify",
+                "Mod+Ctrl+N { spawn \"/apps/tachy\" \"next\" \"--notify\"; }",
+                "/apps/tachy next --notify",
             ]
         );
         assert_eq!(
@@ -168,7 +242,8 @@ mod tests {
 
     #[test]
     fn a_folder_with_spaces_and_quotes_is_still_one_word() {
-        let line = Desktop::HyprlandLua.toggle(Path::new("/home/ada/L'app \"une\"/tachy"));
+        let program = Path::new("/home/ada/L'app \"une\"/tachy");
+        let line = Desktop::HyprlandLua.bind(Shortcut::Toggle, program);
         assert!(line.contains(r#"exec_cmd("'/home/ada/L'\\''app \"une\"/tachy' toggle")"#));
         let line = Desktop::HyprlandConf.start(Path::new("/a #1/tachy"));
         assert_eq!(line, "exec-once = '/a ##1/tachy' daemon");

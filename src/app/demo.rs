@@ -1,21 +1,29 @@
 //! Invented cards for the tests: the hand of the design, and what does not fit
 //! in it.
 
+use super::close_up::Content;
 use super::deck::{Detail, Small};
 use super::{App, Message, Setup, SharedEnding, Surface};
 use crate::desktop::shortcuts::Desktop;
 use crate::engine::card::Source;
-use crate::engine::control::Status;
-use crate::engine::search::Index;
+use crate::engine::change::Change;
+use crate::engine::control::{Became, LastCopy, NotKept, Status};
+use crate::engine::files::{Seen, State};
+use crate::engine::page::Page;
+use crate::engine::programs::Program;
+use crate::engine::search::{Index, Words};
 use crate::engine::service::State as Service;
 use crate::engine::{Card, CardId, Face, Places, history, recognise};
 use crate::i18n::{Locale, set_locale};
 use crate::preferences::Prefs;
+use crate::ui::paper::Paper;
+use crate::ui::zoom::Whole;
 use iced::Size;
 use iced::advanced::graphics::text::font_system;
 use iced::widget::image::Handle;
+use image::RgbaImage;
 use std::borrow::Cow;
-use std::sync::{Mutex, Once, PoisonError};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 
 /// Over the screen of the design.
 pub const OVERLAY: Surface = Surface::Overlay(Size::new(1160.0, 560.0));
@@ -49,16 +57,41 @@ pub fn id(number: i64) -> CardId {
 
 /// A card copied `ago` seconds ago.
 pub fn card(number: i64, ago: i64, source: Option<&str>, face: Face) -> Card {
+    let bytes = match &face {
+        Face::Text { cut: true, .. } => POEM.len() * 40,
+        Face::Text { start, .. } => start.len(),
+        Face::Colour { text, .. } => text.len(),
+        Face::Link { host, path } => "https://".len() + host.len() + 1 + path.len(),
+        Face::Picture { size, .. } => size.map_or(4000, |(width, height)| {
+            // What a PNG of such a picture takes.
+            300 + width as usize * height as usize / 6
+        }),
+        Face::Files { count, .. } => 60 * count,
+    };
     Card {
         id: id(number),
         copied_at: history::now() - ago,
         pinned: false,
-        bytes: 1000,
+        place: number,
+        name: None,
+        bytes: bytes as u64,
         source: source.map(|name| Source {
             name: name.into(),
             class: name.into(),
         }),
+        page: None,
+        is_formatted: false,
         face,
+    }
+}
+
+/// One that can go on the list of those never kept.
+pub fn program(name: &str) -> Program {
+    let class = name.to_lowercase();
+    Program {
+        name: name.into(),
+        classes: vec![class.clone()],
+        class,
     }
 }
 
@@ -82,7 +115,39 @@ pub fn picture(number: i64, name: Option<&str>) -> Card {
 pub fn index(texts: &[&str]) -> Index {
     let mut index = Index::default();
     for (number, text) in texts.iter().enumerate() {
-        index.add(id(number as i64), text);
+        let words = Words {
+            content: text,
+            ..Words::default()
+        };
+        index.add(id(number as i64), &words);
+    }
+    index
+}
+
+/// What the engine reads of these cards.
+pub fn index_of(cards: &[Card]) -> Index {
+    let mut index = Index::default();
+    for card in cards {
+        let content = match &card.face {
+            Face::Text { start, .. } => start.clone(),
+            Face::Link { host, path } => format!("https://{host}/{path}?ref=accueil"),
+            Face::Colour { text, .. } => text.clone(),
+            Face::Picture { name, .. } => name.clone().unwrap_or_default(),
+            Face::Files { count, first } => std::iter::once(first.clone())
+                .chain((2..=*count).map(|number| format!("photo-{number:02}.jpg")))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        let page = card.page.clone().unwrap_or_default();
+        let words = Words {
+            content: &content,
+            is_cut: false,
+            name: card.name.as_deref().unwrap_or_default(),
+            title: page.title.as_deref().unwrap_or_default(),
+            address: page.address.as_deref().unwrap_or_default(),
+            source: card.source.as_ref().map_or("", |source| &source.name),
+        };
+        index.add(card.id, &words);
     }
     index
 }
@@ -115,7 +180,15 @@ pub fn hand() -> Vec<Card> {
     ]
 }
 
-const POEM: &str = "La cigale, ayant chanté\ntout l’été,\nse trouva fort dépourvue\nquand la bise fut venue.\nPas un seul petit morceau\nde mouche ou de vermisseau.\nElle alla crier famine\nchez la fourmi sa voisine,\nla priant de lui prêter\nquelque grain pour subsister";
+/// The last copy, a moment ago, without a card.
+pub fn refused_copy(reason: NotKept) -> Option<LastCopy> {
+    Some(LastCopy {
+        at: history::now(),
+        became: Became::Refused(reason),
+    })
+}
+
+const POEM: &str = "La cigale, ayant chanté\ntout l’été,\nse trouva fort dépourvue\nquand la bise fut venue.\nPas un seul petit morceau\nde mouche ou de vermisseau.\nElle alla crier famine\nchez la fourmi sa voisine,\nla priant de lui prêter\nquelque grain pour subsister.\n\n";
 const CODE: &str = "fn main() -> ExitCode {\n    i18n::set_locale(system_locale());\n    if let Some(code) = cli::answer() {\n        return code;\n    }\n    open::hand()\n}\n";
 
 /// Everything that a hand can hold, and what is too long for it.
@@ -176,7 +249,36 @@ pub fn full_hand() -> Vec<Card> {
     ]);
     cards[1].pinned = true;
     cards[6].pinned = true;
+    cards[8].page = Some(Page {
+        address: Some("https://example.org/sommaire".into()),
+        title: Some("Les pages très longues, chapitre premier".into()),
+    });
+    cards[11].page = Some(Page {
+        address: Some("https://project-colony.example.org/galerie/2026".into()),
+        title: None,
+    });
     cards
+}
+
+/// The cards of the design after pinned ones, some of which have a name.
+pub fn pinned_hand() -> Vec<Card> {
+    let texts = [
+        ("Adresse du bureau", "12 rue des Lilas\n69003 Lyon"),
+        ("", "https://doc.rust-lang.org/std"),
+        ("Bleu des titres", "#2c4a6e"),
+        ("", "cargo clippy --all-targets -- -D warnings"),
+        (
+            "Formule de fin",
+            "Je reste à votre disposition pour toute question.",
+        ),
+    ];
+    let pins = (100..).zip(texts).map(|(number, (name, text))| Card {
+        pinned: true,
+        name: (!name.is_empty()).then(|| name.to_string()),
+        copied_at: history::now() - 86_400 * (110 - number),
+        ..self::text(number, text)
+    });
+    hand().into_iter().chain(pins).collect()
 }
 
 /// The mountains of the design, in the shape of a small picture.
@@ -241,6 +343,51 @@ pub fn details(cards: &[Card]) -> Vec<(CardId, Detail)> {
     found.collect()
 }
 
+/// What the engine reads of a card that is seen from close.
+pub fn whole(card: &Card) -> Content {
+    let text = match &card.face {
+        Face::Picture { size: None, .. } => return Content::NoPicture,
+        Face::Picture {
+            size: Some((width, height)),
+            ..
+        } => {
+            let small = mountains(*width, *height);
+            let Handle::Rgba { pixels, .. } = small.picture else {
+                unreachable!("made of pixels");
+            };
+            let pixels = RgbaImage::from_raw(*width, *height, pixels.to_vec()).unwrap();
+            return Content::Picture(Whole::WithOpacity(Arc::new(pixels)));
+        }
+        Face::Files { count, first } => {
+            let names = (2..=*count).map(|number| format!("photo-{number:02}.jpg"));
+            let file = |(number, name): (usize, String)| Seen {
+                name,
+                folder: "~/Images/Voyages".into(),
+                state: match number {
+                    2 | 5 => State::Gone,
+                    4 => State::Folder,
+                    number => State::File(1_234_567 * number as u64 + 900),
+                },
+            };
+            let names = std::iter::once(first.clone()).chain(names);
+            return Content::Files(names.enumerate().map(file).collect());
+        }
+        Face::Text { cut: true, .. } => POEM.repeat(40),
+        Face::Text { start, .. } => start.clone(),
+        Face::Link { host, path } => format!("https://{host}/{path}?id=4&utm_source=lettre"),
+        Face::Colour { text, .. } => text.clone(),
+    };
+    Content::Text {
+        paper: Arc::new(Paper::new(&text)),
+        first: 0,
+        changes: Change::ALL
+            .into_iter()
+            .filter(|change| change.of(&text).is_some())
+            .collect(),
+        text: text.into(),
+    }
+}
+
 /// The hand before anything was read.
 pub fn opening(surface: Surface) -> App {
     let setup = Setup {
@@ -250,6 +397,7 @@ pub fn opening(surface: Surface) -> App {
         can_paste: surface == OVERLAY,
         by_shortcut: false,
         ending: SharedEnding::default(),
+        started: None,
     };
     App {
         desktop: Desktop::HyprlandLua,
@@ -261,6 +409,7 @@ pub fn opening(surface: Surface) -> App {
 /// The hand with cards and a daemon that runs, over the screen.
 pub fn app(cards: Vec<Card>) -> App {
     let status = Status {
+        version: env!("CARGO_PKG_VERSION").into(),
         on_clipboard: cards.first().map(|card| card.id),
         ..Status::default()
     };

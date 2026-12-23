@@ -6,19 +6,21 @@
 
 mod keeper;
 
+use super::card::CardId;
 use super::clipboard::{self, Shared, Support, Watched};
-use super::control::{self, Answer, Refusal, Request};
-use super::history::{self, History, StorageProblem};
+use super::control::{self, Answer, NotKept, Refusal, Request, Status};
+use super::history::{self, History, Home, StorageProblem};
+use super::hyprland;
+use super::left_out;
 use super::lock::{self, Lock};
+use super::outbox;
 use super::places::{Places, create_private_file, create_private_folder_of};
 use super::settings::Settings;
 use keeper::Keeper;
 use std::fs::{File, TryLockError};
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel, sync_channel};
-use std::time::Duration;
 
 /// Why the daemon stops.
 #[derive(Debug)]
@@ -50,7 +52,7 @@ impl Stop {
 
 /// What the threads send to the keeper.
 enum Event {
-    Watched(Watched),
+    Watched(Box<Watched>),
     Lock(Lock),
     Asked(Request, Asker),
     /// The clipboard became empty, and it is known by now whether its copy
@@ -59,6 +61,19 @@ enum Event {
         ticket: u64,
         comes_back: bool,
     },
+    /// What the offer of this number holds is ready.
+    Prepared {
+        number: u64,
+        offer: clipboard::Prepared,
+    },
+    /// A card of the pile was pasted, or could not be.
+    Dealt {
+        card: CardId,
+        result: Result<(), Refusal>,
+        asker: Asker,
+    },
+    /// The window has read it, so that another card can take its place.
+    Taken,
 }
 
 /// Whoever waits for an answer.
@@ -76,12 +91,11 @@ pub fn run(places: &Places, read_settings: ReadSettings) -> Stop {
 
 fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
     let _alone = be_alone(places)?;
-    let history = History::open(places).map_err(Stop::Storage)?;
+    // Where a first history begins. When nobody can tell, not on the disk.
+    let wanted = read_settings().map_or(Home::Memory, |settings| settings.home());
+    let history = History::open(places, wanted).map_err(Stop::Storage)?;
     let server = control::listen(places).map_err(Stop::Session)?;
-    let shared = Arc::new(Shared {
-        paused: AtomicBool::new(false),
-        item_bytes: AtomicU64::new(0),
-    });
+    let shared = Arc::new(Shared::default());
     let (sender, receiver) = channel();
     // Before the watch starts: it has to know the pause and the limits.
     let mut keeper = Keeper::new(
@@ -93,8 +107,8 @@ fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
     );
 
     let events = sender.clone();
-    clipboard::start(shared, move |watched| {
-        let _ = events.send(Event::Watched(watched));
+    clipboard::start(shared, keeper.left_out(), move |watched| {
+        let _ = events.send(Event::Watched(Box::new(watched)));
     })
     .map_err(|support| match support {
         Support::NotOffered => Stop::NotOffered,
@@ -104,6 +118,7 @@ fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
     lock::watch(move |lock| {
         let _ = events.send(Event::Lock(lock));
     });
+    keeper.follows_through(clipboard::protocol());
     server.answer_with(move |request| pass_on(&sender, request));
     tracing::info!("following the clipboard");
 
@@ -114,7 +129,10 @@ fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
             Err(RecvTimeoutError::Disconnected) => unreachable!("the keeper holds a sender"),
         };
         match event {
-            Some(Event::Watched(Watched::Ended(reason))) => return Ok(Stop::DesktopGone(reason)),
+            Some(Event::Watched(watched)) => match *watched {
+                Watched::Ended(reason) => return Ok(Stop::DesktopGone(reason)),
+                watched => keeper.hear(watched),
+            },
             Some(event) => keeper.take_in(event),
             None => {}
         }
@@ -134,24 +152,34 @@ fn be_alone(places: &Places) -> Result<File, Stop> {
     Ok(file)
 }
 
-/// What [`Request::Clear`] does, when no daemon is there to do it.
-pub fn clear_without_daemon(places: &Places) -> Result<(), Stop> {
+/// What [`Request::Forget`] does, when no daemon is there to do it. Nobody knows
+/// how old the copy on the clipboard is then, so it stays. How many cards went.
+pub fn forget_without_daemon(
+    places: &Places,
+    since: Option<i64>,
+    with_pins: bool,
+) -> Result<usize, Stop> {
     let _alone = be_alone(places)?;
-    // A damaged one is opened below, which mends it.
-    if matches!(History::read(places), Ok(None)) {
-        return Ok(());
-    }
-    let mut history = History::open(places).map_err(Stop::Storage)?;
-    history.clear().map_err(Stop::Storage)
+    outbox::clean(places, true);
+    let count = History::forget_closed(places, since, with_pins).map_err(Stop::Storage)?;
+    // The next daemon would find the last copy where it was.
+    left_out::write(places, Some(&NotKept::Deleted));
+    Ok(count)
 }
 
 /// Brings a request to the keeper and waits for what it says.
 fn pass_on(events: &Sender<Event>, request: Request) -> Answer {
     let (asker, answer) = sync_channel(1);
+    let patience = request.patience();
     events
         .send(Event::Asked(request, asker))
         .map_err(|_| Refusal::NotRunning)?;
-    answer
-        .recv_timeout(Duration::from_secs(6))
-        .unwrap_or(Err(Refusal::NoAnswer))
+    let status = answer
+        .recv_timeout(patience)
+        .unwrap_or(Err(Refusal::NoAnswer))?;
+    Ok(Status {
+        // Asked here, on the thread of the request: it can take a moment.
+        windows: Some(hyprland::windows_known()),
+        ..status
+    })
 }

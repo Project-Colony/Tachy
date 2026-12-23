@@ -1,6 +1,7 @@
 //! A card: one copy, and what its face shows.
 
 use super::files::FileList;
+use super::page::Page;
 use super::recognise;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -9,6 +10,9 @@ use std::borrow::Cow;
 pub const TEXT: &str = "text/plain;charset=utf-8";
 /// The type under which a list of files is kept.
 pub const FILES: &str = "text/uri-list";
+/// The formatting of a text, kept beside it as it was copied. It is given back and
+/// never drawn: what a page hides in its HTML would not show on the card.
+pub const FORMATS: [&str; 2] = ["text/html", "text/rtf"];
 
 /// Never used twice, even after its card is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -21,6 +25,15 @@ impl CardId {
     }
 }
 
+/// As [`CardId::number`] writes it.
+impl std::str::FromStr for CardId {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     pub id: CardId,
@@ -28,11 +41,20 @@ pub struct Card {
     /// 1970.
     pub copied_at: i64,
     pub pinned: bool,
+    /// Its place among the pinned cards: the lowest number is the furthest from
+    /// the last copies. It means nothing for the others.
+    pub place: i64,
+    /// The one that the user gave it.
+    pub name: Option<String>,
     /// The room it takes on the disk.
     pub bytes: u64,
     /// The program that had the keyboard at that time. Wayland does not say who
     /// copied, so this is a good guess and not a proof.
     pub source: Option<Source>,
+    /// The page of a browser that it comes from.
+    pub page: Option<Page>,
+    /// One of [`FORMATS`] is kept beside the text.
+    pub is_formatted: bool,
     pub face: Face,
 }
 
@@ -112,6 +134,20 @@ impl Content {
     }
 }
 
+/// The longest name of a card, in letters.
+pub const LONGEST_NAME: usize = 80;
+
+/// A name as it is kept: one line, neither blank nor endless. `None` for a card
+/// that has none any more.
+pub fn name(typed: &str) -> Option<String> {
+    let shown = typed
+        .chars()
+        .map(|sign| if sign.is_control() { ' ' } else { sign });
+    let name: String = shown.take(LONGEST_NAME).collect();
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 /// A copy on its way to the history.
 #[derive(Debug, Clone)]
 pub struct Draft {
@@ -120,7 +156,13 @@ pub struct Draft {
     /// A small picture, as a PNG or JPEG file.
     pub thumbnail: Option<Vec<u8>>,
     pub source: Option<Source>,
+    pub page: Option<Page>,
+    /// Of a text: a type of [`FORMATS`] and its bytes.
+    pub formats: Vec<Format>,
 }
+
+/// One way to write a text with its formatting.
+pub type Format = (String, Vec<u8>);
 
 impl Draft {
     pub fn of_text(text: Vec<u8>) -> Self {
@@ -130,6 +172,8 @@ impl Draft {
             face,
             thumbnail: None,
             source: None,
+            page: None,
+            formats: Vec::new(),
         }
     }
 
@@ -143,6 +187,8 @@ impl Draft {
             face,
             thumbnail: None,
             source: None,
+            page: None,
+            formats: Vec::new(),
         }
     }
 
@@ -156,6 +202,23 @@ impl Draft {
             },
             thumbnail: look.thumbnail,
             source: None,
+            page: None,
+            formats: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_one_line_that_ends() {
+        assert_eq!(name(" adresse\nbureau ").as_deref(), Some("adresse bureau"));
+        assert_eq!(name(" \t\n"), None);
+        assert_eq!(
+            name(&"é".repeat(500)).unwrap().chars().count(),
+            LONGEST_NAME
+        );
     }
 }

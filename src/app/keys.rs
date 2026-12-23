@@ -1,11 +1,16 @@
 //! The keyboard. Everything goes to the hand: letters to the search, the rest
 //! to the cards. Tab goes through the few buttons.
 
-use super::{App, Message};
+use super::programs::Errand;
+use super::{App, How, Message, Tone};
+use crate::engine::control::Request;
+use crate::i18n::t;
 use crate::ui::focus;
-use iced::Task;
+use crate::ui::zoom::Move;
 use iced::keyboard::key::{Code, Named, Physical};
 use iced::keyboard::{Event, Key, Location, Modifiers};
+use iced::time::Duration;
+use iced::{Task, Vector};
 
 /// The row of digits by the place of its keys: on a French keyboard these write
 /// a digit with Shift only.
@@ -23,30 +28,59 @@ const DIGITS: [Code; 9] = [
 
 /// Page Up and Page Down.
 const PAGE: i32 = 5;
+const MINUS_PAGE: i32 = -PAGE;
 
 /// What a key does while the hand is there.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Deed {
     Step(i32),
     First,
     Last,
+    /// Lifts cards on the way to this many places.
+    LiftTo(i32),
+    /// Lifts the raised card, or puts it back.
+    Lift,
+    /// Another way to join the lifted texts.
+    Joint,
     /// Takes the raised card.
     Take {
-        paste: bool,
+        shift: bool,
+        plain: bool,
     },
     /// Takes the card with this number, from 0.
     TakeAt {
         place: usize,
-        paste: bool,
+        shift: bool,
     },
     Pin,
+    /// Moves a pinned card by this many places.
+    MovePin(i32),
+    Name,
     Delete,
+    /// Brings the last deleted card back.
+    Undo,
+    /// The line that erases the last minutes.
+    Forget,
+    /// Brings the raised card closer.
+    Closer,
+    /// Puts it back.
+    Back,
+    Edit,
+    Save,
+    /// The link, or the page of origin.
+    Open,
+    /// The text of a picture becomes a card.
+    ReadText,
+    Errand(Errand),
+    /// The next card of the pile.
+    TakeNext,
+    Picture(Move),
     Write(String),
     EraseLetter,
     EraseWord,
     /// The next key is written, whatever it is.
     Verbatim,
-    Back,
+    Escape,
     Focus {
         forward: bool,
     },
@@ -79,19 +113,37 @@ fn deed(event: Event, is_searching: bool, verbatim: bool) -> Option<Deed> {
             Named::Tab if !modifiers.command() && !modifiers.alt() => Some(Deed::Focus {
                 forward: !modifiers.shift(),
             }),
+            Named::ArrowLeft | Named::ArrowRight | Named::ArrowUp | Named::ArrowDown
+                if modifiers == Modifiers::COMMAND =>
+            {
+                Some(Deed::Picture(Move::Drag(shift(*named))))
+            }
+            Named::ArrowLeft if modifiers == Modifiers::COMMAND | Modifiers::SHIFT => {
+                Some(Deed::MovePin(-1))
+            }
+            Named::ArrowRight if modifiers == Modifiers::COMMAND | Modifiers::SHIFT => {
+                Some(Deed::MovePin(1))
+            }
+            Named::ArrowLeft if modifiers == Modifiers::SHIFT => Some(Deed::LiftTo(-1)),
+            Named::ArrowRight if modifiers == Modifiers::SHIFT => Some(Deed::LiftTo(1)),
+            Named::Space if modifiers == Modifiers::COMMAND && !repeat => Some(Deed::Lift),
+            Named::F2 if modifiers.is_empty() && !repeat => Some(Deed::Name),
             Named::ArrowLeft => Some(Deed::Step(-1)),
             Named::ArrowRight => Some(Deed::Step(1)),
+            Named::ArrowUp if modifiers.is_empty() => Some(Deed::Closer),
+            Named::ArrowDown if modifiers.is_empty() => Some(Deed::Back),
             Named::PageUp => Some(Deed::Step(-PAGE)),
             Named::PageDown => Some(Deed::Step(PAGE)),
             Named::Home => Some(Deed::First),
             Named::End => Some(Deed::Last),
             Named::Enter if !repeat => Some(Deed::Take {
-                paste: modifiers.shift(),
+                shift: modifiers.shift(),
+                plain: modifiers.command(),
             }),
             Named::Delete if modifiers.shift() && !repeat => Some(Deed::Delete),
             Named::Backspace if modifiers.command() => Some(Deed::EraseWord),
             Named::Backspace => Some(Deed::EraseLetter),
-            Named::Escape if !repeat => Some(Deed::Back),
+            Named::Escape if !repeat => Some(Deed::Escape),
             _ => None,
         };
         // A space is a named key that writes something.
@@ -105,9 +157,20 @@ fn deed(event: Event, is_searching: bool, verbatim: bool) -> Option<Deed> {
     if modifiers.command() && !modifiers.alt() {
         return match letter {
             Some('p') if !repeat => Some(Deed::Pin),
+            Some('z') if !repeat && !modifiers.shift() => Some(Deed::Undo),
+            Some('h') if !repeat => Some(Deed::Forget),
+            Some('j') if !repeat => Some(Deed::Joint),
             Some('f') => Some(Deed::Verbatim),
+            Some('e') if !repeat => Some(Deed::Edit),
+            Some('s') if !repeat => Some(Deed::Save),
+            Some('o') if !repeat => Some(Deed::Open),
+            Some('t') if !repeat => Some(Deed::ReadText),
+            Some('a') if !repeat => Some(Deed::Errand(Errand::Annotate)),
+            Some('d') if !repeat => Some(Deed::Errand(Errand::Send)),
+            Some('r') if !repeat => Some(Deed::Errand(Errand::Show)),
+            Some('n') if !repeat => Some(Deed::TakeNext),
             Some(',') if !repeat => Some(Deed::Preferences),
-            _ => None,
+            _ => zoom_of(&key, physical_key).map(Deed::Picture),
         };
     }
     let digit = DIGITS
@@ -119,11 +182,47 @@ fn deed(event: Event, is_searching: bool, verbatim: bool) -> Option<Deed> {
         if alone || (modifiers - Modifiers::SHIFT) == Modifiers::ALT {
             return Some(Deed::TakeAt {
                 place,
-                paste: modifiers.shift(),
+                shift: modifiers.shift(),
             });
         }
     }
     text.filter(|_| !modifiers.alt()).map(Deed::Write)
+}
+
+fn without_last_word(typed: &str) -> String {
+    let typed = typed.trim_end();
+    let end = typed.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+    typed[..end].to_string()
+}
+
+/// How far Ctrl and an arrow move a picture.
+const SHIFT: f32 = 80.0;
+
+fn shift(arrow: Named) -> Vector {
+    match arrow {
+        Named::ArrowLeft => Vector::new(SHIFT, 0.0),
+        Named::ArrowRight => Vector::new(-SHIFT, 0.0),
+        Named::ArrowUp => Vector::new(0.0, SHIFT),
+        _ => Vector::new(0.0, -SHIFT),
+    }
+}
+
+/// Ctrl with "+", "-" or "0". On a French keyboard these are written with Shift,
+/// or not at all, so the place of the key counts too.
+fn zoom_of(key: &Key, place: Physical) -> Option<Move> {
+    let is_key = |code| place == Physical::Code(code);
+    let writes = |sign: &str| matches!(key, Key::Character(text) if text.as_str() == sign);
+    // Around the middle, which only the picture knows.
+    let closer = |times| Move::Closer { times, at: None };
+    if writes("+") || writes("=") || is_key(Code::NumpadAdd) {
+        Some(closer(1.25))
+    } else if writes("-") || is_key(Code::NumpadSubtract) {
+        Some(closer(0.8))
+    } else if is_key(Code::Digit0) || is_key(Code::Numpad0) {
+        Some(Move::Toggle(None))
+    } else {
+        None
+    }
 }
 
 impl App {
@@ -136,13 +235,31 @@ impl App {
         if self.page.open {
             return self.page_key(event);
         }
-        let Some(deed) = deed(event, !self.deck.query().is_empty(), self.verbatim) else {
+        if self.is_editing() {
+            return self.edit_key(event);
+        }
+        if self.naming.is_some() {
+            return self.name_key(event);
+        }
+        if self.forgetting.is_some() {
+            return self.forget_key(event);
+        }
+        let Some(deed) = deed(event, !self.deck.typed().is_empty(), self.verbatim) else {
             return Task::none();
         };
         if is_press && deed != Deed::Verbatim {
             self.verbatim = false;
         }
-        let had_question = self.about_to_delete.is_some() && self.notice.is_some();
+        if let Deed::Write(letters) = &deed
+            && self.write_apart(letters.clone())
+        {
+            return Task::none();
+        }
+        // Enter would take the card, and the letters would be lost.
+        if matches!(deed, Deed::Take { .. }) && self.is_about_to_edit() {
+            return Task::none();
+        }
+        let had_question = !self.about_to_delete.is_empty() && self.notice.is_some();
         self.clear_notice();
 
         let done = match deed {
@@ -154,49 +271,176 @@ impl App {
                 Task::none()
             }
             // The raised card is not the one that is searched for.
-            Deed::Pin | Deed::Delete if self.deck.is_waiting() => Task::none(),
+            Deed::Pin
+            | Deed::MovePin(_)
+            | Deed::Name
+            | Deed::Lift
+            | Deed::LiftTo(_)
+            | Deed::Delete
+            | Deed::Edit
+            | Deed::Save
+            | Deed::Open
+            | Deed::ReadText
+            | Deed::Errand(_)
+                if self.deck.is_waiting() =>
+            {
+                Task::none()
+            }
+            // In a tall picture these go through it, as they do in a long text.
+            Deed::Step(steps @ (PAGE | MINUS_PAGE)) if self.picture_goes_on() => {
+                self.zoom(Move::Page(0.9 * steps.signum() as f32))
+            }
+            Deed::First if self.picture_goes_on() => self.zoom(Move::Top),
+            Deed::Last if self.picture_goes_on() => self.zoom(Move::Bottom),
             Deed::Step(steps) => self.step_by(steps),
-            Deed::First => self.go_to(0),
+            // The last copy: the pinned cards are on its left.
+            Deed::First => self.go_to(self.deck.pins()),
             Deed::Last => self.go_to(usize::MAX),
-            Deed::Take { paste } => self.take_raised(paste),
-            Deed::TakeAt { place, paste } => {
+            Deed::LiftTo(steps) => self.lift_by(steps),
+            Deed::Lift => self.lift_raised(),
+            Deed::Joint => {
+                self.change_joint();
+                Task::none()
+            }
+            Deed::Take { shift, plain } => self.take_raised(How {
+                paste: self.pastes_with(shift),
+                plain,
+            }),
+            // Nobody sees the numbers then.
+            Deed::TakeAt { .. } if !self.lifted().is_empty() => {
+                self.say(Tone::Quiet, t("lift_digit").to_string());
+                Task::none()
+            }
+            Deed::TakeAt { place, shift } => {
+                // The pinned cards have no number.
+                let place = self.deck.pins() + place;
                 if place < self.count() {
                     self.raise(place);
-                    self.take(paste)
+                    self.take(How {
+                        paste: self.pastes_with(shift),
+                        plain: false,
+                    })
                 } else {
                     Task::none()
                 }
             }
-            Deed::Pin => self.pin(),
-            Deed::Delete => self.delete(),
-            Deed::Write(text) => self.search(format!("{}{text}", self.deck.query())),
+            Deed::Pin => self.pin(self.targets()),
+            Deed::MovePin(steps) => self.move_pin(steps),
+            Deed::Name => {
+                self.start_naming();
+                Task::none()
+            }
+            Deed::Delete => self.delete(self.targets()),
+            Deed::Undo => self.ask(Request::Undo),
+            Deed::Forget => self.toggle_forgetting(),
+            Deed::Closer => self.look_closer(),
+            Deed::Back => {
+                self.lower();
+                Task::none()
+            }
+            Deed::Edit => return self.edit_text(),
+            Deed::Save => self.save_card(),
+            Deed::Open => self.open_page(),
+            Deed::ReadText => self.read_text(),
+            Deed::Errand(errand) => self.run_errand(errand),
+            Deed::TakeNext => self.take_next(),
+            Deed::Picture(change) => self.zoom(change),
+            Deed::Write(text) => self.search(format!("{}{text}", self.deck.typed())),
             Deed::EraseLetter => {
-                let mut query = self.deck.query().to_string();
+                let mut query = self.deck.typed().to_string();
                 query.pop();
                 self.search(query)
             }
-            Deed::EraseWord => {
-                let query = self.deck.query().trim_end();
-                let end = query.rfind(char::is_whitespace).map_or(0, |at| at + 1);
-                self.search(query[..end].to_string())
-            }
+            Deed::EraseWord => self.search(without_last_word(self.deck.typed())),
             Deed::Verbatim => {
                 self.verbatim = true;
                 Task::none()
             }
             Deed::Preferences => self.toggle_page(),
             // It answers no to the question.
-            Deed::Back if had_question => Task::none(),
-            Deed::Back if !self.deck.query().is_empty() => self.search(String::new()),
-            Deed::Back => return self.leave(),
+            Deed::Escape if had_question => Task::none(),
+            Deed::Escape if self.stop_reading() => Task::none(),
+            Deed::Escape if self.close_up.is_some() => {
+                self.lower();
+                Task::none()
+            }
+            Deed::Escape if !self.deck.typed().is_empty() => self.search(String::new()),
+            Deed::Escape if !self.lifted().is_empty() => {
+                self.lifted.clear();
+                Task::none()
+            }
+            Deed::Escape => return self.leave(),
         };
         // The keyboard is on the hand again, and not on a button.
         Task::batch([focus::nowhere(), done])
     }
 
-    fn go_to(&mut self, place: usize) -> Task<Message> {
+    pub(super) fn go_to(&mut self, place: usize) -> Task<Message> {
         self.raise(place);
-        self.read_details()
+        Task::batch([self.read_details(), self.follow()])
+    }
+
+    fn picture_goes_on(&mut self) -> bool {
+        self.picture().is_some_and(|zoom| zoom.goes_on())
+    }
+
+    /// The editor has the keys that write. These are what it leaves.
+    fn edit_key(&mut self, event: Event) -> Task<Message> {
+        let Event::KeyPressed {
+            key,
+            modifiers,
+            repeat,
+            ..
+        } = &event
+        else {
+            return Task::none();
+        };
+        match key {
+            Key::Named(Named::Tab) if !modifiers.command() && !modifiers.alt() => {
+                return focus::step(!modifiers.shift(), Message::Focused);
+            }
+            // A key that is held down answers nothing.
+            Key::Named(Named::Escape) if *repeat => {}
+            Key::Named(Named::Escape) => return self.leave_draft(Duration::ZERO),
+            Key::Named(Named::Enter) if modifiers.command() => return self.keep_draft(),
+            // Every letter and digit writes here.
+            _ => match deed(event, true, true) {
+                Some(Deed::Save) => return self.keep_draft(),
+                Some(Deed::Write(letters)) => {
+                    self.write_apart(letters);
+                }
+                _ => {}
+            },
+        }
+        Task::none()
+    }
+
+    /// Everything that writes goes to the name of the card.
+    fn name_key(&mut self, event: Event) -> Task<Message> {
+        match deed(event, true, true) {
+            Some(Deed::Write(letters)) => self.write_name(|name| format!("{name}{letters}")),
+            Some(Deed::EraseLetter) => self.write_name(|name| {
+                let mut name = name.to_string();
+                name.pop();
+                name
+            }),
+            Some(Deed::EraseWord) => self.write_name(without_last_word),
+            Some(Deed::Take { .. }) => return self.keep_name(),
+            Some(Deed::Escape) => self.naming = None,
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn forget_key(&mut self, event: Event) -> Task<Message> {
+        match deed(event, false, false) {
+            Some(Deed::Focus { forward }) => return focus::step(forward, Message::Focused),
+            Some(Deed::Step(steps)) => self.step_forgetting(steps),
+            Some(Deed::Take { .. }) => return self.forget(),
+            Some(Deed::Escape | Deed::Forget) => self.forgetting = None,
+            _ => {}
+        }
+        Task::none()
     }
 
     fn page_key(&mut self, event: Event) -> Task<Message> {
@@ -213,8 +457,11 @@ impl App {
                 Task::none()
             }
             Key::Named(Named::Escape) => self.toggle_page(),
-            _ if deed(event.clone(), false, false) == Some(Deed::Preferences) => self.toggle_page(),
-            _ => Task::none(),
+            _ => match deed(event, false, false) {
+                Some(Deed::Preferences) => self.toggle_page(),
+                Some(Deed::Forget) => self.toggle_forgetting(),
+                _ => Task::none(),
+            },
         }
     }
 }
@@ -250,7 +497,7 @@ mod tests {
     fn the_top_row_takes_a_card_on_every_keyboard() {
         let first = Some(Deed::TakeAt {
             place: 0,
-            paste: false,
+            shift: false,
         });
         for is_french in [true, false] {
             let key = |modifiers| first_digit(is_french, modifiers);
@@ -261,7 +508,7 @@ mod tests {
                 deed(key(Modifiers::ALT | Modifiers::SHIFT), true, false),
                 Some(Deed::TakeAt {
                     place: 0,
-                    paste: true
+                    shift: true
                 })
             );
             // While searching, and with Shift, it writes what it writes.
@@ -304,27 +551,135 @@ mod tests {
         assert_eq!(deed(at, false, false), Some(Deed::Write("@".into())));
     }
 
+    /// Every line of the map of the keys, on a French and on an American keyboard.
     #[test]
-    fn named_keys_do_what_the_preferences_say() {
-        let named = |key, code, modifiers| {
-            let text = matches!(key, Named::Space).then_some(" ");
-            deed(press(Key::Named(key), code, modifiers, text), false, false)
+    fn each_key_of_the_map_does_its_deed() {
+        const NONE: Modifiers = Modifiers::empty();
+        const CTRL: Modifiers = Modifiers::COMMAND;
+        let named = |key, code, modifiers| press(Key::Named(key), code, modifiers, None);
+        let take = |shift, plain| Deed::Take { shift, plain };
+        for (key, code, modifiers, expected) in [
+            (Named::ArrowLeft, Code::ArrowLeft, NONE, Deed::Step(-1)),
+            (Named::ArrowRight, Code::ArrowRight, NONE, Deed::Step(1)),
+            (Named::PageUp, Code::PageUp, NONE, Deed::Step(-5)),
+            (Named::PageDown, Code::PageDown, NONE, Deed::Step(5)),
+            (Named::Home, Code::Home, NONE, Deed::First),
+            (Named::End, Code::End, NONE, Deed::Last),
+            (Named::ArrowUp, Code::ArrowUp, NONE, Deed::Closer),
+            (Named::ArrowDown, Code::ArrowDown, NONE, Deed::Back),
+            (Named::Escape, Code::Escape, NONE, Deed::Escape),
+            (Named::Enter, Code::Enter, NONE, take(false, false)),
+            (
+                Named::Enter,
+                Code::Enter,
+                Modifiers::SHIFT,
+                take(true, false),
+            ),
+            (Named::Enter, Code::Enter, CTRL, take(false, true)),
+            (
+                Named::Enter,
+                Code::Enter,
+                CTRL | Modifiers::SHIFT,
+                take(true, true),
+            ),
+            (Named::Delete, Code::Delete, Modifiers::SHIFT, Deed::Delete),
+            (Named::Backspace, Code::Backspace, NONE, Deed::EraseLetter),
+            (Named::Backspace, Code::Backspace, CTRL, Deed::EraseWord),
+            (Named::Tab, Code::Tab, NONE, Deed::Focus { forward: true }),
+            (Named::F2, Code::F2, NONE, Deed::Name),
+            (Named::Space, Code::Space, CTRL, Deed::Lift),
+            (
+                Named::ArrowLeft,
+                Code::ArrowLeft,
+                Modifiers::SHIFT,
+                Deed::LiftTo(-1),
+            ),
+            (
+                Named::ArrowRight,
+                Code::ArrowRight,
+                Modifiers::SHIFT,
+                Deed::LiftTo(1),
+            ),
+            (
+                Named::ArrowLeft,
+                Code::ArrowLeft,
+                CTRL | Modifiers::SHIFT,
+                Deed::MovePin(-1),
+            ),
+            (
+                Named::ArrowRight,
+                Code::ArrowRight,
+                CTRL | Modifiers::SHIFT,
+                Deed::MovePin(1),
+            ),
+        ] {
+            for searching in [false, true] {
+                let done = deed(named(key, code, modifiers), searching, false);
+                assert_eq!(done.as_ref(), Some(&expected), "{key:?}");
+            }
+        }
+        assert_eq!(
+            deed(named(Named::Delete, Code::Delete, NONE), false, false),
+            None
+        );
+        let space = press(Key::Named(Named::Space), Code::Space, NONE, Some(" "));
+        assert_eq!(deed(space, false, false), Some(Deed::Write(" ".into())));
+
+        // The letters count, and not their places: some are elsewhere for
+        // whoever has another keyboard.
+        for (name, code, expected) in [
+            ("p", Code::KeyP, Deed::Pin),
+            ("f", Code::KeyF, Deed::Verbatim),
+            ("e", Code::KeyE, Deed::Edit),
+            ("s", Code::KeyS, Deed::Save),
+            ("o", Code::KeyO, Deed::Open),
+            // Where an American keyboard has W.
+            ("z", Code::KeyW, Deed::Undo),
+            ("h", Code::KeyH, Deed::Forget),
+            ("j", Code::KeyJ, Deed::Joint),
+            ("t", Code::KeyT, Deed::ReadText),
+            // Where an American keyboard has Q.
+            ("a", Code::KeyQ, Deed::Errand(Errand::Annotate)),
+            ("d", Code::KeyD, Deed::Errand(Errand::Send)),
+            ("r", Code::KeyR, Deed::Errand(Errand::Show)),
+            ("n", Code::KeyN, Deed::TakeNext),
+            (",", Code::KeyM, Deed::Preferences),
+            (",", Code::Comma, Deed::Preferences),
+        ] {
+            let key = press(letter(name), code, CTRL, None);
+            assert_eq!(deed(key, true, false).as_ref(), Some(&expected), "{name}");
+        }
+
+        // Ctrl and "+", "-" or "0", as each keyboard writes them.
+        let zoom = |key: Key, code| match deed(press(key, code, CTRL, None), false, false) {
+            Some(Deed::Picture(Move::Closer { times, at: None })) => times,
+            Some(Deed::Picture(Move::Toggle(None))) => 0.0,
+            other => panic!("{other:?}"),
         };
-        let none = Modifiers::empty();
-        assert_eq!(
-            named(Named::Space, Code::Space, none),
-            Some(Deed::Write(" ".into()))
-        );
-        assert_eq!(
-            named(Named::Enter, Code::Enter, Modifiers::SHIFT),
-            Some(Deed::Take { paste: true })
-        );
-        assert_eq!(named(Named::Delete, Code::Delete, none), None);
-        assert_eq!(
-            named(Named::Delete, Code::Delete, Modifiers::SHIFT),
-            Some(Deed::Delete)
-        );
-        let pin = press(letter("p"), Code::KeyP, Modifiers::COMMAND, None);
-        assert_eq!(deed(pin, true, false), Some(Deed::Pin));
+        for (sign, code) in [
+            ("=", Code::Equal),
+            ("+", Code::Equal),
+            ("+", Code::NumpadAdd),
+        ] {
+            assert!(zoom(letter(sign), code) > 1.0);
+        }
+        for (sign, code) in [
+            ("-", Code::Digit6),
+            ("-", Code::Minus),
+            ("-", Code::NumpadSubtract),
+        ] {
+            let times = zoom(letter(sign), code);
+            assert!(times > 0.0 && times < 1.0);
+        }
+        for (sign, code) in [
+            ("0", Code::Digit0),
+            ("à", Code::Digit0),
+            ("0", Code::Numpad0),
+        ] {
+            assert_eq!(zoom(letter(sign), code), 0.0);
+        }
+        // "è" writes nothing with Ctrl.
+        let other = press(letter("è"), Code::Digit7, CTRL, None);
+        assert_eq!(deed(other, false, false), None);
     }
 }

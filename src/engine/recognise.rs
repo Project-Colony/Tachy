@@ -2,6 +2,8 @@
 
 use super::card::Face;
 use super::files::decoded;
+use super::notation;
+use std::borrow::Cow;
 
 /// Longer than any address or colour that someone would copy.
 const LONGEST: usize = 4096;
@@ -9,8 +11,9 @@ const LONGEST: usize = 4096;
 const START: usize = 2048;
 
 pub fn text(text: &str) -> Face {
+    let text = &*with_plain_ends(text);
     let word = text.trim();
-    if word.len() <= LONGEST && !word.contains(['\n', '\r']) {
+    if word.len() <= LONGEST && !word.contains('\n') {
         if let Some(link) = link(word) {
             return link;
         }
@@ -34,8 +37,26 @@ pub fn text(text: &str) -> Face {
     }
 }
 
+/// Whether a line ends there. The progress of a program is written with "\r" alone,
+/// and some editors have signs of their own.
+pub fn is_line_end(sign: char) -> bool {
+    matches!(
+        sign,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// The text with "\n" at the end of each line, to be shown.
+pub fn with_plain_ends(text: &str) -> Cow<'_, str> {
+    if text.contains(|sign| sign != '\n' && is_line_end(sign)) {
+        text.replace("\r\n", "\n").replace(is_line_end, "\n").into()
+    } else {
+        text.into()
+    }
+}
+
 /// A character of control has no picture, or changes the order of the others.
-fn is_shown(sign: char) -> bool {
+pub fn is_shown(sign: char) -> bool {
     matches!(sign, '\n' | '\t')
         || !(sign.is_control()
             || matches!(sign, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
@@ -70,7 +91,7 @@ fn link(word: &str) -> Option<Face> {
     })
 }
 
-/// A colour as CSS writes it. The name of a colour is a word like any other,
+/// A colour as CSS or iced writes it. The name of a colour is a word like any other,
 /// and so are digits without the "#".
 fn colour(word: &str) -> Option<[u8; 4]> {
     if let Some(digits) = word.strip_prefix('#') {
@@ -84,8 +105,8 @@ fn colour(word: &str) -> Option<[u8; 4]> {
     } else if !(word.contains('(') && word.ends_with(')')) {
         return None;
     }
-    let colour = csscolorparser::parse(word).ok()?;
-    Some(colour.to_rgba8())
+    let css = csscolorparser::parse(word).map(|colour| colour.to_rgba8());
+    css.ok().or_else(|| notation::from_iced(word))
 }
 
 #[cfg(test)]
@@ -104,6 +125,18 @@ mod tests {
             Face::Colour { rgba, .. } => Some(rgba),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_line_ends_in_every_way() {
+        let shown = |content| match text(content) {
+            Face::Text { start, lines, .. } => (start, lines),
+            face => panic!("{face:?}"),
+        };
+        let progress = "10 %\r50 %\rdone\r\n";
+        assert_eq!(shown(progress), ("10 %\n50 %\ndone".to_string(), 3));
+        assert_eq!(shown("a\u{2028}b\u{85}c"), ("a\nb\nc".to_string(), 3));
+        assert_eq!(shown("a\r\n\r\nb"), ("a\n\nb".to_string(), 3));
     }
 
     #[test]

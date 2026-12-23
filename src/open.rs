@@ -1,15 +1,17 @@
 //! Opens the hand, and does what is left once it is closed.
 
-use crate::app::{App, Ending, Message, Setup, SharedEnding, Surface};
+use crate::app::{self, App, Ending, Message, Setup, SharedEnding, Surface};
 use crate::desktop::alone::{self, Claim};
 use crate::engine::Places;
+use crate::engine::places::Known;
 use crate::i18n::t;
 use crate::{NAME, background, cli, logging};
 #[cfg(target_os = "linux")]
 use crate::{
     desktop::backdrop::{Backdrop, Veil},
-    desktop::{notification, overlay},
-    engine::{clipboard, daemon::Stop, paste::Target},
+    desktop::{hand_over, notification, overlay},
+    engine::control::{self, Request},
+    engine::{clipboard, daemon::Stop, outbox, paste::Target},
     wording,
 };
 use iced::{Size, Task};
@@ -20,7 +22,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Whether the hand has nothing more to close: it heard the next one, or it is
 /// gone already.
@@ -28,7 +30,8 @@ static IS_CLOSING: AtomicBool = AtomicBool::new(false);
 
 /// `tachy` and `tachy toggle`: opens the hand, or closes the one that is open.
 /// Only a shortcut says `toggle`.
-pub fn hand(by_shortcut: bool) -> ExitCode {
+/// `started` is the moment when the program did.
+pub fn hand(by_shortcut: bool, started: Instant) -> ExitCode {
     cli::speak_the_chosen_language();
     #[cfg(target_os = "linux")]
     if !has_desktop() {
@@ -62,9 +65,10 @@ pub fn hand(by_shortcut: bool) -> ExitCode {
         can_paste: around.can_paste(),
         by_shortcut,
         ending: ending.clone(),
+        started: Some(started),
     });
     let height = app.height();
-    let tasks = Task::batch([tasks, close_when_asked(next), beside]);
+    let tasks = Task::batch([tasks, close_when_asked(next), beside, close_at_lock()]);
     // iced asks for the first state through a function that it could call again.
     let first = RefCell::new(Some((app, tasks)));
     let boot = move || first.take().expect("the hand opens once");
@@ -79,11 +83,11 @@ pub fn hand(by_shortcut: bool) -> ExitCode {
         tracing::error!("cannot open the hand: {error}");
         return refuse(t("hand_cannot_open"));
     }
-    if let Some(places) = places.filter(|_| by_shortcut) {
-        places.remember_shortcut();
+    if let Some(places) = places.as_ref().filter(|_| by_shortcut) {
+        places.remember(Known::Shortcut);
     }
     let ending = std::mem::take(&mut *ending.lock().unwrap_or_else(PoisonError::into_inner));
-    around.finish(ending);
+    around.finish(ending, places.as_ref());
     ExitCode::SUCCESS
 }
 
@@ -91,7 +95,7 @@ pub fn hand(by_shortcut: bool) -> ExitCode {
 fn refuse(words: &'static str) -> ExitCode {
     eprintln!("{words}");
     #[cfg(target_os = "linux")]
-    notification::show(words);
+    notification::show(words.to_string());
     ExitCode::FAILURE
 }
 
@@ -133,13 +137,31 @@ fn close_when_asked(next: Option<Receiver<()>>) -> Task<Message> {
     })
 }
 
+/// The cards must not wait behind the lock of the session.
+#[cfg(target_os = "linux")]
+fn close_at_lock() -> Task<Message> {
+    use crate::engine::lock::{self, Lock};
+    let (sender, receiver) = channel();
+    lock::watch(move |lock| {
+        let _ = sender.send(matches!(lock, Lock::Locked));
+    });
+    // `None` when nobody says it, or not any more.
+    background::run(move || receiver.into_iter().find(|is_locked| *is_locked))
+        .and_then(|_| Task::done(Message::Locked))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn close_at_lock() -> Task<Message> {
+    Task::none()
+}
+
 /// The hand in an ordinary window, on a desktop that has no place over the
 /// others.
 fn window(boot: impl Fn() -> (App, Task<Message>) + 'static) -> Result<(), Box<dyn Error>> {
     let hand = iced::application(boot, App::update, App::view)
         .title(NAME)
-        .theme(App::theme)
-        .style(|app: &App, theme| app.style(theme))
+        .theme(|_: &App| app::theme())
+        .style(|_: &App, _| app::style())
         .subscription(App::subscription)
         .window(iced::window::Settings {
             size: Size::new(1160.0, 330.0),
@@ -212,14 +234,38 @@ impl Around {
         }
     }
 
-    fn finish(self, ending: Ending) {
+    fn finish(self, ending: Ending, places: Option<&Places>) {
         drop(self.backdrop);
+        if let Some(places) = places {
+            // No daemon has to run for the files of another day to go.
+            outbox::clean(places, false);
+        }
+        if let Some(places) = places.filter(|_| ending.deals)
+            && let Err(refusal) = control::ask(places, Request::Next { plain: false })
+        {
+            tracing::warn!("the first card of the pile is not pasted: {refusal:?}");
+            notification::show(wording::refusal(&refusal));
+        }
         if let (Some(face), Some(target)) = (ending.paste, self.target)
             && let Err(error) = target.paste(&face)
         {
             tracing::warn!("nothing was pasted: {error:?}");
-            notification::show(t("paste_failed"));
+            notification::show(t("paste_failed").to_string());
         }
+        if let Some(address) = ending.page
+            && let Err(error) = hand_over::browse(&address)
+        {
+            tracing::warn!("the page is not opened: {error}");
+            notification::show(t("open_failed").to_string());
+        }
+        // It can last as long as the other program.
+        let gift = ending.gift.zip(places.cloned()).map(|(gift, places)| {
+            thread::spawn(move || {
+                if let Err(words) = gift.give(&places) {
+                    notification::show(words);
+                }
+            })
+        });
         // This line went with the window. The daemon does not give it back: it
         // cannot tell this from a program that takes its copy back. So the
         // program stays, without a window, until something else is copied.
@@ -227,6 +273,9 @@ impl Around {
             && let Err(error) = clipboard::hold(text)
         {
             tracing::warn!("the line is not on the clipboard any more: {error}");
+        }
+        if let Some(gift) = gift {
+            let _ = gift.join();
         }
     }
 }
@@ -257,5 +306,5 @@ impl Around {
     }
 
     /// Windows and macOS keep what was copied, and nothing is pasted there.
-    fn finish(self, _: Ending) {}
+    fn finish(self, _: Ending, _: Option<&Places>) {}
 }

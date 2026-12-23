@@ -3,10 +3,11 @@
 use super::{App, Message, Tone, Turn, errands};
 use crate::engine::control::Request;
 use crate::engine::history::{self, Space};
+use crate::engine::programs::Programs;
 use crate::engine::{Card, Settings};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language};
-use crate::screens;
+use crate::{screens, wording};
 use colony_ui::preferences::Change;
 use iced::Task;
 use iced::widget::operation::{self, RelativeOffset};
@@ -28,6 +29,9 @@ pub struct Page {
     /// Clearing the history waits for a yes.
     pub clears: bool,
     pub space: Option<Space>,
+    /// What can be added to the list of the programs that are never kept. `None`
+    /// before anyone has looked.
+    pub programs: Option<Programs>,
 }
 
 impl Default for Page {
@@ -40,6 +44,7 @@ impl Default for Page {
             lowered: None,
             clears: false,
             space: None,
+            programs: None,
         }
     }
 }
@@ -57,11 +62,16 @@ pub enum Edit {
     Section(&'static str),
     Standard(Change),
     Language(Language),
+    EnterPastes(bool),
     /// New limits. The ones that delete cards ask first.
     Limits(Settings),
     AcceptLimits,
     RefuseLimits,
     ClearOnLock(bool),
+    MemoryOnly(bool),
+    /// The windows of this class are those of a program that is never kept.
+    Exclude(String),
+    Include(String),
     StartWithSession(bool),
     Clear,
     AcceptClear,
@@ -81,7 +91,11 @@ impl App {
         if was_open {
             return Task::none();
         }
-        Task::batch([errands::look_at_service(), self.measure()])
+        Task::batch([
+            errands::look_at_service(),
+            errands::look_at_programs(self.prefs.history.never_kept.clone()),
+            self.measure(),
+        ])
     }
 
     pub(super) fn measure(&self) -> Task<Message> {
@@ -114,6 +128,10 @@ impl App {
                 i18n::set_locale(language.locale());
                 self.save(|prefs, new| prefs.language = new.language);
             }
+            Edit::EnterPastes(enter_pastes) => {
+                self.prefs.enter_pastes = enter_pastes;
+                self.save(|prefs, new| prefs.enter_pastes = new.enter_pastes);
+            }
             Edit::Limits(settings) => {
                 let cards = self.deck.over(&settings, history::now());
                 if cards > 0 {
@@ -125,7 +143,7 @@ impl App {
             }
             Edit::AcceptLimits => {
                 if let Some(lowered) = self.page.lowered.take() {
-                    return self.change_history(lowered.settings);
+                    return self.change_much(lowered.settings, "working_forget");
                 }
             }
             Edit::RefuseLimits => self.page.lowered = None,
@@ -135,6 +153,28 @@ impl App {
                     ..self.prefs.history.clone()
                 });
             }
+            Edit::MemoryOnly(memory_only) => {
+                let settings = Settings {
+                    memory_only,
+                    ..self.prefs.history.clone()
+                };
+                let change = self.change_much(settings, "working_move");
+                if self.notice.is_none() && self.status().is_none() {
+                    self.say(Tone::Quiet, t("memory_later").to_string());
+                }
+                return change;
+            }
+            Edit::Exclude(class) => {
+                let mut settings = self.prefs.history.clone();
+                settings.never_kept.retain(|listed| *listed != class);
+                settings.never_kept.push(class);
+                return self.change_history(settings);
+            }
+            Edit::Include(class) => {
+                let mut settings = self.prefs.history.clone();
+                settings.never_kept.retain(|listed| *listed != class);
+                return self.change_history(settings);
+            }
             Edit::StartWithSession(true) => return self.start(),
             Edit::StartWithSession(false) => {
                 self.turn = Some(Turn::Off);
@@ -143,11 +183,21 @@ impl App {
             Edit::Clear => self.page.clears = true,
             Edit::AcceptClear => {
                 self.page.clears = false;
+                self.working = self.places.is_some().then_some("working_forget");
                 return self.places.as_ref().map_or(Task::none(), errands::clear);
             }
             Edit::RefuseClear => self.page.clears = false,
         }
         Task::none()
+    }
+
+    /// A choice for which the daemon has much to erase or to move.
+    fn change_much(&mut self, settings: Settings, words: &'static str) -> Task<Message> {
+        let change = self.change_history(settings);
+        if self.notice.is_none() && self.status().is_some() {
+            self.working = Some(words);
+        }
+        change
     }
 
     /// Saves the choice, then has the daemon read it.
@@ -165,7 +215,10 @@ impl App {
     /// again first, so that a file with a mistake in it is not replaced by the
     /// defaults without a word. A failure is shown, and the change still applies
     /// until the hand closes.
-    fn save(&mut self, change: impl FnOnce(&mut preferences::Prefs, &preferences::Prefs)) {
+    pub(super) fn save(
+        &mut self,
+        change: impl FnOnce(&mut preferences::Prefs, &preferences::Prefs),
+    ) {
         let Some(path) = &self.prefs_path else {
             return;
         };
@@ -174,7 +227,9 @@ impl App {
                 change(&mut prefs, &self.prefs);
                 prefs
             })
-            .and_then(|prefs| preferences::save(path, &prefs).map_err(|error| error.to_string()));
+            .and_then(|prefs| {
+                preferences::save(path, &prefs).map_err(|error| wording::unwritten(&error))
+            });
         if let Err(error) = saved {
             tracing::warn!("cannot save the preferences: {error}");
             self.say(

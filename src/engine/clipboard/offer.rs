@@ -1,25 +1,34 @@
 //! Puts a card on the clipboard. The daemon then holds the copy, as the program
 //! that made it did, until something else is copied.
 
-use super::MARK;
-use crate::engine::card::{Content, FILES, TEXT};
+use super::source::{self, Asked};
+use super::{MARK, choice::TEXTS};
+use crate::engine::card::{Content, FILES, Format, TEXT};
 use crate::engine::picture;
-use wl_clipboard_rs::copy::{self, MimeSource, MimeType, Options, Source};
+use std::error::Error;
+use wl_clipboard_rs::copy::{self, MimeType, Options, Source};
 
-/// Offers `content`. The desktop has it once the watch reports the offer of
-/// this `number`: Wayland itself never says so.
-pub fn offer(content: Content, number: u64) -> Result<(), copy::Error> {
+/// What a program can ask for, by type.
+#[derive(Debug)]
+pub struct Prepared(Vec<(String, Vec<u8>)>);
+
+/// Makes every type that `content` is offered under. A large picture takes a
+/// second or two. The `formats` come after the text.
+pub fn prepare(content: Content, formats: Vec<Format>) -> Prepared {
     let mut types = types(content);
-    types.push((format!("{MARK}{number}"), Vec::new()));
-    let sources = types
-        .into_iter()
-        .map(|(mime_type, bytes)| MimeSource {
-            source: Source::Bytes(bytes.into()),
-            mime_type: MimeType::Specific(mime_type),
-        })
-        .collect();
+    types.extend(formats);
+    Prepared(types)
+}
 
-    Options::new().copy_multi(sources)
+/// Offers a content. The desktop has it once the watch reports the offer of this
+/// `number`: Wayland itself never says so. `asked` tells who reads it.
+pub fn offer(
+    Prepared(mut types): Prepared,
+    number: u64,
+    asked: &Asked,
+) -> Result<(), Box<dyn Error>> {
+    types.push((format!("{MARK}{number}"), Vec::new()));
+    source::offer(types, asked)
 }
 
 /// Offers a text that is no card, and returns once something else is copied.
@@ -35,19 +44,18 @@ pub fn clear() -> Result<(), copy::Error> {
     copy::clear(copy::ClipboardType::Regular, copy::Seat::All)
 }
 
-/// What a program can ask for. The plain text comes first: wl-clipboard-rs
-/// offers the first text of the list under the other names of a text too.
+/// A text goes under each of the names that programs know it by.
 fn types(content: Content) -> Vec<(String, Vec<u8>)> {
+    let text = |text: Vec<u8>| TEXTS.map(|name| (name.to_string(), text.clone()));
     match content {
-        Content::Text(text) => vec![(TEXT.to_string(), text)],
-        Content::Files(files) => vec![
-            (TEXT.to_string(), files.to_text()),
-            (FILES.to_string(), files.to_uri_list().into_bytes()),
-            (
-                "x-special/gnome-copied-files".to_string(),
-                files.to_gnome().into_bytes(),
-            ),
-        ],
+        Content::Text(words) => text(words).into(),
+        Content::Files(files) => {
+            let mut types = Vec::from(text(files.to_text()));
+            types.push((FILES.to_string(), files.to_uri_list().into_bytes()));
+            let gnome = "x-special/gnome-copied-files";
+            types.push((gnome.to_string(), files.to_gnome().into_bytes()));
+            types
+        }
         Content::Picture { mime_type, bytes } => {
             let png = (mime_type != picture::PNG)
                 .then(|| picture::to_png(&bytes))
@@ -99,6 +107,10 @@ mod tests {
             types,
             [
                 ("text/plain;charset=utf-8", "/home/ada/a b"),
+                ("UTF8_STRING", "/home/ada/a b"),
+                ("text/plain", "/home/ada/a b"),
+                ("TEXT", "/home/ada/a b"),
+                ("STRING", "/home/ada/a b"),
                 ("text/uri-list", "file:///home/ada/a%20b\r\n"),
                 (
                     "x-special/gnome-copied-files",

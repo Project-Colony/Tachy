@@ -10,11 +10,24 @@ pub const PNG: &str = "image/png";
 /// makes the others from the first one it was given.
 pub const TYPES: [&str; 5] = [PNG, "image/webp", "image/jpeg", "image/gif", "image/bmp"];
 
+/// Of a file of this type.
+pub fn extension(mime_type: &str) -> &'static str {
+    match mime_type {
+        "image/webp" => "webp",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/bmp" => "bmp",
+        _ => "png",
+    }
+}
+
 /// Twice the picture of a card in the mock-up, for the screens that need it.
 const WIDTH: f64 = 480.0;
 const HEIGHT: f64 = 300.0;
 /// What decoding may take in memory. A picture of 1440 by 60 000 fits.
 const MEMORY: u64 = 400 * 1024 * 1024;
+/// The largest picture that is changed to another type, in pixels.
+const MOST_CHANGED: u64 = 40_000_000;
 
 pub struct Look {
     pub size: Option<(u32, u32)>,
@@ -33,8 +46,13 @@ pub fn look(bytes: &[u8]) -> Look {
     Look { size, thumbnail }
 }
 
-/// The same picture as a PNG, the one type that every program takes.
+/// The same picture as a PNG, the one type that every program takes. `None` for
+/// one that is damaged or so large that nobody would wait for it.
 pub fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (width, height) = reader(bytes).into_dimensions().ok()?;
+    if u64::from(width) * u64::from(height) > MOST_CHANGED {
+        return None;
+    }
     let mut png = Cursor::new(Vec::new());
     decode(bytes)
         .and_then(|picture| picture.write_to(&mut png, ImageFormat::Png))
@@ -53,7 +71,8 @@ fn reader(bytes: &[u8]) -> ImageReader<Cursor<&[u8]>> {
     reader
 }
 
-fn decode(bytes: &[u8]) -> ImageResult<DynamicImage> {
+/// Its size is looked at first: a small file can hold an enormous picture.
+pub fn decode(bytes: &[u8]) -> ImageResult<DynamicImage> {
     reader(bytes).decode()
 }
 

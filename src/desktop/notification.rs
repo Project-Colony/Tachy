@@ -12,10 +12,10 @@ use zbus::{Connection, Proxy, Variant};
 const PATIENCE: Duration = Duration::from_secs(2);
 
 /// Shows `words`. Without a notification service they are in the log alone.
-pub fn show(words: &'static str) {
+pub fn show(words: String) {
     let (done, wait) = mpsc::channel();
     thread::spawn(move || {
-        let _ = done.send(block_on(notify(words)));
+        let _ = done.send(block_on(notify(&words)));
     });
     match wait.recv_timeout(PATIENCE) {
         Ok(Ok(())) => {}

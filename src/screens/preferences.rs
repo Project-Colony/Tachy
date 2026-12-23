@@ -2,15 +2,18 @@
 //! the privacy and the shortcuts.
 
 use crate::app::{self, App, Edit, Message, Turn, keys_label};
+use crate::desktop::shortcuts::{Desktop, Shortcut};
 use crate::engine::Settings;
-use crate::engine::control::Request;
+use crate::engine::control::{Request, Windows};
+use crate::engine::history::{MOST_PINNED_BYTES, MOST_PINS};
+use crate::engine::programs::{Program, Programs};
 use crate::engine::service::State as Service;
 use crate::i18n::{t, t_with};
 use crate::logging::Log;
 use crate::preferences::Language;
 use crate::ui::Look;
 use crate::ui::controls::{
-    SWITCH_SIDE, bold, choice, danger, outline, sample, scroll, switch, words,
+    SWITCH_SIDE, bold, choice, danger, outline, removable, sample, scroll, switch, words,
 };
 use crate::ui::look::Ink;
 use crate::ui::reach::Reach;
@@ -25,17 +28,36 @@ use iced::{Element, Length, Padding};
 pub const PAGE: &str = "page";
 
 /// The shortcuts, as pairs of string keys: what to press, what happens.
-const KEYS: [(&str, &str); 14] = [
+const KEYS: [(&str, &str); 33] = [
     ("keys_letters", "keys_letters_do"),
+    ("keys_filters", "keys_filters_do"),
     ("keys_move", "keys_move_do"),
     ("keys_ends", "keys_ends_do"),
     ("keys_enter", "keys_enter_do"),
     ("keys_paste", "keys_paste_do"),
+    ("keys_plain", "keys_plain_do"),
+    ("keys_lift", "keys_lift_do"),
+    ("keys_lift_one", "keys_lift_one_do"),
+    ("keys_joint", "keys_joint_do"),
+    ("keys_next", "keys_next_do"),
     ("keys_digit", "keys_digit_do"),
     ("keys_alt_digit", "keys_alt_digit_do"),
     ("keys_verbatim", "keys_verbatim_do"),
+    ("keys_closer", "keys_closer_do"),
+    ("keys_zoom", "keys_zoom_do"),
+    ("keys_edit", "keys_edit_do"),
+    ("keys_save", "keys_save_do"),
+    ("keys_open", "keys_open_do"),
+    ("keys_read", "keys_read_do"),
+    ("keys_annotate", "keys_annotate_do"),
+    ("keys_send", "keys_send_do"),
+    ("keys_show", "keys_show_do"),
     ("keys_pin", "keys_pin_do"),
+    ("keys_move_pin", "keys_move_pin_do"),
+    ("keys_name", "keys_name_do"),
     ("keys_delete", "keys_delete_do"),
+    ("keys_undo", "keys_undo_do"),
+    ("keys_forget", "keys_forget_do"),
     ("keys_word", "keys_word_do"),
     ("keys_tab", "keys_tab_do"),
     ("keys_preferences", "keys_preferences_do"),
@@ -179,7 +201,17 @@ impl<'a> Page<'a> {
         description: &str,
         control: impl Into<Element<'a, Message>>,
     ) -> Element<'a, Message> {
-        let about = column![self.title(t(title)), self.say(t(description))].spacing(3);
+        self.setting_with(title, t(description).to_string(), control)
+    }
+
+    /// The same, with a sentence that is worked out.
+    fn setting_with(
+        &self,
+        title: &str,
+        description: String,
+        control: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        let about = column![self.title(t(title)), self.say(description)].spacing(3);
         if self.is_narrow {
             column![about, control.into()].spacing(8).into()
         } else {
@@ -280,8 +312,8 @@ impl<'a> Page<'a> {
                 .filter(|lowered| read(&lowered.settings) != current)
                 .map(|lowered| {
                     self.question(
-                        cards_words("history_lowered", lowered.cards),
-                        &cards_words("delete_cards", lowered.cards),
+                        wording::cards("history_lowered", lowered.cards),
+                        &wording::cards("delete_cards", lowered.cards),
                         Edit::AcceptLimits,
                         Edit::RefuseLimits,
                     )
@@ -300,6 +332,20 @@ impl<'a> Page<'a> {
                 |settings| settings.hours,
                 &wording::duration,
                 |settings, hours| settings.hours = hours,
+            ))
+            .push(limit(
+                "history_picture_hours",
+                &HOURS,
+                |settings| settings.picture_hours,
+                &wording::duration,
+                |settings, hours| settings.picture_hours = hours,
+            ))
+            .push(limit(
+                "history_file_hours",
+                &HOURS,
+                |settings| settings.file_hours,
+                &wording::duration,
+                |settings, hours| settings.file_hours = hours,
             ))
             .push(limit(
                 "history_items",
@@ -322,12 +368,33 @@ impl<'a> Page<'a> {
                 &megabytes,
                 |settings, size| settings.total_megabytes = size,
             ));
+        let is_in_memory = settings.memory_only;
+        page = page.push(
+            column![
+                switch(
+                    &self.look,
+                    t("history_memory"),
+                    t("history_memory_desc"),
+                    is_in_memory,
+                    Some(Message::Edit(Edit::MemoryOnly(!is_in_memory)))
+                ),
+                self.say(t("history_memory_old")),
+            ]
+            .spacing(3),
+        );
         if let Some(space) = &app.page.space {
             page = page.push(self.say(t_with(
-                "history_space",
+                if space.is_in_memory {
+                    "history_space_in_memory"
+                } else {
+                    "history_space"
+                },
                 &[
                     ("history", &wording::size(space.history)),
                     ("pins", &wording::size(space.pins)),
+                    ("count", &space.pin_count.to_string()),
+                    ("most", &MOST_PINS.to_string()),
+                    ("room", &wording::size(MOST_PINNED_BYTES)),
                 ],
             )));
         }
@@ -366,18 +433,55 @@ impl<'a> Page<'a> {
         let clears = app.prefs.history.clear_on_lock;
         let lock_unknown = status.is_some_and(|status| status.lock_unknown);
 
-        let (label, words, request) = match status {
-            Some(status) if status.paused => ("resume", "privacy_paused", Request::Resume),
-            Some(_) => ("pause", "privacy_pause_desc", Request::Pause),
-            None => ("pause", "privacy_stopped", Request::Pause),
+        let ask =
+            |label: &str, request| outline(look, t(label), status.map(|_| Message::Ask(request)));
+        let is_paused = status.is_some_and(|status| status.paused);
+        let pause: Element<'a, Message> = if is_paused {
+            ask("resume", Request::Resume).into()
+        } else {
+            row![
+                ask("pause_minutes", Request::PauseFor(600)),
+                ask("pause_hour", Request::PauseFor(3600)),
+                ask("pause_open", Request::Pause),
+            ]
+            .spacing(8)
+            .wrap()
+            .vertical_spacing(8)
+            .into()
         };
-        let pause = outline(look, t(label), status.map(|_| Message::Ask(request)));
+        let pause_words = match status {
+            Some(status) if status.paused => app::paused(status),
+            Some(_) => t("privacy_pause_desc").to_string(),
+            None => t("privacy_stopped").to_string(),
+        };
+        let skips = status.is_some_and(|status| status.skips);
+        let skip: Element<'a, Message> = if skips {
+            ask("cancel", Request::Resume).into()
+        } else {
+            let skip = status.filter(|status| !status.paused);
+            let skip = skip.map(|_| Message::Ask(Request::Skip));
+            outline(look, t("skip"), skip).into()
+        };
+        let skip_words = if skips {
+            "state_skips"
+        } else {
+            "privacy_skip_desc"
+        };
 
+        let forget = self.setting(
+            "privacy_forget",
+            "privacy_forget_desc",
+            outline(
+                look,
+                t("forget_choose"),
+                (!app.shows_steps()).then_some(Message::AskToForget),
+            ),
+        );
         let loose = app.deck.loose();
         let clear: Element<'a, Message> = if app.page.clears {
             self.question(
-                cards_words("privacy_clear_sure", loose),
-                &cards_words("delete_cards", loose),
+                wording::cards("privacy_clear_sure", loose),
+                &wording::cards("delete_cards", loose),
                 Edit::AcceptClear,
                 Edit::RefuseClear,
             )
@@ -404,15 +508,30 @@ impl<'a> Page<'a> {
                 .push(lock_unknown.then(|| self.warn(t("state_lock_unknown"))))
                 .spacing(3),
             )
-            .push(self.setting("privacy_pause", words, pause))
+            .push(self.setting_with("privacy_pause", pause_words, pause))
+            .push(self.setting("privacy_skip", skip_words, skip))
+            .push(self.programs())
+            .push(forget)
             .push(clear)
             .push(paragraph(
                 "step_secrets",
-                t_with("privacy_secrets", &[("name", NAME)]),
+                t_with("privacy_secrets", &[("name", NAME), ("skip", t("skip"))]),
             ))
             .push(paragraph(
                 "privacy_return",
                 t_with("privacy_return_desc", &[("name", NAME)]),
+            ))
+            .push(paragraph(
+                "privacy_taken_back",
+                t_with("privacy_taken_back_desc", &[("name", NAME)]),
+            ))
+            .push(paragraph(
+                "privacy_formats",
+                t_with("privacy_formats_desc", &[("name", NAME)]),
+            ))
+            .push(paragraph(
+                "privacy_page",
+                t_with("privacy_page_desc", &[("name", NAME)]),
             ))
             .push(paragraph(
                 "privacy_disk",
@@ -421,23 +540,124 @@ impl<'a> Page<'a> {
             .into()
     }
 
+    /// The programs whose copies are not read, then those that can be added: the
+    /// installed password managers, and whatever has a window now.
+    fn programs(&self) -> Element<'a, Message> {
+        let look = &self.look;
+        let nothing = Programs::default();
+        let programs = self.app.page.programs.as_ref();
+        // The daemon does not always have the variables of the desktop.
+        let windows = match self.app.status().and_then(|status| status.windows) {
+            Some(windows) => Some(windows),
+            None => programs.map(|programs| programs.windows),
+        };
+        let programs = programs.unwrap_or(&nothing);
+        let list = &self.app.prefs.history.never_kept;
+        let known = || {
+            let programs_known = programs.listed.iter().chain(&programs.suggested);
+            programs_known.chain(&programs.open)
+        };
+        let chosen = list.iter().map(|class| {
+            let program = known().find(|program| program.has(class));
+            let name = program.map_or(class.as_str(), |program| &program.name);
+            removable(look, name, Message::Edit(Edit::Include(class.clone()))).into()
+        });
+        let add = |lead: &str, programs: Vec<&Program>| {
+            let buttons = programs.iter().map(|program| {
+                let add = Message::Edit(Edit::Exclude(program.class.clone()));
+                outline(look, &program.name, Some(add)).into()
+            });
+            (!programs.is_empty()).then(|| {
+                let lead = container(self.say(t(lead))).center_y(look.px(28.0));
+                let all = std::iter::once(lead.into()).chain(buttons);
+                Row::with_children(all)
+                    .spacing(8)
+                    .wrap()
+                    .vertical_spacing(8)
+            })
+        };
+        let free = |program: &&Program| !program.is_on(list);
+        let suggested: Vec<_> = programs.suggested.iter().filter(free).collect();
+        let mut open: Vec<_> = programs.open.iter().filter(free).collect();
+        open.retain(|program| !suggested.iter().any(|it| it.has(&program.class)));
+
+        let about = column![
+            self.title(t("privacy_programs")),
+            self.say(t("privacy_programs_desc")),
+        ];
+        let mut content = column![about.spacing(3)].spacing(8);
+        let warning = match windows {
+            Some(Windows::NotHere) => Some("privacy_programs_unknown"),
+            Some(Windows::NoAnswer) => Some("privacy_programs_no_answer"),
+            Some(Windows::Known) | None => None,
+        };
+        content = content.push(warning.map(|key| self.warn(t(key))));
+        content
+            .push((!list.is_empty()).then(|| {
+                Row::with_children(chosen)
+                    .spacing(8)
+                    .wrap()
+                    .vertical_spacing(8)
+            }))
+            .push(add("programs_installed", suggested))
+            .push(add("programs_open", open))
+            .into()
+    }
+
     fn shortcuts(&self) -> Element<'a, Message> {
         let app = self.app;
         let look = &self.look;
-        let toggle = match app.desktop.file() {
-            Some(file) => t_with("shortcut_line", &[("keys", &keys_label()), ("file", file)]),
-            None => t_with("shortcut_command", &[("keys", &keys_label())]),
+        let bind = |title: &str, shortcut| {
+            let keys = keys_label(shortcut);
+            let words = match app.desktop.file() {
+                Some(file) if shortcut == Shortcut::Toggle => {
+                    t_with("shortcut_line", &[("keys", &keys), ("file", file)])
+                }
+                Some(_) => t_with("shortcut_line_too", &[("keys", &keys)]),
+                None => t_with("shortcut_command", &[("keys", &keys)]),
+            };
+            column![
+                self.title(t(title)),
+                self.say(words),
+                self.sample(app.line_for(shortcut)),
+            ]
+            .spacing(6)
         };
+        // Without a window below, nothing can be pasted for the moment.
+        let is_hyprland =
+            app.can_paste || matches!(app.desktop, Desktop::HyprlandLua | Desktop::HyprlandConf);
+        let pastes = app.prefs.enter_pastes;
+        let enter = is_hyprland.then(|| {
+            switch(
+                look,
+                t("shortcut_enter"),
+                &t_with("shortcut_enter_desc", &[("name", NAME)]),
+                pastes,
+                Some(Message::Edit(Edit::EnterPastes(!pastes))),
+            )
+        });
         let mut page = self
             .heading("preferences_cat_shortcuts", "shortcuts_desc")
-            .push(
-                column![
-                    self.title(t("shortcut_open")),
-                    self.say(toggle),
-                    self.sample(app.toggle_line()),
-                ]
-                .spacing(6),
-            );
+            .push(bind("shortcut_open", Shortcut::Toggle))
+            .push(enter);
+        let pile = |words: &str, shortcut| {
+            let words = t_with(words, &[("keys", &keys_label(shortcut))]);
+            column![self.say(words), self.sample(app.line_for(shortcut))].spacing(6)
+        };
+        let elsewhere = (!app.can_paste).then(|| self.say(t("shortcut_pile_elsewhere")));
+        page = page.push(
+            column![
+                self.title(t("shortcut_pile")),
+                self.say(t("shortcut_pile_desc")),
+            ]
+            .push(elsewhere)
+            .push(pile("shortcut_collect", Shortcut::Collect))
+            .push(pile("shortcut_next", Shortcut::Next))
+            .spacing(8),
+        );
+        page = page
+            .push(bind("shortcut_skip", Shortcut::Skip))
+            .push(bind("shortcut_pause", Shortcut::Pause));
         if let Some(rule) = app.desktop.hide_from_sharing() {
             page = page.push(
                 column![
@@ -452,6 +672,12 @@ impl<'a> Page<'a> {
             .iter()
             .filter(|(keys, _)| *keys != "keys_paste" || app.can_paste)
             .map(|(keys, action)| {
+                let action = match *keys {
+                    "keys_enter" if app.enter_pastes() => "keys_enter_pastes",
+                    "keys_paste" if app.enter_pastes() => "keys_paste_copies",
+                    "keys_plain" if app.enter_pastes() => "keys_plain_pastes",
+                    _ => action,
+                };
                 row![
                     words(look, t(keys), 13.0, self.ink.text).width(210.0 * self.typo.scale),
                     words(look, t(action), 13.0, self.ink.muted).width(Length::Fill),
@@ -498,14 +724,5 @@ impl<'a> Page<'a> {
                 .spacing(8),
             )
             .into()
-    }
-}
-
-/// "1 card" or "12 cards", in a sentence.
-fn cards_words(key: &str, cards: usize) -> String {
-    if cards == 1 {
-        t(&format!("{key}_one")).to_string()
-    } else {
-        t_with(key, &[("count", &cards.to_string())])
     }
 }

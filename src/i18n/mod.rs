@@ -141,6 +141,16 @@ mod tests {
         }
     }
 
+    /// A line could start with the sign otherwise.
+    #[test]
+    fn french_holds_its_signs_with_a_no_break_space() {
+        for (key, french) in fr::STRINGS {
+            for loose in [" :", " ;", " !", " ?", " %", " »", "« "] {
+                assert!(!french.contains(loose), "{key}: {loose:?}");
+            }
+        }
+    }
+
     /// The shared labels are not copied into these tables, yet they must
     /// still resolve through `t_in`, in the requested locale.
     #[test]

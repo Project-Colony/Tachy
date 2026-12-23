@@ -52,6 +52,10 @@ wayland-protocols = { version = "0.32.13", features = ["server", "staging"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["server"] }
 wayland-server = "0.31.14"
 
+# The tests draw hundreds of pictures, and decode one of 86 million pixels.
+[profile.dev.package."*"]
+opt-level = 1
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

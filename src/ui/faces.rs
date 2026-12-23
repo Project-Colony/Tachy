@@ -1,9 +1,10 @@
 //! What a card looks like. Lengths are those of the design, where a card is 190
 //! by 190 and the raised one 270 by 222.
 
-use super::fit::{fit, measure};
+use super::fit::{self, fit, fit_around, measure};
 use super::look::{Ink, Look, mix};
 use super::press::paint;
+use crate::engine::search::Query;
 use crate::i18n::{t, t_with};
 use colony_ui::contrast_on;
 use colony_ui::fonts::icon_font;
@@ -33,6 +34,18 @@ pub struct Leaf<'a> {
     pub note: String,
     /// The last line of the raised card, which has more room.
     pub long_note: String,
+    /// The title and the last line have words of the card, which a search can have
+    /// found, and not words of Tachy alone.
+    pub has_own_title: bool,
+    pub has_own_note: bool,
+    /// The one that the user gave to a card that has no title of its own.
+    pub name: Option<&'a str>,
+    /// It is among those that are about to be erased.
+    pub is_going: bool,
+    /// The formatting of its text is kept too.
+    pub is_formatted: bool,
+    /// It is taken with others.
+    pub is_lifted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +54,8 @@ pub enum Face<'a> {
     Link {
         host: &'a str,
         path: &'a str,
+        /// The words that led to it. Can be empty.
+        title: &'a str,
     },
     Colour {
         code: &'a str,
@@ -68,6 +83,19 @@ pub enum Face<'a> {
     },
     /// The outline of a card that is not there.
     Ghost(Option<String>),
+    /// The same, for a copy that was not kept, and why.
+    Absent {
+        icon: char,
+        title: String,
+        words: String,
+    },
+}
+
+impl Face<'_> {
+    /// Whether nobody can take it.
+    pub fn is_outline(&self) -> bool {
+        matches!(self, Self::Ghost(_) | Self::Absent { .. })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -89,6 +117,8 @@ pub enum Picture<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Body,
+    /// Brings it closer, or puts it back.
+    Look,
     Pin,
     Delete,
 }
@@ -96,9 +126,26 @@ pub enum Part {
 /// How a card stands at this moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
+    /// Of the whole card.
     pub bounds: Rectangle,
+    /// What can be seen of it: its left edge when it is folded.
+    pub shown: Rectangle,
+    /// From 0 to 1.
+    pub folded: f32,
+    /// From 0 to 1: how much it stands out to be erased.
+    pub going: f32,
+    /// From 0 to 1: how much it stands out to be taken with others.
+    pub lifted: f32,
+    /// Others are taken together, and Enter leaves this one out.
+    pub is_left_out: bool,
+    /// How many pinned cards there are, for the one that is above the others.
+    pub stack: Option<usize>,
     /// From 0 to 1: how much it has risen.
     pub risen: f32,
+    /// From 0 to 1: how close it is.
+    pub grown: f32,
+    /// Something else shows what it holds.
+    pub is_covered: bool,
     /// From 0 to 1: the pointer is on it.
     pub hover: f32,
     /// The part under the pointer.
@@ -115,6 +162,9 @@ const RADIUS: f32 = 14.0;
 /// The centre of the number, from the corner, and its radius.
 const BADGE: f32 = 24.0;
 const BADGE_RADIUS: f32 = 13.0;
+/// The same for the sign of a text that has its formatting, on the left of it.
+const FORMAT_RADIUS: f32 = 9.0;
+const FORMAT_GAP: f32 = 5.0;
 /// The first letters of a text are this far down.
 const FIRST_LINE: f32 = 60.0;
 const BODY: f32 = 15.0;
@@ -125,25 +175,33 @@ const SIGN: f32 = 22.0;
 /// Between the two signs, so that one is not pressed for the other.
 const BETWEEN_SIGNS: f32 = 6.0;
 
+/// What the last line of a card needs, from the bottom.
+pub const LAST_LINE: f32 = 28.0;
+
 /// The height of the raised card. No text is longer, once cut.
 const RAISED_HEIGHT: f32 = 222.0;
 /// More than the raised card can show.
 const MOST_LETTERS: usize = 420;
 const MOST_LINES: usize = 12;
 
+const CLOSER: char = '\u{f077}';
+const BACK: char = '\u{f078}';
 const PIN: char = '\u{f08d}';
 const TRASH: char = '\u{f2ed}';
 const PICTURE: char = '\u{f03e}';
+/// The letter of a font.
+const FORMATTED: char = '\u{f031}';
 
 /// The place of the signs of a card.
 pub fn sign(look: &Look, pose: &Pose, part: Part) -> Rectangle {
     let place = Place::of(look, pose);
     let side = look.px(SIGN);
-    let from_right = if part == Part::Pin {
-        side
-    } else {
-        2.0 * side + look.px(BETWEEN_SIGNS)
+    let before = match part {
+        Part::Pin | Part::Body => 0.0,
+        Part::Delete => 1.0,
+        Part::Look => 2.0,
     };
+    let from_right = side + before * (side + look.px(BETWEEN_SIGNS));
     Rectangle {
         x: pose.bounds.x + pose.bounds.width - look.px(SIDE - 5.0) - from_right,
         y: place.note - look.px(4.0) - side / 2.0,
@@ -197,22 +255,21 @@ pub fn words_of_steps(look: &Look, leaves: &[Leaf<'_>], card: Size) -> f32 {
 
 /// The part of a card under a point.
 pub fn part_at(look: &Look, leaf: &Leaf<'_>, pose: &Pose, point: Point) -> Option<Part> {
-    if !pose.bounds.contains(point) {
+    if !pose.shown.contains(point) {
         return None;
     }
-    if leaf.pinned.is_none() {
+    if leaf.pinned.is_none() || pose.folded > 0.5 {
         return Some(Part::Body);
     }
-    let (pin, delete) = (sign(look, pose, Part::Pin), sign(look, pose, Part::Delete));
-    if pin.contains(point) {
-        Some(Part::Pin)
-    } else if delete.contains(point) {
-        Some(Part::Delete)
-    } else if pin.union(&delete).contains(point) {
+    let place = |part| sign(look, pose, part);
+    let signs = [Part::Pin, Part::Delete, Part::Look];
+    let under = signs.into_iter().find(|part| place(*part).contains(point));
+    let all = place(Part::Pin).union(&place(Part::Look));
+    match under {
         // Between them, a click means neither the card nor a sign.
-        None
-    } else {
-        Some(Part::Body)
+        None if all.contains(point) => None,
+        None => Some(Part::Body),
+        sign => sign,
     }
 }
 
@@ -237,10 +294,18 @@ impl Place {
     }
 }
 
-/// Draws a card. `clip` is what can be seen of the hand.
-pub fn draw(renderer: &mut Renderer, look: &Look, leaf: &Leaf<'_>, pose: &Pose, clip: Rectangle) {
+/// Draws a card, with a mark on what was searched for. `clip` is what can be seen
+/// of the hand.
+pub fn draw(
+    renderer: &mut Renderer,
+    look: &Look,
+    leaf: &Leaf<'_>,
+    pose: &Pose,
+    query: &Query,
+    clip: Rectangle,
+) {
     // The edge is on the line, half of it outside.
-    let Some(seen) = pose.bounds.expand(look.px(3.0)).intersection(&clip) else {
+    let Some(seen) = pose.shown.expand(look.px(3.0)).intersection(&clip) else {
         return;
     };
     let fill = mix(look.card, look.raised, pose.risen.max(0.4 * pose.hover));
@@ -248,33 +313,24 @@ pub fn draw(renderer: &mut Renderer, look: &Look, leaf: &Leaf<'_>, pose: &Pose, 
     let mut pen = Pen {
         renderer,
         look,
-        ink: look.on(if pose.chosen { look.raised } else { look.card }),
+        // An outline has no ground of its own.
+        ink: look.on(match (leaf.face.is_outline(), pose.chosen) {
+            (true, _) => look.ground,
+            (_, true) => look.raised,
+            (_, false) => look.card,
+        }),
         fill,
         pose,
         place: Place::of(look, pose),
+        query,
         clip: seen,
     };
-    pen.layer(|pen| {
-        pen.ground(matches!(leaf.face, Face::Ghost(_)));
-        pen.face(leaf);
-        pen.note(leaf);
-    });
-    let is_square = match &leaf.face {
-        Face::Picture { .. } => true,
-        Face::Colour { color, .. } => color.a < 1.0,
-        _ => false,
-    };
-    if is_square {
-        pen.layer(|pen| pen.mat());
+    pen.layer(|pen| pen.ground(&leaf.face));
+    if pose.folded > 0.0 {
+        pen.fold(leaf);
+        return;
     }
-    pen.layer(|pen| {
-        if let Some(number) = leaf.number {
-            pen.badge(number);
-        }
-        if let Some(pinned) = leaf.pinned {
-            pen.signs(pinned);
-        }
-    });
+    pen.contents(leaf);
 }
 
 /// Lines are cut after a hyphen, which would leave the "--" of "--locked" alone at
@@ -314,6 +370,7 @@ struct Pen<'a> {
     fill: Color,
     pose: &'a Pose,
     place: Place,
+    query: &'a Query,
     clip: Rectangle,
 }
 
@@ -325,6 +382,37 @@ enum Hold {
 }
 
 impl Pen<'_> {
+    /// Everything on the ground of the card.
+    fn contents(&mut self, leaf: &Leaf<'_>) {
+        let is_covered = self.pose.is_covered;
+        self.layer(|pen| {
+            if !is_covered {
+                pen.face(leaf);
+            }
+            pen.note(leaf);
+        });
+        let is_square = !is_covered
+            && match &leaf.face {
+                Face::Picture { .. } => true,
+                Face::Colour { color, .. } => color.a < 1.0,
+                _ => false,
+            };
+        if is_square {
+            self.layer(|pen| pen.mat());
+        }
+        self.layer(|pen| {
+            if let Some(number) = leaf.number {
+                pen.badge(number);
+            }
+            if leaf.is_formatted {
+                pen.format(leaf.number.is_some());
+            }
+            if let Some(pinned) = leaf.pinned {
+                pen.signs(pinned);
+            }
+        });
+    }
+
     /// Draws above what is there already.
     fn layer(&mut self, draw: impl FnOnce(&mut Pen<'_>)) {
         self.within(self.clip, draw);
@@ -334,8 +422,9 @@ impl Pen<'_> {
     /// picture at the edge of its layer only, and only when it is told that it
     /// goes over it: hence the `INFINITE` of the texts.
     fn within(&mut self, clip: Rectangle, draw: impl FnOnce(&mut Pen<'_>)) {
-        let (look, ink, fill, pose, place) =
-            (self.look, self.ink, self.fill, self.pose, self.place);
+        let (look, ink, fill, pose, place, query) = (
+            self.look, self.ink, self.fill, self.pose, self.place, self.query,
+        );
         self.renderer.with_layer(clip, |renderer| {
             draw(&mut Pen {
                 renderer,
@@ -344,6 +433,7 @@ impl Pen<'_> {
                 fill,
                 pose,
                 place,
+                query,
                 clip,
             });
         });
@@ -386,9 +476,61 @@ impl Pen<'_> {
 
     /// A line of a card, shortened in the middle if it is too long.
     fn fitted(&mut self, words: &str, font: Font, size: f32, color: Color, base: f32, room: f32) {
+        self.fitted_at(self.left(), words, font, size, color, base, room);
+    }
+
+    /// The same for words of Tachy, which nobody searched for.
+    fn plain(&mut self, words: &str, font: Font, size: f32, color: Color, base: f32, room: f32) {
         let words = fit(words, font, self.look.size(size), room, 1);
-        let left = Hold::Left(self.left());
-        self.line(words, font, size, color, left, base);
+        self.line(words, font, size, color, Hold::Left(self.left()), base);
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "a line has all of these")]
+    fn fitted_at(
+        &mut self,
+        left: f32,
+        words: &str,
+        font: Font,
+        size: f32,
+        mut color: Color,
+        base: f32,
+        room: f32,
+    ) {
+        let letters = self.look.size(size);
+        let mut shown = fit(words, font, letters, room, 1);
+        let mut marks = self.query.marks(&shown);
+        if marks.is_empty()
+            && let Some(part) = self.query.marks(words).first()
+        {
+            shown = fit_around(words, part, font, letters, room);
+            marks = self.query.marks(&shown);
+        }
+        if !marks.is_empty() {
+            color = if self.pose.chosen {
+                self.ink.heading
+            } else {
+                self.ink.text
+            };
+            let places = fit::places(&shown, &marks, font, letters, f32::INFINITY);
+            self.marks(&places, Vector::new(left, base - letters * 1.01));
+        }
+        self.line(shown, font, size, color, Hold::Left(left), base);
+    }
+
+    /// What was searched for, marked behind its letters and under them.
+    fn marks(&mut self, places: &[Rectangle], at: Vector) {
+        let look = self.look;
+        let (mark, under) = (look.mark_on(self.fill), look.accent_on(self.fill));
+        for place in places {
+            let place = *place + at;
+            let bar = Rectangle {
+                y: place.y + place.height - look.px(1.5),
+                height: look.px(1.5),
+                ..place
+            };
+            self.quad(place, 0.0, mark);
+            self.quad(bar, 0.0, under);
+        }
     }
 
     fn left(&self) -> f32 {
@@ -400,11 +542,16 @@ impl Pen<'_> {
         (self.pose.bounds.width - 2.0 * self.look.px(SIDE)).max(1.0)
     }
 
-    fn ground(&mut self, is_ghost: bool) {
+    fn ground(&mut self, face: &Face<'_>) {
         let (look, pose) = (self.look, self.pose);
         let radius = look.px(RADIUS);
-        if is_ghost {
-            let color = mix(look.line, look.accent, pose.risen * 0.6);
+        if face.is_outline() {
+            // One that has something to say stands out a little more.
+            let edge = match face {
+                Face::Absent { .. } => mix(look.line, self.ink.muted, 0.5),
+                _ => look.line,
+            };
+            let color = mix(edge, look.accent, pose.risen * 0.6);
             paint(self.renderer, pose.bounds, |frame| {
                 let size = frame.size();
                 let inner = Size::new(size.width - 2.0, size.height - 2.0);
@@ -425,10 +572,19 @@ impl Pen<'_> {
         let quiet = mix(look.line, look.accent, 0.45 * pose.hover);
         let width = 1.0 + (look.px(3.0).round() - 1.0) * pose.risen;
         let width = if look.strong { width.max(1.5) } else { width };
+        let width = width.max(1.0 + look.px(1.0) * pose.going.max(pose.lifted));
+        let raised = if pose.is_left_out {
+            // As thick, or nobody would see where the arrows are.
+            mix(self.fill, self.ink.text, 0.55)
+        } else {
+            look.accent
+        };
+        let edge = mix(quiet, raised, pose.risen);
+        let edge = mix(edge, look.accent, pose.lifted);
         let quad = Quad {
-            bounds: pose.bounds.expand(width / 2.0),
-            border: border::rounded(radius)
-                .color(mix(quiet, look.accent, pose.risen))
+            bounds: pose.shown.expand(width / 2.0),
+            border: border::rounded(radius.min(pose.shown.width / 2.0))
+                .color(mix(edge, look.error, pose.going))
                 .width(width),
             ..Quad::default()
         };
@@ -443,22 +599,35 @@ impl Pen<'_> {
 
     fn face(&mut self, leaf: &Leaf<'_>) {
         match &leaf.face {
-            Face::Text(start) => self.text(start),
-            Face::Link { host, path } => self.link(host, path),
+            Face::Text(start) => {
+                self.name(leaf);
+                self.text(start);
+            }
+            Face::Link { host, path, title } => {
+                self.name(leaf);
+                self.link(host, path, title);
+            }
             Face::Colour { code, color } => self.colour(code, *color),
-            Face::Picture { title, picture } => self.picture(title, *picture),
+            Face::Picture { title, picture } => {
+                self.picture(*picture);
+                self.title(title, leaf.has_own_title);
+            }
             Face::Files {
                 title,
                 names,
                 count,
                 lost,
-            } => self.files(title, names, *count, *lost),
+            } => {
+                self.files(names, *count, *lost);
+                self.title(title, leaf.has_own_title);
+            }
             Face::Step {
                 icon,
                 title,
                 words,
                 action,
             } => self.step(*icon, title, words, action.as_deref()),
+            Face::Absent { icon, title, words } => self.absent(*icon, title, words),
             Face::Ghost(words) => {
                 if let Some(words) = words {
                     let top = self.pose.bounds.y + self.look.px(FIRST_LINE - BODY);
@@ -468,7 +637,83 @@ impl Pen<'_> {
         }
     }
 
-    fn title(&mut self, title: &str) {
+    /// The name of a card without a title, beside its number.
+    fn name(&mut self, leaf: &Leaf<'_>) {
+        let Some(name) = leaf.name else {
+            return;
+        };
+        let color = if self.pose.chosen {
+            self.ink.heading
+        } else {
+            self.ink.text
+        };
+        let mut signs = 0.0;
+        if leaf.number.is_some() {
+            signs = BADGE + BADGE_RADIUS + 6.0 - SIDE;
+        }
+        if leaf.is_formatted {
+            signs += 2.0 * FORMAT_RADIUS + FORMAT_GAP;
+        }
+        let signs = self.look.px(signs);
+        let base = self.pose.bounds.y + self.look.px(BADGE + 5.0);
+        let room = (self.room() - signs).max(1.0);
+        self.fitted(name, self.look.typo.bold, SMALL_BODY, color, base, room);
+    }
+
+    /// A pinned card on its way to its edge: what it shows fades out. The edge
+    /// above the others says how many there are.
+    fn fold(&mut self, leaf: &Leaf<'_>) {
+        let (look, pose) = (self.look, self.pose);
+        let inside = pose.shown.shrink(1.5);
+        let veil = (pose.folded * 1.8).min(1.0);
+        if veil < 1.0
+            && let Some(clip) = inside.intersection(&self.clip)
+        {
+            let whole = Pose {
+                folded: 0.0,
+                shown: pose.bounds,
+                ..*pose
+            };
+            self.within(clip, |pen| {
+                let mut pen = Pen {
+                    renderer: &mut *pen.renderer,
+                    pose: &whole,
+                    ..*pen
+                };
+                pen.contents(leaf);
+                pen.layer(|pen| {
+                    let fill = Color {
+                        a: veil,
+                        ..pen.fill
+                    };
+                    pen.quad(inside, look.px(RADIUS), fill);
+                });
+            });
+        }
+        let Some(count) = pose.stack.filter(|_| pose.folded > 0.5) else {
+            return;
+        };
+        let shown = (pose.folded - 0.5) * 2.0;
+        let color = mix(self.fill, self.ink.text, shown);
+        let accent = mix(self.fill, look.accent_on(self.fill), shown);
+        let (middle, bottom) = (pose.shown.center_x(), pose.shown.y + pose.shown.height);
+        let size = if count > 99 { 10.0 } else { 12.0 };
+        let font = look.typo.bold;
+        self.layer(|pen| {
+            pen.sign_at(PIN, 11.0, accent, middle, pose.shown.y + look.px(28.0));
+            let base = bottom - look.px(17.0);
+            pen.line(
+                count.to_string(),
+                font,
+                size,
+                color,
+                Hold::Centre(middle),
+                base,
+            );
+        });
+    }
+
+    fn title(&mut self, title: &str, is_own: bool) {
         let (color, size) = if self.pose.chosen {
             (self.ink.heading, 14.0)
         } else {
@@ -476,12 +721,19 @@ impl Pen<'_> {
         };
         let room = self.room();
         let font = self.look.typo.bold;
-        self.fitted(title, font, size, color, self.place.title, room);
+        if is_own {
+            self.fitted(title, font, size, color, self.place.title, room);
+        } else {
+            self.plain(title, font, size, color, self.place.title, room);
+        }
     }
 
     fn note(&mut self, leaf: &Leaf<'_>) {
         // The keys are those of the raised card.
         let words = match (self.pose.under, leaf.pinned, self.pose.chosen) {
+            (Some(Part::Look), _, true) if self.pose.grown > 0.5 => t("sign_back_keys"),
+            (Some(Part::Look), _, true) => t("sign_look_keys"),
+            (Some(Part::Look), _, false) => t("sign_look"),
             (Some(Part::Delete), _, true) => t("sign_delete_keys"),
             (Some(Part::Delete), _, false) => t("delete"),
             (Some(Part::Pin), Some(true), true) => t("sign_unpin_keys"),
@@ -493,7 +745,7 @@ impl Pen<'_> {
         };
         let signs = match leaf.pinned {
             None => 0.0,
-            Some(_) if self.shows_signs() => 2.0 * SIGN + BETWEEN_SIGNS - 4.0,
+            Some(_) if self.shows_signs() => 3.0 * SIGN + 2.0 * BETWEEN_SIGNS - 4.0,
             Some(true) => SIGN - 4.0,
             Some(false) => 0.0,
         };
@@ -505,7 +757,13 @@ impl Pen<'_> {
         };
         let font = self.look.typo.regular;
         let room = self.room() - signs;
-        self.fitted(words, font, NOTE, color, self.place.note, room);
+        if leaf.has_own_note
+            && !matches!(self.pose.under, Some(Part::Look | Part::Pin | Part::Delete))
+        {
+            self.fitted(words, font, NOTE, color, self.place.note, room);
+        } else {
+            self.plain(words, font, NOTE, color, self.place.note, room);
+        }
     }
 
     fn text(&mut self, start: &str) {
@@ -547,11 +805,13 @@ impl Pen<'_> {
             return;
         };
         let left = self.left();
+        let marks = fit::places(&words, &self.query.marks(&words), font, size, room);
         self.within(clip, |pen| {
+            pen.marks(&marks, Vector::new(left, top));
             pen.renderer.fill_text(
                 text::Text {
                     content: words,
-                    bounds: Size::new(room, look.px(RAISED_HEIGHT)),
+                    bounds: Size::new(room, look.px(RAISED_HEIGHT).max(height)),
                     size: Pixels(size),
                     line_height: text::LineHeight::default(),
                     font,
@@ -587,12 +847,16 @@ impl Pen<'_> {
         }
     }
 
-    fn link(&mut self, host: &str, path: &str) {
+    /// The site, the words of the link, and the page. A small card has no line for
+    /// the page when there are words.
+    fn link(&mut self, host: &str, path: &str, title: &str) {
         let look = self.look;
         let bounds = self.pose.bounds;
         let bottom = bounds.y + bounds.height;
-        // The three lines of the words, above the last one.
-        let (host_line, path_line) = (bottom - look.px(78.0), bottom - look.px(57.0));
+        let has_both = !title.is_empty() && !path.is_empty() && self.pose.chosen;
+        // The lines of the words, above the last one.
+        let up = if has_both { 13.0 } else { 0.0 };
+        let (host_line, second_line) = (bottom - look.px(78.0 + up), bottom - look.px(57.0 + up));
         let radius = look.px(16.0);
         let centre = Point::new(
             bounds.x + look.px(20.0) + radius,
@@ -605,13 +869,24 @@ impl Pen<'_> {
             self.globe(centre, radius);
         }
         let room = self.room();
-        let (title, second) = if self.pose.chosen {
-            (self.ink.heading, self.ink.muted)
+        let ink = self.ink;
+        let first = if self.pose.chosen {
+            ink.heading
         } else {
-            (self.ink.text, self.ink.muted)
+            ink.text
         };
-        self.fitted(host, look.typo.bold, BODY, title, host_line, room);
-        self.fitted(path, look.typo.regular, 13.0, second, path_line, room);
+        let regular = look.typo.regular;
+        self.fitted(host, look.typo.bold, BODY, first, host_line, room);
+        let (second, color) = if title.is_empty() {
+            (path, ink.muted)
+        } else {
+            (title, ink.text)
+        };
+        self.fitted(second, regular, 13.0, color, second_line, room);
+        if has_both {
+            let third_line = second_line + look.px(20.0);
+            self.fitted(path, regular, 13.0, ink.muted, third_line, room);
+        }
     }
 
     fn globe(&mut self, centre: Point, radius: f32) {
@@ -673,7 +948,7 @@ impl Pen<'_> {
         };
         self.renderer
             .with_layer(self.clip, |renderer| renderer.fill_quad(quad, color));
-        self.title(code);
+        self.title(code, true);
     }
 
     /// What shows through a transparent colour.
@@ -698,7 +973,7 @@ impl Pen<'_> {
         });
     }
 
-    fn picture(&mut self, title: &str, picture: Picture<'_>) {
+    fn picture(&mut self, picture: Picture<'_>) {
         let window = self.window();
         let ground = mix(self.fill, self.look.line, 0.6);
         self.quad(window, self.look.px(8.0), ground);
@@ -732,7 +1007,6 @@ impl Pen<'_> {
             }
             Picture::Coming => {}
         }
-        self.title(title);
     }
 
     /// A slanted line over a sign, with a gap on both sides of it.
@@ -771,7 +1045,7 @@ impl Pen<'_> {
         );
     }
 
-    fn files(&mut self, title: &str, names: &[String], count: usize, lost: bool) {
+    fn files(&mut self, names: &[String], count: usize, lost: bool) {
         let look = self.look;
         let bounds = self.pose.bounds;
         // The stack of the design is 106 high under the edge of the card.
@@ -795,7 +1069,6 @@ impl Pen<'_> {
             // Each one covers the last.
             self.quad(sheet, 5.0 * unit, fill);
         }
-        self.title(title);
         // The raised card has room for them. A single file is named already.
         if self.pose.chosen && count > 1 {
             let behind = 14.0 * unit * (sheets.len() - 1) as f32;
@@ -826,9 +1099,28 @@ impl Pen<'_> {
         let font = look.typo.regular;
         for (place, line) in lines.iter().enumerate() {
             let base = top + step * place as f32;
-            let line = fit(line, font, look.size(SIZE), room, 1);
-            self.line(line, font, SIZE, self.ink.text, Hold::Left(left), base);
+            self.fitted_at(left, line, font, SIZE, self.ink.text, base, room);
         }
+    }
+
+    /// Why there is no card. The words get smaller before they are cut: they are
+    /// all there is to know.
+    fn absent(&mut self, icon: char, title: &str, words: &str) {
+        let look = self.look;
+        let bounds = self.pose.bounds;
+        let color = mix(look.ground, look.warning, 0.75);
+        let x = bounds.x + look.px(31.0);
+        self.sign_at(icon, 18.0, color, x, bounds.y + look.px(STEP_ICON));
+        let top = bounds.y + look.px(STEP_TITLE);
+        let ink = look.on(look.ground);
+        let (bold, regular) = (look.typo.bold, look.typo.regular);
+        self.paragraph(title, bold, STEP_TITLE_SIZE, ink.text, top);
+        let room = self.room();
+        let top = top + title_height(look, title, room);
+        let height = self.place.note - look.px(NOTE + 4.0) - top;
+        let fits = |size: &f32| measure(words, regular, look.size(*size), room).height <= height;
+        let size = [12.0, 11.0, 10.0].into_iter().find(fits).unwrap_or(9.0);
+        self.paragraph(words, regular, size, ink.muted, top);
     }
 
     fn step(&mut self, icon: char, title: &str, words: &str, action: Option<&str>) {
@@ -937,12 +1229,17 @@ impl Pen<'_> {
             width: 2.0 * radius,
             height: 2.0 * radius,
         };
-        let fill = mix(look.line, look.accent, self.pose.risen);
+        let fill = mix(
+            look.line,
+            look.accent,
+            self.pose.risen.max(self.pose.lifted),
+        );
         // Cut out of what is under it, which can have the same colour.
         self.quad(disc.expand(look.px(2.0)), radius + look.px(2.0), self.fill);
         self.quad(disc, radius, fill);
         // After nine there is no key for it.
-        let (font, size, color) = match (self.pose.chosen, number) {
+        let is_on = self.pose.chosen || self.pose.lifted > 0.5;
+        let (font, size, color) = match (is_on, number) {
             (true, _) => (look.typo.bold, 13.0, contrast_on(look.accent)),
             (_, 1..=9) => (look.typo.bold, 13.0, look.on(look.line).text),
             _ => (look.typo.regular, 11.0, look.on(look.line).faint),
@@ -959,6 +1256,28 @@ impl Pen<'_> {
         );
     }
 
+    /// Says that the formatting of a text is kept, beside its number.
+    fn format(&mut self, has_number: bool) {
+        let look = self.look;
+        let bounds = self.pose.bounds;
+        let radius = look.px(FORMAT_RADIUS);
+        let from_right = if has_number {
+            BADGE + BADGE_RADIUS + FORMAT_GAP + FORMAT_RADIUS
+        } else {
+            BADGE
+        };
+        let centre = Point::new(
+            bounds.x + bounds.width - look.px(from_right),
+            bounds.y + look.px(BADGE),
+        );
+        let corner = centre - Vector::new(radius, radius);
+        let disc = Rectangle::new(corner, Size::new(2.0 * radius, 2.0 * radius));
+        // A colour can be under it.
+        self.quad(disc.expand(look.px(2.0)), radius + look.px(2.0), self.fill);
+        let color = self.ink.muted;
+        self.sign_at(FORMATTED, 10.0, color, centre.x, centre.y + look.px(3.6));
+    }
+
     fn shows_signs(&self) -> bool {
         self.pose.hover > 0.0 || self.pose.chosen
     }
@@ -970,13 +1289,20 @@ impl Pen<'_> {
         } else {
             self.pose.hover
         };
-        for (part, sign_of) in [(Part::Pin, PIN), (Part::Delete, TRASH)] {
+        let look_sign = if self.pose.grown > 0.5 { BACK } else { CLOSER };
+        for (part, sign_of) in [
+            (Part::Pin, PIN),
+            (Part::Delete, TRASH),
+            (Part::Look, look_sign),
+        ] {
             let is_on = part == Part::Pin && pinned;
             let strength = if is_on { 1.0 } else { shown };
             if strength == 0.0 {
                 continue;
             }
-            let area = sign(look, self.pose, part);
+            // Smaller and lower on a small card, whose title is just above.
+            let low = look.px(2.0 * (1.0 - self.pose.risen));
+            let area = sign(look, self.pose, part).shrink(low) + Vector::new(0.0, low);
             let is_under = self.pose.under == Some(part);
             // A pin that holds is told by its shape too.
             let plate = match (is_on, is_under, self.pose.pressed) {

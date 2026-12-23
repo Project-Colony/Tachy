@@ -1,12 +1,13 @@
 //! The words and the buttons around the hand, and those of Preferences.
 
+use super::fit::fit;
 use super::look::{Look, mix};
 use super::press::{Press, Status};
 use colony_ui::contrast_on;
 use colony_ui::fonts::{glyph_font, icon_font};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{Frame, LineCap, LineJoin, Path, Stroke};
-use iced::widget::{Text, column, container, row, scrollable, space, text};
+use iced::widget::{Row, Text, column, container, row, scrollable, space, text};
 use iced::{Border, Color, Element, Length, Padding, Point, Size, Theme, border};
 
 /// Words in the interface font.
@@ -53,6 +54,11 @@ fn strength(status: Status) -> f32 {
     } else {
         0.16 * status.hover
     }
+}
+
+/// "Copy" of "Copy (Enter)", where there is no room for both.
+pub fn without_keys(label: &'static str) -> &'static str {
+    label.split(" (").next().unwrap_or(label)
 }
 
 /// The main thing to do, a full pill.
@@ -134,6 +140,35 @@ pub fn outline<'a, Message: Clone + 'a>(
         }
     })
     .on_press_maybe(message)
+    .height(look.px(28.0))
+    .padding(Padding::from([0.0, look.px(12.0)]))
+}
+
+/// Something on a list, which a click takes away.
+pub fn removable<'a, Message: Clone + 'a>(
+    look: &Look,
+    label: &str,
+    message: Message,
+) -> Press<'a, Message> {
+    let look = *look;
+    let fill = mix(look.ground, look.accent, 0.2);
+    let ink = look.on(fill);
+    let cross = text('\u{f00d}')
+        .size(look.size(10.0))
+        .font(icon_font())
+        .color(ink.muted);
+    let label = bold(&look, label, 12.0, ink.text).wrapping(text::Wrapping::None);
+    let content = row![label, cross]
+        .spacing(look.px(8.0))
+        .align_y(Vertical::Center);
+    Press::new(content, move |frame: &mut Frame, status: Status| {
+        let radius = frame.height() / 2.0;
+        fill_rounded(frame, 1.0, radius, mix(fill, look.error, strength(status)));
+        if status.focused {
+            draw_ring(frame, &look, radius);
+        }
+    })
+    .on_press(message)
     .height(look.px(28.0))
     .padding(Padding::from([0.0, look.px(12.0)]))
 }
@@ -352,4 +387,42 @@ pub fn sample<'a, Message: Clone + 'a>(
         border: border::rounded(8).color(look.line).width(1.0),
         ..container::Style::default()
     })
+}
+
+/// A way to write a colour: its name, if there is room for it, and the button that
+/// makes a card of it. The one of the card is no button, and `note` says that it is
+/// this one.
+pub fn notation<'a, Message: Clone + 'a>(
+    look: &Look,
+    name: Option<&str>,
+    code: &str,
+    note: Option<&str>,
+    room: Size,
+    message: Option<Message>,
+) -> Row<'a, Message> {
+    const NAME: f32 = 44.0;
+    const GAP: f32 = 8.0;
+    const SIDE: f32 = 12.0;
+    let ink = look.on(look.ground);
+    let small = |content| words(look, content, 11.0, ink.muted).wrapping(text::Wrapping::None);
+    let taken = 2.0 * SIDE + name.map_or(0.0, |_| NAME + GAP);
+    let width = (room.width - look.px(taken)).max(1.0);
+    let code = |font| fit(code, font, look.size(12.0), width, 1);
+    let shown: Element<'a, Message> = if message.is_some() {
+        outline(look, &code(look.typo.regular), message)
+            .height(room.height)
+            .into()
+    } else {
+        let code = bold(look, code(look.typo.bold), 12.0, ink.text);
+        container(code.wrapping(text::Wrapping::None))
+            .padding(Padding::from([0.0, look.px(SIDE)]))
+            .center_y(room.height)
+            .into()
+    };
+    Row::new()
+        .push(name.map(|name| small(name).width(look.px(NAME))))
+        .push(shown)
+        .push(note.map(small))
+        .spacing(look.px(GAP))
+        .align_y(Vertical::Center)
 }

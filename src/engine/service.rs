@@ -68,9 +68,21 @@ impl Service {
         self.systemctl(&["daemon-reload"])?;
         // `reenable` and not `enable`, which keeps links that lead elsewhere.
         self.systemctl(&["reenable", UNIT])?;
+        self.restart()
+    }
+
+    /// Ends the daemon and starts it again.
+    pub fn restart(&self) -> io::Result<()> {
         // One that stopped too often is not started again without this.
         let _ = self.systemctl(&["reset-failed", UNIT]);
         self.systemctl(&["restart", UNIT])
+    }
+
+    /// Whether the unit starts the program that is running now, and not another
+    /// copy of Tachy.
+    pub fn starts_this_program(&self) -> bool {
+        fs::read_to_string(self.folder.join(UNIT))
+            .is_ok_and(|unit| program_of(&unit).as_ref() == Some(&self.program))
     }
 
     /// Stops the daemon and removes the unit.
@@ -228,8 +240,10 @@ mod tests {
         assert!(!calls().contains("restart"));
 
         // A second copy of the program does not take the service for itself.
+        assert!(service.starts_this_program());
         let old = std::mem::replace(&mut service.program, program(root, "new"));
         assert_eq!(service.state(), State::Active);
+        assert!(!service.starts_this_program());
         fs::remove_file(old).unwrap();
         assert_eq!(service.state(), State::Outdated);
         service.install().unwrap();
