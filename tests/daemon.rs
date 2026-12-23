@@ -2221,6 +2221,8 @@ fn the_longest_text_that_can_be_edited_still_answers() {
             (world.texts()[0].len() > long.len()).then_some(())
         });
         assert!(world.texts()[0] == format!("e{long}"));
+        // The hand hears of it after the disk.
+        thread::sleep(LATER);
         world.press(screen::ESCAPE, false);
         thread::sleep(LATER);
         world.press(screen::ESCAPE, false);
