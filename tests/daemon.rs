@@ -1546,6 +1546,32 @@ fn the_hand_gives_the_card_of_a_key_by_its_place() {
     assert_eq!(times.as_array().unwrap().len(), 1);
 }
 
+/// As many cards as a history keeps, and the captures of a day among them.
+#[test]
+fn the_hand_opens_quickly_on_a_full_history() {
+    let world = World::new();
+    for number in 0..200u32 {
+        if number % 4 == 1 {
+            let picture = png(1920, 1000 + number);
+            world.copy(vec![("image/png", bytes(picture))]);
+        } else {
+            let line = format!("line {number} of a text that someone copied\n");
+            world.copy(text(&line.repeat(1 + number as usize)));
+        }
+    }
+    for _ in 0..5 {
+        let hand = world.open_hand();
+        world.press(screen::ESCAPE, false);
+        ends_well(hand);
+    }
+    let times = json(&world, &["status", "--json"])["openings_ms"].clone();
+    println!("opening with 200 cards: {times} ms");
+    let times: Vec<u64> = serde_json::from_value(times).unwrap();
+    assert!(!times.is_empty());
+    // Far from what it takes, so that a busy computer does not fail here.
+    assert!(times.iter().all(|time| *time < 3000), "{times:?}");
+}
+
 #[test]
 fn shift_and_enter_paste_in_the_window_below() {
     let world = World::new();

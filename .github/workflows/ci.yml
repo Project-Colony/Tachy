@@ -77,6 +77,43 @@ jobs:
 
           [ -z "$(ls -A "$home")" ] || { echo "::error::a flag wrote to the home folder"; exit 1; }
 
+  # Not a required check. The tests of the other jobs run on a small desktop of
+  # their own; this one copies, opens the hand and takes a card on Sway. The
+  # pictures of its screen are kept with the run.
+  sway:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Sway and what talks to it
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data sway wl-clipboard wtype grim jq
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build
+        run: cargo build --locked
+
+      - name: Copy, open the hand, take a card
+        run: |
+          mkdir pictures
+          timeout 180 tests/sway.sh target/debug/tachy pictures
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sway-pictures
+          path: pictures
+
   windows:
     runs-on: windows-latest
     steps:
