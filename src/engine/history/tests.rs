@@ -335,9 +335,11 @@ fn a_reader_that_comes_during_a_clearing_waits_for_its_end() {
         let readers = [scope.spawn(read), scope.spawn(read), scope.spawn(read)];
         // Between the old file and the new one there is a moment without any.
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(2) {
+        while start.elapsed() < Duration::from_secs(3) {
             bench.copy("a text");
             bench.history.forget(None, false).unwrap();
+            // Without a pause, nobody would find a moment to read.
+            thread::sleep(Duration::from_millis(10));
         }
         is_over.store(true, std::sync::atomic::Ordering::Relaxed);
         for reader in readers {
