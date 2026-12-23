@@ -5,7 +5,7 @@ mod keeping;
 
 use super::demo::{self, OVERLAY, app, id, opening, refused_copy, with, with_globals};
 use super::driver::Driver;
-use super::{App, Edit, HISTORY, Message, Tone, Turn, Wanted};
+use super::{App, Edit, HISTORY, How, Message, Tone, Turn, Wanted};
 use crate::engine::StorageProblem;
 use crate::engine::control::{Became, HiddenCard, LastCopy, NotKept, Refusal, Request, Status};
 use crate::engine::history;
@@ -294,7 +294,13 @@ fn enter_waits_for_a_search_that_is_not_over() {
         let mut driver = on_screen(app(demo::hand()));
         driver.write("xion");
         driver.press(Key::Named(Named::Enter), Code::Enter, Modifiers::SHIFT);
-        assert_eq!(driver.app.wanted, Some(Wanted::Found { paste: true }));
+        assert_eq!(
+            driver.app.wanted,
+            Some(Wanted::Found(How {
+                paste: true,
+                plain: false
+            }))
+        );
         assert!(!driver.app.pastes, "nothing was asked for yet");
         // Nor is a card deleted that nobody searched for.
         driver.press(Key::Named(Named::Enter), Code::Enter, Modifiers::empty());

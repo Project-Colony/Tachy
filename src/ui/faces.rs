@@ -42,6 +42,8 @@ pub struct Leaf<'a> {
     pub name: Option<&'a str>,
     /// It is among those that are about to be erased.
     pub is_going: bool,
+    /// The formatting of its text is kept too.
+    pub is_formatted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -154,6 +156,9 @@ const RADIUS: f32 = 14.0;
 /// The centre of the number, from the corner, and its radius.
 const BADGE: f32 = 24.0;
 const BADGE_RADIUS: f32 = 13.0;
+/// The same for the sign of a text that has its formatting, on the left of it.
+const FORMAT_RADIUS: f32 = 9.0;
+const FORMAT_GAP: f32 = 5.0;
 /// The first letters of a text are this far down.
 const FIRST_LINE: f32 = 60.0;
 const BODY: f32 = 15.0;
@@ -178,6 +183,8 @@ const BACK: char = '\u{f078}';
 const PIN: char = '\u{f08d}';
 const TRASH: char = '\u{f2ed}';
 const PICTURE: char = '\u{f03e}';
+/// The letter of a font.
+const FORMATTED: char = '\u{f031}';
 
 /// The place of the signs of a card.
 pub fn sign(look: &Look, pose: &Pose, part: Part) -> Rectangle {
@@ -390,6 +397,9 @@ impl Pen<'_> {
         self.layer(|pen| {
             if let Some(number) = leaf.number {
                 pen.badge(number);
+            }
+            if leaf.is_formatted {
+                pen.format(leaf.number.is_some());
             }
             if let Some(pinned) = leaf.pinned {
                 pen.signs(pinned);
@@ -624,12 +634,16 @@ impl Pen<'_> {
         } else {
             self.ink.text
         };
-        let number = match leaf.number {
-            Some(_) => self.look.px(BADGE + BADGE_RADIUS + 6.0 - SIDE),
-            None => 0.0,
-        };
+        let mut signs = 0.0;
+        if leaf.number.is_some() {
+            signs = BADGE + BADGE_RADIUS + 6.0 - SIDE;
+        }
+        if leaf.is_formatted {
+            signs += 2.0 * FORMAT_RADIUS + FORMAT_GAP;
+        }
+        let signs = self.look.px(signs);
         let base = self.pose.bounds.y + self.look.px(BADGE + 5.0);
-        let room = (self.room() - number).max(1.0);
+        let room = (self.room() - signs).max(1.0);
         self.fitted(name, self.look.typo.bold, SMALL_BODY, color, base, room);
     }
 
@@ -1222,6 +1236,28 @@ impl Pen<'_> {
             Hold::Centre(centre.x),
             base,
         );
+    }
+
+    /// Says that the formatting of a text is kept, beside its number.
+    fn format(&mut self, has_number: bool) {
+        let look = self.look;
+        let bounds = self.pose.bounds;
+        let radius = look.px(FORMAT_RADIUS);
+        let from_right = if has_number {
+            BADGE + BADGE_RADIUS + FORMAT_GAP + FORMAT_RADIUS
+        } else {
+            BADGE
+        };
+        let centre = Point::new(
+            bounds.x + bounds.width - look.px(from_right),
+            bounds.y + look.px(BADGE),
+        );
+        let corner = centre - Vector::new(radius, radius);
+        let disc = Rectangle::new(corner, Size::new(2.0 * radius, 2.0 * radius));
+        // A colour can be under it.
+        self.quad(disc.expand(look.px(2.0)), radius + look.px(2.0), self.fill);
+        let color = self.ink.muted;
+        self.sign_at(FORMATTED, 10.0, color, centre.x, centre.y + look.px(3.6));
     }
 
     fn shows_signs(&self) -> bool {

@@ -48,8 +48,8 @@ enum Held {
     Reading,
     /// In the history, and still offered by the program that made it.
     Kept { card: CardId, comes_back: ComesBack },
-    /// Offered by Tachy.
-    Ours(CardId),
+    /// Offered by Tachy, without its formatting when it `is_plain`.
+    Ours { card: CardId, is_plain: bool },
 }
 
 /// Whether Tachy offers a copy again once its program does not.
@@ -87,6 +87,7 @@ impl ComesBack {
 struct Offered {
     number: u64,
     card: CardId,
+    is_plain: bool,
     until: Instant,
     /// The desktop has it. Before that, a new copy takes its place.
     is_sent: bool,
@@ -343,7 +344,7 @@ impl Keeper {
 
     fn now_holds(&mut self, at: i64, kept: Result<Held, NotKept>) {
         let became = match &kept {
-            Ok(Held::Kept { card, .. } | Held::Ours(card)) => Became::Kept(*card),
+            Ok(Held::Kept { card, .. } | Held::Ours { card, .. }) => Became::Kept(*card),
             Ok(Held::Reading | Held::Nothing) => Became::Reading,
             Err(reason) => Became::Refused(reason.clone()),
         };
@@ -367,7 +368,7 @@ impl Keeper {
         match self.held {
             Held::Kept { .. } => self.settle(),
             // Another program took it away, and meant it.
-            Held::Ours(_) => self.held = Held::Nothing,
+            Held::Ours { .. } => self.held = Held::Nothing,
             // The end of the reading decides.
             Held::Reading | Held::Nothing => {}
         }
@@ -397,22 +398,29 @@ impl Keeper {
             return;
         }
         self.held = Held::Nothing;
-        if comes_back && let Err(refusal) = self.offer(card, None) {
+        if comes_back && let Err(refusal) = self.offer(card, false, None) {
             tracing::warn!("the last copy is not given back: {refusal:?}");
         }
     }
 
     /// Puts a card on the clipboard. The answer comes when the desktop shows
     /// it.
-    fn offer(&mut self, card: CardId, asker: Option<Asker>) -> Result<(), Refusal> {
-        let content = self
-            .with_history(|history| history.content(card))?
-            .ok_or(Refusal::NoCard)?;
+    fn offer(&mut self, card: CardId, is_plain: bool, asker: Option<Asker>) -> Result<(), Refusal> {
+        let (content, formats) = self.with_history(|history| {
+            let formats = if is_plain {
+                Vec::new()
+            } else {
+                history.formats(card)?
+            };
+            Ok((history.content(card)?, formats))
+        })?;
+        let content = content.ok_or(Refusal::NoCard)?;
         self.last_offer += 1;
         let number = self.last_offer;
         let replaced = self.offered.replace(Offered {
             number,
             card,
+            is_plain,
             until: Instant::now() + PREPARING,
             is_sent: false,
             asker,
@@ -420,7 +428,7 @@ impl Keeper {
         no_answer(replaced);
         let events = self.events.clone();
         thread::spawn(move || {
-            let offer = clipboard::prepare(content);
+            let offer = clipboard::prepare(content, formats);
             let _ = events.send(Event::Prepared { number, offer });
         });
         Ok(())
@@ -443,13 +451,17 @@ impl Keeper {
     fn offer_shown(&mut self, number: u64) {
         let Some(offered) = self.offered.take_if(|offered| offered.number == number) else {
             // Of a daemon that has ended, or copied by another program.
-            if !matches!(self.held, Held::Ours(_)) {
+            if !matches!(self.held, Held::Ours { .. }) {
                 self.held = Held::Nothing;
                 self.status.last = None;
             }
             return;
         };
-        self.now_holds(history::now(), Ok(Held::Ours(offered.card)));
+        let held = Held::Ours {
+            card: offered.card,
+            is_plain: offered.is_plain,
+        };
+        self.now_holds(history::now(), Ok(held));
         if let Some(asker) = offered.asker {
             self.renew(offered.card);
             let _ = asker.send(Ok(self.status()));
@@ -459,19 +471,22 @@ impl Keeper {
     fn answer(&mut self, request: Request, asker: Asker) {
         let done = match request {
             Request::Status => Ok(()),
-            // The program that made the copy offers more types than a card has.
-            Request::Take(card) if self.on_clipboard() == Some(card) => {
-                self.renew(card);
-                Ok(())
+            Request::Take(card) | Request::TakePlain(card) => {
+                let is_plain = request == Request::TakePlain(card);
+                if self.offers_already(card, is_plain) {
+                    self.renew(card);
+                    Ok(())
+                } else {
+                    match self.offer(card, is_plain, Some(asker.clone())) {
+                        // Answered later, by `offer_shown`.
+                        Ok(()) => return,
+                        refused => refused,
+                    }
+                }
             }
-            Request::Take(card) => match self.offer(card, Some(asker.clone())) {
-                // Answered later, by `offer_shown`.
-                Ok(()) => return,
-                refused => refused,
-            },
             Request::Make(text) => {
                 let made = self.make(text);
-                match made.and_then(|card| self.offer(card, Some(asker.clone()))) {
+                match made.and_then(|card| self.offer(card, true, Some(asker.clone()))) {
                     Ok(()) => return,
                     refused => refused,
                 }
@@ -567,9 +582,9 @@ impl Keeper {
         found(self.with_history(|history| history.show(removed.card)))?;
         match removed.held {
             Some((ticket, held)) if ticket == self.ticket && matches!(self.held, Held::Nothing) => {
-                if let Held::Ours(card) = held {
+                if let Held::Ours { card, is_plain } = held {
                     // The clipboard was emptied with it.
-                    self.offer(card, None)?;
+                    self.offer(card, is_plain, None)?;
                 } else {
                     left_out::write(&self.places, None);
                     self.held = held;
@@ -628,7 +643,7 @@ impl Keeper {
             return Ok(false);
         }
         Ok(match self.held {
-            Held::Ours(card) | Held::Kept { card, .. } => goes(card)?,
+            Held::Ours { card, .. } | Held::Kept { card, .. } => goes(card)?,
             Held::Reading => true,
             // A copy that has no card is still a copy of that time.
             Held::Nothing => match (since, &self.status.last) {
@@ -681,11 +696,11 @@ impl Keeper {
         no_answer(offered);
         let is_held = matches!(
             self.held,
-            Held::Ours(card) | Held::Kept { card, .. } if is_gone(card)
+            Held::Ours { card, .. } | Held::Kept { card, .. } if is_gone(card)
         );
         let held = is_held.then(|| std::mem::replace(&mut self.held, Held::Nothing));
         match &held {
-            Some(Held::Ours(_)) => empty_the_clipboard(),
+            Some(Held::Ours { .. }) => empty_the_clipboard(),
             _ if is_sent => empty_the_clipboard(),
             Some(_) => self.leave_the_copy_alone(),
             None => {}
@@ -815,9 +830,21 @@ impl Keeper {
 
     fn on_clipboard(&self) -> Option<CardId> {
         match self.held {
-            Held::Ours(card) | Held::Kept { card, .. } if self.emptied.is_none() => Some(card),
+            Held::Ours { card, .. } | Held::Kept { card, .. } if self.emptied.is_none() => {
+                Some(card)
+            }
             _ => None,
         }
+    }
+
+    /// Whether the clipboard has this card in the way that is asked for. The
+    /// program that made the copy offers more types than a card has.
+    fn offers_already(&self, card: CardId, is_plain: bool) -> bool {
+        let way = match self.held {
+            Held::Ours { is_plain, .. } => is_plain,
+            _ => false,
+        };
+        self.on_clipboard() == Some(card) && way == is_plain
     }
 
     fn status(&self) -> Status {

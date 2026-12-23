@@ -269,6 +269,7 @@ impl App {
             is_going: self
                 .forgetting
                 .is_some_and(|forgetting| forgetting.takes(card)),
+            is_formatted: card.is_formatted,
             has_own_title: match &card.face {
                 _ if name.is_some() => true,
                 Face::Picture { name, .. } => name.is_some(),
@@ -344,6 +345,7 @@ impl App {
             has_own_note: false,
             name: None,
             is_going: false,
+            is_formatted: false,
         }
     }
 
@@ -452,6 +454,7 @@ fn ghosts(words: Option<String>) -> Vec<Leaf<'static>> {
             has_own_note: false,
             name: None,
             is_going: false,
+            is_formatted: false,
         })
         .collect()
 }

@@ -80,6 +80,7 @@ pub fn card(number: i64, ago: i64, source: Option<&str>, face: Face) -> Card {
             class: name.into(),
         }),
         page: None,
+        is_formatted: false,
         face,
     }
 }

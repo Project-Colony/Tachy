@@ -1,7 +1,7 @@
 //! The keyboard. Everything goes to the hand: letters to the search, the rest
 //! to the cards. Tab goes through the few buttons.
 
-use super::{App, Message};
+use super::{App, How, Message};
 use crate::engine::control::Request;
 use crate::ui::focus;
 use crate::ui::zoom::Move;
@@ -35,9 +35,7 @@ enum Deed {
     First,
     Last,
     /// Takes the raised card.
-    Take {
-        paste: bool,
-    },
+    Take(How),
     /// Takes the card with this number, from 0.
     TakeAt {
         place: usize,
@@ -119,9 +117,10 @@ fn deed(event: Event, is_searching: bool, verbatim: bool) -> Option<Deed> {
             Named::PageDown => Some(Deed::Step(PAGE)),
             Named::Home => Some(Deed::First),
             Named::End => Some(Deed::Last),
-            Named::Enter if !repeat => Some(Deed::Take {
+            Named::Enter if !repeat => Some(Deed::Take(How {
                 paste: modifiers.shift(),
-            }),
+                plain: modifiers.command(),
+            })),
             Named::Delete if modifiers.shift() && !repeat => Some(Deed::Delete),
             Named::Backspace if modifiers.command() => Some(Deed::EraseWord),
             Named::Backspace => Some(Deed::EraseLetter),
@@ -232,7 +231,7 @@ impl App {
             return Task::none();
         }
         // Enter would take the card, and the letters would be lost.
-        if matches!(deed, Deed::Take { .. }) && self.is_about_to_edit() {
+        if matches!(deed, Deed::Take(_)) && self.is_about_to_edit() {
             return Task::none();
         }
         let had_question = self.about_to_delete.is_some() && self.notice.is_some();
@@ -268,13 +267,16 @@ impl App {
             // The last copy: the pinned cards are on its left.
             Deed::First => self.go_to(self.deck.pins()),
             Deed::Last => self.go_to(usize::MAX),
-            Deed::Take { paste } => self.take_raised(paste),
+            Deed::Take(how) => self.take_raised(how),
             Deed::TakeAt { place, paste } => {
                 // The pinned cards have no number.
                 let place = self.deck.pins() + place;
                 if place < self.count() {
                     self.raise(place);
-                    self.take(paste)
+                    self.take(How {
+                        paste,
+                        plain: false,
+                    })
                 } else {
                     Task::none()
                 }
@@ -372,7 +374,7 @@ impl App {
                 name
             }),
             Some(Deed::EraseWord) => self.write_name(without_last_word),
-            Some(Deed::Take { .. }) => return self.keep_name(),
+            Some(Deed::Take(_)) => return self.keep_name(),
             Some(Deed::Escape) => self.naming = None,
             _ => {}
         }
@@ -383,7 +385,7 @@ impl App {
         match deed(event, false, false) {
             Some(Deed::Focus { forward }) => return focus::step(forward, Message::Focused),
             Some(Deed::Step(steps)) => self.step_forgetting(steps),
-            Some(Deed::Take { .. }) => return self.forget(),
+            Some(Deed::Take(_)) => return self.forget(),
             Some(Deed::Escape | Deed::Forget) => self.forgetting = None,
             _ => {}
         }
@@ -504,6 +506,7 @@ mod tests {
         const NONE: Modifiers = Modifiers::empty();
         const CTRL: Modifiers = Modifiers::COMMAND;
         let named = |key, code, modifiers| press(Key::Named(key), code, modifiers, None);
+        let take = |paste, plain| Deed::Take(How { paste, plain });
         for (key, code, modifiers, expected) in [
             (Named::ArrowLeft, Code::ArrowLeft, NONE, Deed::Step(-1)),
             (Named::ArrowRight, Code::ArrowRight, NONE, Deed::Step(1)),
@@ -514,12 +517,19 @@ mod tests {
             (Named::ArrowUp, Code::ArrowUp, NONE, Deed::Closer),
             (Named::ArrowDown, Code::ArrowDown, NONE, Deed::Back),
             (Named::Escape, Code::Escape, NONE, Deed::Escape),
-            (Named::Enter, Code::Enter, NONE, Deed::Take { paste: false }),
+            (Named::Enter, Code::Enter, NONE, take(false, false)),
             (
                 Named::Enter,
                 Code::Enter,
                 Modifiers::SHIFT,
-                Deed::Take { paste: true },
+                take(true, false),
+            ),
+            (Named::Enter, Code::Enter, CTRL, take(false, true)),
+            (
+                Named::Enter,
+                Code::Enter,
+                CTRL | Modifiers::SHIFT,
+                take(true, true),
             ),
             (Named::Delete, Code::Delete, Modifiers::SHIFT, Deed::Delete),
             (Named::Backspace, Code::Backspace, NONE, Deed::EraseLetter),

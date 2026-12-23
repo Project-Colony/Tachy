@@ -4,6 +4,7 @@
 //! Firefox never ends its answer to `SAVE_TARGETS`.
 
 use super::MARK;
+use crate::engine::card::FORMATS;
 use crate::engine::picture;
 
 /// Set by password managers and by the private windows of browsers. Its content
@@ -11,7 +12,8 @@ use crate::engine::picture;
 const SECRET: &str = "x-kde-passwordManagerHint";
 const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const FILES: &str = "text/uri-list";
-const HTML: &str = "text/html";
+const HTML: &str = FORMATS[0];
+const RTF: &str = FORMATS[1];
 const SUGGESTED_NAME: &str = "application/x-kde-suggestedfilename";
 /// The address of a copied link, and its words.
 const FIREFOX_LINK: &str = "text/x-moz-url";
@@ -46,8 +48,10 @@ pub struct Wanted {
     pub text: Option<String>,
     pub picture: Option<String>,
     pub picture_name: Option<String>,
-    /// A text and a picture are both there, and this says which one was meant.
+    /// The formatting of the text. When a picture is there too, it also says which
+    /// of the two was meant.
     pub html: Option<String>,
+    pub rtf: Option<String>,
     pub firefox_page: Option<String>,
     pub chromium_page: Option<String>,
     pub link: Option<String>,
@@ -78,9 +82,10 @@ impl Choice {
         }
         let text = TEXTS.iter().find_map(|name| find(name));
         let picture = picture::TYPES.iter().find_map(|name| find(name));
-        let html = find(HTML).filter(|_| text.is_some() && picture.is_some());
+        let files = find(FILES);
+        let html = find(HTML).filter(|_| text.is_some() && (picture.is_some() || files.is_none()));
         let mut wanted = Wanted {
-            files: find(FILES),
+            files,
             picture_name: find(SUGGESTED_NAME).filter(|_| picture.is_some()),
             text,
             picture,
@@ -91,16 +96,18 @@ impl Choice {
         if main.iter().all(|name| name.is_none()) {
             return Self::OtherKind;
         }
-        // Files come from no page. For the rest, as many as there is room for.
+        // Files have no formatting and come from no page. For the rest, as many as
+        // there is room for.
         let taken = main.into_iter().chain([&wanted.picture_name, &wanted.html]);
         let mut left = MOST - taken.flatten().count();
         if wanted.files.is_none() {
             for (place, name) in [
                 (&mut wanted.firefox_page, FIREFOX_PAGE),
                 (&mut wanted.chromium_page, CHROMIUM_PAGE),
+                (&mut wanted.rtf, RTF),
                 (&mut wanted.link, FIREFOX_LINK),
             ] {
-                if left > 0 {
+                if left > 0 && (name != RTF || wanted.text.is_some()) {
                     *place = find(name);
                     left -= usize::from(place.is_some());
                 }
@@ -197,6 +204,7 @@ mod tests {
             wanted.picture_name,
             wanted.firefox_page,
             wanted.chromium_page,
+            wanted.rtf,
             wanted.link,
         ]
         .into_iter()
@@ -230,7 +238,7 @@ mod tests {
                 "text/plain;charset=UTF-8",
                 "text/plain"
             ]),
-            ["text/plain;charset=UTF-8"]
+            ["text/html", "text/plain;charset=UTF-8"]
         );
         assert_eq!(choice(&["SAVE_TARGETS", "TARGETS"]), Choice::OtherKind);
         assert_eq!(choice(&["text/html"]), Choice::OtherKind);
@@ -251,7 +259,7 @@ mod tests {
                 FIREFOX_PAGE,
                 "text/_moz_htmlcontext"
             ]),
-            ["text/plain", FIREFOX_PAGE, FIREFOX_LINK]
+            ["text/html", "text/plain", FIREFOX_PAGE, FIREFOX_LINK]
         );
         assert_eq!(
             wanted(&[
@@ -276,6 +284,21 @@ mod tests {
             "files come from no page"
         );
         assert_eq!(choice(&[CHROMIUM_PAGE]), Choice::OtherKind);
+    }
+
+    #[test]
+    fn the_formatting_is_asked_for_beside_a_text_only() {
+        // LibreOffice Writer.
+        assert_eq!(
+            wanted(&["text/rtf", "text/html", "text/plain", "text/richtext"]),
+            ["text/html", "text/plain", RTF]
+        );
+        assert_eq!(wanted(&[RTF, "image/png"]), ["image/png"]);
+        assert_eq!(wanted(&[HTML, "image/png"]), ["image/png"]);
+        assert_eq!(
+            wanted(&[HTML, RTF, "text/uri-list", "text/plain"]),
+            ["text/uri-list", "text/plain"]
+        );
     }
 
     #[test]

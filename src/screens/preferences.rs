@@ -28,13 +28,14 @@ use iced::{Element, Length, Padding};
 pub const PAGE: &str = "page";
 
 /// The shortcuts, as pairs of string keys: what to press, what happens.
-const KEYS: [(&str, &str); 24] = [
+const KEYS: [(&str, &str); 25] = [
     ("keys_letters", "keys_letters_do"),
     ("keys_filters", "keys_filters_do"),
     ("keys_move", "keys_move_do"),
     ("keys_ends", "keys_ends_do"),
     ("keys_enter", "keys_enter_do"),
     ("keys_paste", "keys_paste_do"),
+    ("keys_plain", "keys_plain_do"),
     ("keys_digit", "keys_digit_do"),
     ("keys_alt_digit", "keys_alt_digit_do"),
     ("keys_verbatim", "keys_verbatim_do"),

@@ -323,6 +323,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("close_text", "Texte"),
     ("close_letters", "{count} caractères"),
+    ("close_formatted", "mise en forme gardée"),
     ("close_from", "probablement depuis {source}"),
     ("close_page", "Page\u{a0}: {address}"),
     ("close_changes", "Nouvelle carte\u{a0}:"),
@@ -341,6 +342,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("change_untracked", "Sans pistage"),
     ("change_quoted", "Protégé pour un terminal"),
     ("act_copy", "Copier (Entrée)"),
+    ("act_copy_plain", "Sans mise en forme (Ctrl+Entrée)"),
     ("act_edit", "Modifier (Ctrl+E)"),
     ("act_save", "Enregistrer (Ctrl+S)"),
     ("act_open_link", "Ouvrir le lien (Ctrl+O)"),
@@ -835,6 +837,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "keys_paste_do",
         "La même chose, puis coller dans la fenêtre du dessous",
+    ),
+    ("keys_plain", "Ctrl+Entrée"),
+    (
+        "keys_plain_do",
+        "Copier sans la mise en forme du texte : gras, couleurs, liens. Avec Maj en plus, le coller ainsi",
     ),
     ("keys_digit", "1 à 9"),
     (

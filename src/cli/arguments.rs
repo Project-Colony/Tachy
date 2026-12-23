@@ -29,7 +29,10 @@ pub enum Command {
         content: bool,
     },
     Show(CardId),
-    Take(CardId),
+    Take {
+        card: CardId,
+        plain: bool,
+    },
     Clear,
     Forget {
         seconds: u32,
@@ -60,6 +63,7 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Command {
         "list" => &["--json", "--content"],
         "pause" | "skip" | "resume" => &["--notify"],
         "forget" => &["--pins", "--notify"],
+        "take" => &["--plain"],
         _ => &[],
     };
     if let Some(odd) = options.iter().find(|it| !known.contains(&it.as_str())) {
@@ -112,7 +116,10 @@ fn command(
             content: has("--content"),
         },
         "show" => Command::Show(card(words)?),
-        "take" => Command::Take(card(words)?),
+        "take" => Command::Take {
+            card: card(words)?,
+            plain: has("--plain"),
+        },
         "clear" => Command::Clear,
         "forget" => Command::Forget {
             seconds: needed(name, words.pop(), "argument_time", seconds)?,
@@ -179,6 +186,10 @@ mod tests {
     #[test]
     fn only_the_known_arguments_are_accepted() {
         let pause = |seconds, notify| Command::Pause { seconds, notify };
+        let take = |card, plain| Command::Take {
+            card: id(card),
+            plain,
+        };
         let forget = |seconds, with_pins, notify| Command::Forget {
             seconds,
             with_pins,
@@ -208,7 +219,9 @@ mod tests {
                 },
             ),
             ("show 12", Command::Show(id(12))),
-            ("take 12", Command::Take(id(12))),
+            ("take 12", take(12, false)),
+            ("take --plain 12", take(12, true)),
+            ("show 12 --plain", Command::Unknown("--plain".into())),
             ("--version", Command::Version),
             ("-V", Command::Version),
             ("--help", Command::Help),

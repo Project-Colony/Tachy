@@ -302,6 +302,7 @@ fn card_json(card: &Card, with_content: bool, content: Option<Content>) -> Value
     set("copied_at", card.copied_at.into());
     set("bytes", card.bytes.into());
     set("pinned", card.pinned.into());
+    set("formatted", card.is_formatted.into());
     set(
         "source",
         json!(card.source.as_ref().map(|source| &source.name)),

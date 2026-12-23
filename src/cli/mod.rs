@@ -39,7 +39,14 @@ pub fn answer(arguments: impl Iterator<Item = OsString>) -> Option<ExitCode> {
         Command::Pause { seconds, notify } => pause(seconds, notify),
         Command::Skip { notify } => ask(Request::Skip, "cli_skips", notify),
         Command::Resume { notify } => ask(Request::Resume, "cli_resumed", notify),
-        Command::Take(card) => ask(Request::Take(card), "cli_taken", false),
+        Command::Take { card, plain } => {
+            let request = if plain {
+                Request::TakePlain(card)
+            } else {
+                Request::Take(card)
+            };
+            ask(request, "cli_taken", false)
+        }
         Command::Status { json } => tell(|places| report::status(places, json)),
         Command::List { json, content } => tell(|places| report::list(places, json, content)),
         Command::Show(card) => tell(|places| report::show(places, card)),

@@ -6,7 +6,7 @@
 
 use super::choice::{Choice, Wanted, is_blank, is_of_a_tool, is_only_a_picture};
 use super::{Support, read, sorted, support_from};
-use crate::engine::card::Draft;
+use crate::engine::card::{Content, Draft, FORMATS};
 use crate::engine::control::NotKept;
 use crate::engine::files::FileList;
 use crate::engine::history;
@@ -31,6 +31,8 @@ const READERS: usize = 4;
 /// The HTML that goes with one picture is short, unless the picture is inside:
 /// its start is enough.
 const HTML: u64 = 64 * 1024;
+/// The formatting of a text is left out when it is larger, in bytes.
+const FORMAT: u64 = 1_000_000;
 /// Before an empty copy is read once more. XWayland can deliver nothing at
 /// first.
 const SECOND_TRY: Duration = Duration::from_millis(100);
@@ -283,11 +285,6 @@ fn follow(
     String::from("stopped")
 }
 
-fn is_picture(mut html: File) -> bool {
-    read::start(&mut html, HTML)
-        .is_some_and(|(html, is_cut)| is_only_a_picture(&String::from_utf8_lossy(&html), is_cut))
-}
-
 /// Asks once more for a copy that came empty. Still empty, it says something:
 /// [`NotKept::Emptied`].
 fn read_again(
@@ -332,13 +329,43 @@ fn read_again(
 struct Pipes {
     gnome_files: Option<File>,
     files: Option<File>,
-    html: Option<File>,
     text: Option<File>,
+    html: Option<Format>,
+    rtf: Option<Format>,
     picture_name: Option<File>,
     picture: Option<(String, File)>,
     firefox_page: Option<File>,
     chromium_page: Option<File>,
     link: Option<File>,
+}
+
+/// The formatting of a text on its way.
+struct Format {
+    /// What was read of it already.
+    start: Vec<u8>,
+    /// `None` once it was read to its end.
+    rest: Option<File>,
+}
+
+impl Format {
+    /// Whether it is the HTML of one picture and nothing else. `None` when it does
+    /// not come.
+    fn is_picture(&mut self) -> Option<bool> {
+        let (start, is_cut) = read::start(self.rest.as_mut()?, HTML)?;
+        let is_picture = is_only_a_picture(&String::from_utf8_lossy(&start), is_cut);
+        self.start = start;
+        self.rest.take_if(|_| !is_cut);
+        Some(is_picture)
+    }
+
+    /// All of it. A copy can do without.
+    fn read(mut self) -> Option<Vec<u8>> {
+        if let Some(rest) = &mut self.rest {
+            let left = FORMAT.checked_sub(self.start.len() as u64)?;
+            self.start.extend(read::quickly(rest, left)?);
+        }
+        Some(self.start).filter(|bytes| !bytes.is_empty())
+    }
 }
 
 /// `None` for a type that the copy does not have. One that cannot be asked for,
@@ -360,16 +387,21 @@ fn receive(offer: &mut Offer<'_>, name: Option<&String>) -> Result<Option<File>,
 /// `wanted` is then what a second try has to ask for.
 fn ask_and_choose(offer: &mut Offer<'_>, wanted: &mut Wanted) -> Result<Pipes, NotKept> {
     let mut pipes = ask(offer, wanted)?;
-    if wanted.html.take().is_some() {
+    if wanted.picture.is_none() {
+        return Ok(pipes);
+    }
+    if let Some(html) = &mut pipes.html {
         // The picture of a text is never asked for: a spreadsheet would draw it
         // for nothing. The text is on its way already, so a quick second copy
         // loses none of the two.
-        if pipes.html.take().is_some_and(is_picture) {
-            pipes.text = None;
-            wanted.text = None;
+        let is_picture = html.is_picture();
+        if is_picture == Some(true) {
+            (pipes.text, pipes.html, pipes.rtf) = (None, None, None);
+            (wanted.text, wanted.html, wanted.rtf) = (None, None, None);
             pipes.picture = ask_picture(offer, wanted)?;
         } else {
             wanted.picture = None;
+            pipes.html.take_if(|_| is_picture.is_none());
         }
     }
     Ok(pipes)
@@ -378,19 +410,36 @@ fn ask_and_choose(offer: &mut Offer<'_>, wanted: &mut Wanted) -> Result<Pipes, N
 /// Asks for everything at once, but for a picture that has HTML beside it.
 fn ask(offer: &mut Offer<'_>, wanted: &Wanted) -> Result<Pipes, NotKept> {
     let mut ask = |name: &Option<String>| receive(offer, name.as_ref());
+    let format = |pipe: Option<File>| {
+        pipe.map(|pipe| Format {
+            start: Vec::new(),
+            rest: Some(pipe),
+        })
+    };
+    let gnome_files = ask(&wanted.gnome_files)?;
+    let files = ask(&wanted.files)?;
+    // The first one that is read, when it has to say what the copy is.
+    let has_first = wanted.picture.is_some();
+    let first = if has_first { ask(&wanted.html)? } else { None };
+    let text = ask(&wanted.text)?;
+    // A copy can do without this and what follows.
+    let html = first.or_else(|| {
+        let html = wanted.html.as_ref().filter(|_| !has_first);
+        ask(&html.cloned()).unwrap_or_default()
+    });
     let mut pipes = Pipes {
-        gnome_files: ask(&wanted.gnome_files)?,
-        files: ask(&wanted.files)?,
-        html: ask(&wanted.html)?,
-        text: ask(&wanted.text)?,
-        // A copy can do without these.
+        gnome_files,
+        files,
+        text,
+        html: format(html),
+        rtf: format(ask(&wanted.rtf).unwrap_or_default()),
         picture_name: ask(&wanted.picture_name).unwrap_or_default(),
         picture: None,
         firefox_page: ask(&wanted.firefox_page).unwrap_or_default(),
         chromium_page: ask(&wanted.chromium_page).unwrap_or_default(),
         link: ask(&wanted.link).unwrap_or_default(),
     };
-    if wanted.html.is_none() {
+    if pipes.html.is_none() {
         pipes.picture = ask_picture(offer, wanted)?;
     }
     Ok(pipes)
@@ -407,10 +456,21 @@ fn ask_picture(offer: &mut Offer<'_>, wanted: &Wanted) -> Result<Option<(String,
 
 impl Pipes {
     fn read(mut self, limit: u64) -> Result<Draft, NotKept> {
+        // A program that sends one answer after the other is still at this one.
+        let has_begun = (self.html.as_ref()).is_some_and(|html| !html.start.is_empty());
+        let html = self.html.take_if(|_| has_begun).and_then(Format::read);
         let draft = self.read_content(limit)?;
+        let mut formats = Vec::new();
+        if matches!(draft.content, Content::Text(_)) {
+            let html = html.or_else(|| self.html.take()?.read());
+            let rtf = self.rtf.take().and_then(Format::read);
+            let all = FORMATS.into_iter().zip([html, rtf]);
+            formats.extend(all.filter_map(|(name, bytes)| Some((name.to_string(), bytes?))));
+        }
         let page = self.read_page();
         Ok(Draft {
             page: Some(page).filter(|page| !page.is_empty()),
+            formats,
             ..draft
         })
     }

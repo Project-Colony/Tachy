@@ -300,6 +300,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_edit", "Ctrl+Enter makes a new card, Escape leaves"),
     ("close_text", "Text"),
     ("close_letters", "{count} characters"),
+    ("close_formatted", "formatting kept"),
     ("close_from", "probably from {source}"),
     ("close_page", "Page: {address}"),
     ("close_changes", "New card:"),
@@ -318,6 +319,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("change_untracked", "Without tracking"),
     ("change_quoted", "Quoted for a terminal"),
     ("act_copy", "Copy (Enter)"),
+    ("act_copy_plain", "Without formatting (Ctrl+Enter)"),
     ("act_edit", "Edit (Ctrl+E)"),
     ("act_save", "Save (Ctrl+S)"),
     ("act_open_link", "Open the link (Ctrl+O)"),
@@ -788,6 +790,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "keys_paste_do",
         "The same, then paste it into the window below",
+    ),
+    ("keys_plain", "Ctrl+Enter"),
+    (
+        "keys_plain_do",
+        "Copy without the formatting of the text: bold, colours, links. With Shift too, paste it that way",
     ),
     ("keys_digit", "1 to 9"),
     (

@@ -84,11 +84,20 @@ enum Reading {
     Failed(StorageProblem),
 }
 
+/// How a card is taken.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct How {
+    /// Into the window below too.
+    pub paste: bool,
+    /// Without the formatting of its text.
+    pub plain: bool,
+}
+
 /// What Enter asked for and has to wait for something else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Wanted {
     /// The first card of a search, once the texts are read.
-    Found { paste: bool },
+    Found(How),
     /// This, once the daemon runs.
     Request(Request),
 }
@@ -252,7 +261,9 @@ pub enum Message {
     Focused(bool),
 
     /// Puts the raised card on the clipboard.
-    Take,
+    Take {
+        plain: bool,
+    },
     /// All that a card holds. `None` when it is gone.
     Opened(CardId, Result<Option<close_up::Content>, StorageProblem>),
     /// The card that was seen from close is back among the others.
@@ -465,9 +476,9 @@ impl App {
             Message::Indexed(Ok(index)) => {
                 self.deck.set_index(index);
                 let mut next = vec![self.read_details(), self.follow()];
-                if let Some(Wanted::Found { paste }) = self.wanted {
+                if let Some(Wanted::Found(how)) = self.wanted {
                     self.wanted = None;
-                    next.push(self.take(paste));
+                    next.push(self.take(how));
                 }
                 return Task::batch(next);
             }
@@ -518,7 +529,12 @@ impl App {
             Message::Measured(space) => self.page.space = space,
             Message::Focused(is_on_button) => self.is_on_button = is_on_button,
 
-            Message::Take => return self.take(false),
+            Message::Take { plain } => {
+                return self.take(How {
+                    paste: false,
+                    plain,
+                });
+            }
             Message::Opened(card, Ok(content)) => return self.opened(card, content),
             Message::Opened(_, Err(problem)) => {
                 self.lower();
@@ -689,7 +705,7 @@ impl App {
         }
 
         match (&request, &answer) {
-            (Request::Take(card), Ok(_)) => {
+            (Request::Take(card) | Request::TakePlain(card), Ok(_)) => {
                 self.daemon = Some(answer);
                 return self.taken(*card);
             }
@@ -703,7 +719,10 @@ impl App {
             }
             // Asked by itself, so nobody waits for the answer.
             (Request::Status, _) => {}
-            (Request::Take(_) | Request::Make(_), Err(Refusal::NotRunning)) if self.can_start() => {
+            (
+                Request::Take(_) | Request::TakePlain(_) | Request::Make(_),
+                Err(Refusal::NotRunning),
+            ) if self.can_start() => {
                 next.push(self.start());
                 self.wanted = Some(Wanted::Request(request.clone()));
             }
@@ -734,7 +753,10 @@ impl App {
         };
         let is_unknown =
             |status: &Status| status.on_clipboard.is_some_and(|card| !self.deck.has(card));
-        let changes = !matches!(request, Request::Status | Request::Take(_));
+        let changes = !matches!(
+            request,
+            Request::Status | Request::Take(_) | Request::TakePlain(_)
+        );
         if self.reading != Reading::Coming
             && (is_news || changes || !is_known || answer.as_ref().is_ok_and(is_unknown))
         {
@@ -903,7 +925,10 @@ impl App {
         let done = match touch {
             Touch::Step(_) => Task::none(),
             Touch::Raise(_) => self.read_details(),
-            Touch::Take { paste, .. } => self.take(paste),
+            Touch::Take { paste, .. } => self.take(How {
+                paste,
+                plain: false,
+            }),
             Touch::Pin(_) => self.pin(),
             Touch::Delete(_) => self.delete(),
             Touch::Look(_) if was_raised && self.close_up.is_some() => {
@@ -980,7 +1005,7 @@ impl App {
     }
 
     /// Puts the raised card on the clipboard, or does the raised step.
-    fn take(&mut self, paste: bool) -> Task<Message> {
+    fn take(&mut self, how: How) -> Task<Message> {
         if let Some(step) = self.raised_step() {
             return self.do_step(step);
         }
@@ -990,17 +1015,21 @@ impl App {
         let Some(card) = self.raised_card().map(|card| card.id) else {
             return Task::none();
         };
-        self.pastes = paste && self.can_paste;
-        self.ask_or_wait(Request::Take(card))
+        self.pastes = how.paste && self.can_paste;
+        self.ask_or_wait(if how.plain {
+            Request::TakePlain(card)
+        } else {
+            Request::Take(card)
+        })
     }
 
     /// Enter: the raised card, or the first one of a search that is not over.
-    fn take_raised(&mut self, paste: bool) -> Task<Message> {
+    fn take_raised(&mut self, how: How) -> Task<Message> {
         if self.deck.is_waiting() {
-            self.wanted = Some(Wanted::Found { paste });
+            self.wanted = Some(Wanted::Found(how));
             return Task::none();
         }
-        self.take(paste)
+        self.take(how)
     }
 
     fn do_step(&mut self, step: Step) -> Task<Message> {

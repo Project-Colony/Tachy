@@ -7,7 +7,7 @@
 
 use super::schema::{self, Age, is_sound, number};
 use super::{Arrival, Result, StorageProblem};
-use crate::engine::card::{Card, CardId, Content, Draft};
+use crate::engine::card::{Card, CardId, Content, Draft, Format};
 use crate::engine::places::create_private_file;
 use crate::engine::settings::{Limits, Lives};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params};
@@ -201,10 +201,11 @@ impl Shelf {
     /// The cards, each with its rank. One that cannot be understood is left out,
     /// and does not hide the others.
     pub fn ranked_cards(&self, pinned: bool) -> Result<Vec<(i64, Card)>> {
-        let mut query = self.database.prepare(
-            "SELECT rank, id, copied_at, bytes, source, face, page, name, COALESCE(place, rank)
-             FROM seen",
-        )?;
+        let mut query = self.database.prepare(&format!(
+            "SELECT rank, id, copied_at, bytes, source, face, page, name, COALESCE(place, rank),
+                 EXISTS (SELECT 1 FROM contents WHERE contents.card = seen.id AND {IS_FORMAT})
+                 FROM seen"
+        ))?;
         let mut rows = query.query([])?;
         let mut cards = Vec::new();
         while let Some(row) = rows.next()? {
@@ -220,14 +221,18 @@ impl Shelf {
     pub fn content(&self, card: CardId) -> Result<Option<Content>> {
         let found = self
             .database
-            .query_row(
-                "SELECT mime_type, contents.bytes FROM contents JOIN seen ON id = card
-                 WHERE card = ?1",
-                [card.0],
-                |row| Ok(Content::from_stored(row.get(0)?, row.get(1)?)),
-            )
+            .query_row(&format!("{CONTENTS} NOT {IS_FORMAT}"), [card.0], |row| {
+                Ok(Content::from_stored(row.get(0)?, row.get(1)?))
+            })
             .optional()?;
         Ok(found)
+    }
+
+    /// The formatting of a text, if some was copied with it.
+    pub fn formats(&self, card: CardId) -> Result<Vec<Format>> {
+        let mut query = self.database.prepare(&format!("{CONTENTS} {IS_FORMAT}"))?;
+        let formats = query.query_map([card.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(formats.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The first bytes of a content. The rest is not read from the disk.
@@ -274,7 +279,8 @@ impl Shelf {
     ) -> Result<()> {
         let (mime_type, content) = draft.content.stored();
         let small = draft.thumbnail.as_deref();
-        let bytes = content.len() + small.map_or(0, <[u8]>::len);
+        let formats: usize = draft.formats.iter().map(|(_, bytes)| bytes.len()).sum();
+        let bytes = content.len() + small.map_or(0, <[u8]>::len) + formats;
 
         let change = self.database.transaction()?;
         change.execute(
@@ -294,6 +300,7 @@ impl Shelf {
             "INSERT INTO contents (card, mime_type, bytes) VALUES (?1, ?2, ?3)",
             params![card.0, mime_type, content],
         )?;
+        insert_formats(&change, card, &draft.formats)?;
         if let Some(small) = small {
             change.execute(
                 "INSERT INTO thumbnails (card, bytes) VALUES (?1, ?2)",
@@ -327,6 +334,23 @@ impl Shelf {
             ],
         )?;
         Ok(())
+    }
+
+    /// The formatting of the last copy takes the place of the one before.
+    pub fn set_formats(&mut self, card: CardId, formats: &[Format]) -> Result<()> {
+        let change = self.database.transaction()?;
+        let old = format!("DELETE FROM contents WHERE card = ?1 AND {IS_FORMAT}");
+        change.execute(&old, [card.0])?;
+        insert_formats(&change, card, formats)?;
+        change.execute(
+            "UPDATE cards SET bytes =
+                 (SELECT COALESCE(SUM(length(bytes)), 0) FROM contents WHERE card = ?1)
+                 + (SELECT COALESCE(SUM(length(bytes)), 0) FROM thumbnails WHERE card = ?1)
+             WHERE id = ?1",
+            [card.0],
+        )?;
+        change.commit()?;
+        give_room_back(&self.database)
     }
 
     /// What the rules about a card need to know.
@@ -599,6 +623,12 @@ impl Shelf {
     }
 }
 
+/// Tells the formatting of a text from the text: the types of [`FORMATS`].
+const IS_FORMAT: &str = "mime_type IN ('text/html', 'text/rtf')";
+/// What a card that can be seen holds. A condition follows.
+const CONTENTS: &str = "SELECT mime_type, contents.bytes FROM contents JOIN seen ON id = card
+                        WHERE card = ?1 AND";
+
 const JOURNAL: &str = "PRAGMA journal_mode = TRUNCATE";
 const COUNT: &str = "SELECT COUNT(*) FROM cards";
 /// From this many bytes on, it matters how cards are erased.
@@ -620,6 +650,16 @@ fn complete(file: &Path, cards: i64) -> Result<()> {
     drop(copy);
     // Windows wants a file that can be written.
     fs::File::options().write(true).open(file)?.sync_all()?;
+    Ok(())
+}
+
+fn insert_formats(change: &Connection, card: CardId, formats: &[Format]) -> Result<()> {
+    for (mime_type, bytes) in formats {
+        change.execute(
+            "INSERT INTO contents (card, mime_type, bytes) VALUES (?1, ?2, ?3)",
+            params![card.0, mime_type, bytes],
+        )?;
+    }
     Ok(())
 }
 
@@ -722,6 +762,7 @@ fn card(row: &Row<'_>, pinned: bool) -> rusqlite::Result<(i64, Card)> {
             .map(|page| serde_json::from_str(&page))
             .transpose()
             .map_err(unreadable(6))?,
+        is_formatted: row.get(9)?,
         face: serde_json::from_str(&face).map_err(unreadable(5))?,
     };
     Ok((row.get(0)?, card))

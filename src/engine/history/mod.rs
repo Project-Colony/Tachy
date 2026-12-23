@@ -8,7 +8,7 @@ mod shelf;
 #[cfg(test)]
 mod tests;
 
-use super::card::{Card, CardId, Content, Draft, Face, TEXT};
+use super::card::{Card, CardId, Content, Draft, Face, Format, TEXT};
 use super::places::{Places, create_private_file, create_private_folder_of};
 use super::search::{Index, Words};
 use super::settings::Limits;
@@ -393,6 +393,15 @@ impl History {
         self.find(|shelf| shelf.content(card))
     }
 
+    /// The formatting that was copied with a text.
+    pub fn formats(&self, card: CardId) -> Result<Vec<Format>> {
+        let found = self.find(|shelf| {
+            let formats = shelf.formats(card)?;
+            Ok((!formats.is_empty()).then_some(formats))
+        })?;
+        Ok(found.unwrap_or_default())
+    }
+
     /// A PNG or JPEG file.
     pub fn thumbnail(&self, card: CardId) -> Result<Option<Vec<u8>>> {
         self.find(|shelf| shelf.thumbnail(card))
@@ -534,6 +543,12 @@ impl History {
                     // It is there, only not at the front.
                     Err(problem) => tracing::warn!("a card keeps its old place: {problem:?}"),
                     Ok(()) => {}
+                }
+                // A plain copy says nothing against the formatting of an older one.
+                if !draft.formats.is_empty()
+                    && let Err(problem) = shelf.set_formats(card, &draft.formats)
+                {
+                    tracing::warn!("a card keeps its old formatting: {problem:?}");
                 }
                 return Ok(card);
             }

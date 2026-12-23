@@ -182,7 +182,10 @@ impl<'a> Sheet<'a> {
 
     fn title_of_text(&self, text: &str, lines: usize) -> Row<'a, Message> {
         let letters = wording::number(text.chars().count());
-        let letters = t_with("close_letters", &[("count", &letters)]);
+        let mut letters = t_with("close_letters", &[("count", &letters)]);
+        if self.card.is_formatted {
+            letters = format!("{letters}, {}", t("close_formatted"));
+        }
         let about = match lines {
             0 | 1 => letters,
             lines => {
@@ -407,6 +410,8 @@ impl<'a> Sheet<'a> {
         let app = self.app;
         let moves = |steps| app.can_move_pin(steps).then_some(Message::MovePin(steps));
         let others = [
+            card.is_formatted
+                .then_some(("act_copy_plain", Some(Message::Take { plain: true }))),
             is_text.then_some(("act_edit", Some(Message::EditText))),
             (!is_files).then_some(("act_save", Some(Message::Save))),
             open.map(|label| (label, Some(Message::Open))),
@@ -414,7 +419,7 @@ impl<'a> Sheet<'a> {
             card.pinned.then(|| ("act_pin_left", moves(-1))),
             card.pinned.then(|| ("act_pin_right", moves(1))),
         ];
-        let copy = ("act_copy", Some(Message::Take));
+        let copy = ("act_copy", Some(Message::Take { plain: false }));
         self.buttons(None, Some(copy), others.into_iter().flatten().collect())
     }
 

@@ -4,6 +4,7 @@
 
 mod desktop;
 mod keeping;
+mod several;
 
 use desktop::screen::{self, Picture};
 use desktop::{Copy, DISPLAY, Desktop, Hyprland, INSTANCE, Protocol, Reply};
@@ -306,6 +307,7 @@ fn every_kind_of_copy_becomes_a_card() {
             [
                 TEXT,
                 "UTF8_STRING",
+                "text/html",
                 TEXT,
                 "x-special/gnome-copied-files",
                 "application/x-kde-suggestedfilename",

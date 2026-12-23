@@ -790,6 +790,7 @@ mod tests {
                 has_own_note: false,
                 name: None,
                 is_going: false,
+                is_formatted: false,
             };
             let cards = || [1, 2, 3].map(|key| leaf(key, faces::Face::Text("a")));
             let area = Rectangle::with_size(Size::new(1160.0, 222.0));

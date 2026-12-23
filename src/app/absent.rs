@@ -37,6 +37,7 @@ impl App {
                 has_own_note: false,
                 name: None,
                 is_going: false,
+                is_formatted: false,
             })
         };
         let status = match self.daemon.as_ref()? {

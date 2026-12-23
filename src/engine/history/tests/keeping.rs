@@ -643,3 +643,43 @@ fn a_memory_that_is_full_is_not_called_a_disk() {
     assert!(bench.history.move_to(&bench.places, Home::Memory).is_err());
     assert_eq!(bench.history.home(), Home::Disk);
 }
+
+/// What the disk has beside a text, by its type.
+fn formats(history: &History, card: CardId) -> Vec<(String, String)> {
+    let formats = history.formats(card).unwrap().into_iter();
+    let written = |(name, bytes)| (name, String::from_utf8(bytes).unwrap());
+    formats.map(written).collect()
+}
+
+fn formatted(text: &str, html: &str) -> Draft {
+    Draft {
+        formats: vec![("text/html".into(), html.into())],
+        ..Draft::of_text(text.into())
+    }
+}
+
+#[test]
+fn the_formatting_of_a_text_lives_and_dies_with_its_card() {
+    let mut bench = Bench::new();
+    let card = bench.add(&formatted("a text", "<b>first-marker</b>"));
+    let html = |words: &str| [("text/html".to_string(), format!("<b>{words}</b>"))];
+    let history = &bench.history;
+    assert_eq!(formats(history, card), html("first-marker"));
+    assert_eq!(bench.text(card), "a text", "and is not taken for it");
+    let seen = history.cards().unwrap();
+    assert!(seen[0].is_formatted);
+    assert_eq!(seen[0].bytes, 6 + 19);
+
+    // The last one that has some wins, and a plain copy takes nothing away.
+    assert_eq!(bench.add(&formatted("a text", "<b>second-one</b>")), card);
+    assert_eq!(bench.copy("a text"), card);
+    assert!(!bench.is_on_the_disk(b"first-marker"));
+    assert_eq!(formats(&bench.history, card), html("second-one"));
+    assert_eq!(bench.history.cards().unwrap()[0].bytes, 6 + 17);
+
+    assert!(bench.history.pin(card).unwrap());
+    bench.restart();
+    assert_eq!(formats(&bench.history, card), html("second-one"));
+    assert!(bench.erase(card));
+    assert!(!bench.is_on_the_disk(b"second-one"));
+}

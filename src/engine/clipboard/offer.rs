@@ -2,7 +2,7 @@
 //! that made it did, until something else is copied.
 
 use super::MARK;
-use crate::engine::card::{Content, FILES, TEXT};
+use crate::engine::card::{Content, FILES, Format, TEXT};
 use crate::engine::picture;
 use wl_clipboard_rs::copy::{self, MimeSource, MimeType, Options, Source};
 
@@ -11,9 +11,11 @@ use wl_clipboard_rs::copy::{self, MimeSource, MimeType, Options, Source};
 pub struct Prepared(Vec<(String, Vec<u8>)>);
 
 /// Makes every type that `content` is offered under. A large picture takes a
-/// second or two.
-pub fn prepare(content: Content) -> Prepared {
-    Prepared(types(content))
+/// second or two. The `formats` come after the text.
+pub fn prepare(content: Content, formats: Vec<Format>) -> Prepared {
+    let mut types = types(content);
+    types.extend(formats);
+    Prepared(types)
 }
 
 /// Offers a content. The desktop has it once the watch reports the offer of this

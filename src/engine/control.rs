@@ -13,6 +13,8 @@ pub enum Request {
     Status,
     /// Puts a card on the clipboard. Answered once the desktop shows it.
     Take(CardId),
+    /// The same without the formatting of the text.
+    TakePlain(CardId),
     /// Makes a card of this text and puts it on the clipboard, for a text that
     /// was changed in the hand. A pause does not stop it: the user asks for it.
     /// Answered as [`Request::Take`], and [`Status::on_clipboard`] is the card.

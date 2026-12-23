@@ -10,6 +10,9 @@ use std::borrow::Cow;
 pub const TEXT: &str = "text/plain;charset=utf-8";
 /// The type under which a list of files is kept.
 pub const FILES: &str = "text/uri-list";
+/// The formatting of a text, kept beside it as it was copied. It is given back and
+/// never drawn: what a page hides in its HTML would not show on the card.
+pub const FORMATS: [&str; 2] = ["text/html", "text/rtf"];
 
 /// Never used twice, even after its card is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,6 +53,8 @@ pub struct Card {
     pub source: Option<Source>,
     /// The page of a browser that it comes from.
     pub page: Option<Page>,
+    /// One of [`FORMATS`] is kept beside the text.
+    pub is_formatted: bool,
     pub face: Face,
 }
 
@@ -152,7 +157,12 @@ pub struct Draft {
     pub thumbnail: Option<Vec<u8>>,
     pub source: Option<Source>,
     pub page: Option<Page>,
+    /// Of a text: a type of [`FORMATS`] and its bytes.
+    pub formats: Vec<Format>,
 }
+
+/// One way to write a text with its formatting.
+pub type Format = (String, Vec<u8>);
 
 impl Draft {
     pub fn of_text(text: Vec<u8>) -> Self {
@@ -163,6 +173,7 @@ impl Draft {
             thumbnail: None,
             source: None,
             page: None,
+            formats: Vec::new(),
         }
     }
 
@@ -177,6 +188,7 @@ impl Draft {
             thumbnail: None,
             source: None,
             page: None,
+            formats: Vec::new(),
         }
     }
 
@@ -191,6 +203,7 @@ impl Draft {
             thumbnail: look.thumbnail,
             source: None,
             page: None,
+            formats: Vec::new(),
         }
     }
 }
