@@ -1,12 +1,22 @@
+mod keeping;
+
 use super::*;
 use crate::engine::card::Source;
 use crate::engine::files::FileList;
 use crate::engine::page::Page;
 use crate::engine::picture::tests::png;
 use crate::engine::search::Query;
-use crate::engine::settings::Settings;
+use crate::engine::settings::{Lives, Settings};
 use std::path::PathBuf;
 use tempfile::TempDir;
+
+fn same(seconds: i64) -> Lives {
+    Lives {
+        texts: seconds,
+        pictures: seconds,
+        files: seconds,
+    }
+}
 
 struct Bench {
     folder: TempDir,
@@ -20,7 +30,7 @@ impl Bench {
         let folder = tempfile::tempdir().unwrap();
         let places = Places::new(folder.path().join("data"), None);
         Self {
-            history: History::open(&places).unwrap(),
+            history: History::open(&places, Home::Disk).unwrap(),
             limits: Settings::default().limits(),
             places,
             folder,
@@ -40,8 +50,15 @@ impl Bench {
     fn restart(&mut self) {
         // Closed first: two daemons never have the files at once.
         let elsewhere = Places::new(self.folder.path().join("elsewhere"), None);
-        self.history = History::open(&elsewhere).unwrap();
-        self.history = History::open(&self.places).unwrap();
+        self.history = History::open(&elsewhere, Home::Disk).unwrap();
+        self.history = History::open(&self.places, Home::Disk).unwrap();
+    }
+
+    /// Deletes a card for good. `false` when it is not there.
+    fn erase(&mut self, card: CardId) -> bool {
+        let is_there = self.history.hide(card, now()).unwrap();
+        self.history.erase_hidden().unwrap();
+        is_there
     }
 
     fn texts(&self) -> Vec<String> {
@@ -218,7 +235,7 @@ fn a_card_goes_when_its_time_is_over() {
     let year = 365 * 24 * 3600;
     bench.history.clean(&limits, start - year).unwrap();
     let expiry = bench.history.next_expiry(&limits).unwrap();
-    assert_eq!(expiry, Some(start - year + limits.seconds));
+    assert_eq!(expiry, Some(start - year + limits.lives.longest()));
 }
 
 #[test]
@@ -230,7 +247,7 @@ fn a_card_unpinned_after_a_long_time_does_not_vanish_at_once() {
     };
     let draft = Draft::of_picture("image/png".into(), png(500, 500, [9; 4]), None);
     let long = Limits {
-        seconds: i64::MAX / 4,
+        lives: same(i64::MAX / 4),
         ..bench.limits
     };
     let card = bench.history.add(&draft, arrival, &long).unwrap();
@@ -261,8 +278,8 @@ fn clearing_leaves_the_pins() {
     let gone = bench.copy("gone");
     bench.history.clear().unwrap();
     assert_eq!(bench.texts(), ["pinned"]);
-    assert!(!bench.history.delete(gone).unwrap());
-    assert!(bench.history.delete(pinned).unwrap());
+    assert!(!bench.erase(gone));
+    assert!(bench.erase(pinned));
     assert!(bench.texts().is_empty());
 
     bench.restart();
@@ -349,7 +366,7 @@ fn nothing_deleted_can_be_found_in_the_files() {
     let shrunk = fs::metadata(bench.places.history()).unwrap().len();
     assert!(shrunk + 90_000 < size, "{shrunk} of {size} bytes are left");
 
-    bench.history.delete(card).unwrap();
+    bench.erase(card);
     assert!(!bench.is_on_the_disk(sample));
     bench.add(&Draft::of_text(long));
     bench.history.clear().unwrap();
@@ -443,7 +460,7 @@ fn a_history_of_a_later_version_is_left_alone() {
     let before = fs::read(bench.places.history()).unwrap();
 
     assert!(matches!(
-        History::open(&bench.places),
+        History::open(&bench.places, Home::Disk),
         Err(StorageProblem::TooRecent)
     ));
     assert!(matches!(
@@ -480,7 +497,7 @@ fn the_interface_reads_while_the_daemon_writes() {
     let reader = History::read(&bench.places).unwrap().unwrap();
     let card = bench.copy("one");
     assert_eq!(reader.cards().unwrap().len(), 1);
-    bench.history.delete(card).unwrap();
+    bench.erase(card);
     assert_eq!(reader.cards().unwrap().len(), 0);
 }
 
@@ -542,7 +559,7 @@ fn the_number_of_cards_over_new_limits_is_the_number_that_goes() {
         |limits: &mut Limits| limits.items = 5,
         |limits: &mut Limits| limits.total_bytes = 330_000,
         |limits: &mut Limits| limits.total_bytes = 1,
-        |limits: &mut Limits| limits.seconds = 3600,
+        |limits: &mut Limits| limits.lives = same(3600),
     ] {
         change(&mut limits);
         let cards = bench.history.cards().unwrap();
@@ -647,8 +664,8 @@ fn a_user_of_0_1_0_keeps_every_card() {
     assert_eq!(version(&history), 1);
 
     for _ in 0..2 {
-        let mut opened = History::open(&places).unwrap();
-        assert_eq!((version(&history), version(&pins)), (2, 2));
+        let mut opened = History::open(&places, Home::Disk).unwrap();
+        assert_eq!((version(&history), version(&pins)), (3, 3));
         assert_eq!(opened.cards().unwrap(), before);
         let old = before.iter().find(|card| !card.pinned).unwrap().id;
         let text = Some(Content::Text(b"older".to_vec()));
@@ -658,7 +675,7 @@ fn a_user_of_0_1_0_keeps_every_card() {
         assert!(opened.show(old).unwrap());
     }
     for file in [&history, &pins] {
-        let copy = file.with_extension("db.before-2");
+        let copy = file.with_extension("db.before-3");
         assert!(!copy.exists(), "no second copy of the cards stays");
     }
 }
@@ -670,9 +687,9 @@ fn a_change_of_version_that_was_stopped_is_done_again() {
     file_of_0_1_0(&places.history(), 1, &["old"]);
     file_of_0_1_0(&places.pins(), 10, &["pinned"]);
     // Stopped after half of the copy was written.
-    let copy = places.history().with_extension("db.before-2");
+    let copy = places.history().with_extension("db.before-3");
     fs::write(&copy, "half").unwrap();
-    let opened = History::open(&places).unwrap();
+    let opened = History::open(&places, Home::Disk).unwrap();
     assert_eq!(opened.cards().unwrap().len(), 2);
     assert!(!copy.exists());
 }
@@ -706,7 +723,7 @@ fn the_cards_of_a_damaged_file_are_saved_as_far_as_they_can_be() {
     // The file itself lives as long as its cards would have.
     let aside = bench.places.history().with_extension("db.damaged");
     assert_eq!(fs::read(&aside).unwrap(), bytes);
-    let soon = now() + bench.limits.seconds;
+    let soon = now() + bench.limits.lives.longest();
     let limits = bench.limits;
     bench.history.clean(&limits, soon - 60).unwrap();
     assert!(aside.exists());
@@ -798,7 +815,7 @@ fn what_is_in_memory_can_be_deleted_and_cleared() {
     bench.history.recent.pretend("PRAGMA max_page_count = 20");
     let large = |letter: u8| Draft::of_text(vec![letter; 200_000]);
     let card = bench.add(&large(b'x'));
-    assert!(bench.history.delete(card).unwrap());
+    assert!(bench.erase(card));
     assert!(bench.history.cards().unwrap().is_empty());
     bench.add(&large(b'y'));
     bench.history.clear().unwrap();
@@ -903,7 +920,7 @@ fn the_page_of_a_copy_lives_and_dies_with_its_card() {
     bench.copy("a word");
     bench.history.pin(card).unwrap();
     assert_eq!(bench.history.cards().unwrap()[0].page, Some(page));
-    bench.history.delete(card).unwrap();
+    bench.erase(card);
     assert!(!bench.is_on_the_disk(b"a-page"));
 }
 
@@ -926,7 +943,7 @@ fn a_slow_copy_leaves_a_hidden_card_its_time() {
 fn a_closed_history_is_cleared_to_its_last_file() {
     let folder = tempfile::tempdir().unwrap();
     let nowhere = Places::new(folder.path().join("nothing"), None);
-    History::clear_closed(&nowhere).unwrap();
+    assert_eq!(History::forget_closed(&nowhere, None, false).unwrap(), 0);
     assert!(!folder.path().join("nothing").exists());
 
     let marker = b"Xq7-unusual-marker";
@@ -939,12 +956,12 @@ fn a_closed_history_is_cleared_to_its_last_file() {
         let history = bench.places.history();
         // Closed, as when the daemon has ended.
         let elsewhere = Places::new(bench.folder.path().join("elsewhere"), None);
-        bench.history = History::open(&elsewhere).unwrap();
+        bench.history = History::open(&elsewhere, Home::Disk).unwrap();
         fs::write(history.with_extension("db.damaged"), marker).unwrap();
         if !has_history {
             fs::remove_file(&history).unwrap();
         }
-        History::clear_closed(&bench.places).unwrap();
+        History::forget_closed(&bench.places, None, false).unwrap();
         for file in [&unsaved, &unsaved.with_extension("damaged")] {
             assert!(!file.exists(), "{file:?}, {has_history}");
         }
@@ -967,11 +984,13 @@ fn a_damaged_file_that_cannot_be_deleted_is_an_error() {
     // Whoever may write everywhere cannot try this.
     let is_refused = fs::write(folder.join("probe"), "").is_err();
     let limits = bench.limits;
-    let cleaned = bench.history.clean(&limits, now() + limits.seconds + 1);
+    let cleaned = bench
+        .history
+        .clean(&limits, now() + limits.lives.longest() + 1);
     allow(0o700);
     if is_refused {
         assert_eq!(cleaned, Err(StorageProblem::ReadOnly));
-        let later = now() + limits.seconds + 1;
+        let later = now() + limits.lives.longest() + 1;
         bench.history.clean(&limits, later).unwrap();
         assert_eq!(bench.history.next_expiry(&limits).unwrap(), None);
     }

@@ -95,6 +95,13 @@ fn status_words(
                 lines.push(t("state_skips").to_string());
             }
             lines.push(last_words(status.last.as_ref()));
+            if status.has_history_in_memory {
+                lines.push(t("status_history_in_memory").to_string());
+            }
+            if let Some(problem) = &status.not_moved {
+                let reason = wording::storage(problem);
+                lines.push(t_with("state_not_moved", &[("reason", &reason)]));
+            }
             if let Some(problem) = &status.in_memory {
                 let reason = wording::storage(problem);
                 lines.push(t_with("state_in_memory", &[("reason", &reason)]));
@@ -190,6 +197,7 @@ fn status_json(
         "skips_next": status.skips,
         "last_copy": last,
         "on_clipboard": status.on_clipboard,
+        "history_in_memory": status.has_history_in_memory,
         "only_in_memory": status.in_memory.as_ref().map(name),
     });
     if let (Value::Object(said), Value::Object(more)) = (&mut said, more) {
@@ -330,6 +338,7 @@ fn card_json(card: &Card, with_content: bool, content: Option<Content>) -> Value
             set("name", json!(name));
         }
         set("page", json!(card.page));
+        set("label", json!(card.name));
     }
     Value::Object(fields)
 }

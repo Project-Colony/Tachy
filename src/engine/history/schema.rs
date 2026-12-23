@@ -9,10 +9,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-/// `PRAGMA user_version` of the tables below.
-///
-/// 1: Tachy 0.1.0. 2: `hidden_at`, `taken` and `page`.
-const VERSION: i64 = 2;
+/// `PRAGMA user_version` of the tables below. 1 is the one of Tachy 0.1.0.
+const VERSION: i64 = 3;
 
 /// `contents` can hold several types for a card. Pictures are not in `cards`,
 /// so that a list never reads them.
@@ -26,7 +24,9 @@ CREATE TABLE cards (
     face TEXT NOT NULL,
     hidden_at INTEGER,
     taken INTEGER NOT NULL DEFAULT 0,
-    page TEXT
+    page TEXT,
+    name TEXT,
+    place INTEGER
 ) STRICT;
 CREATE TABLE contents (
     card INTEGER NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
@@ -38,31 +38,87 @@ CREATE TABLE thumbnails (
     card INTEGER PRIMARY KEY REFERENCES cards (id) ON DELETE CASCADE,
     bytes BLOB NOT NULL
 ) STRICT;
-PRAGMA user_version = 2;
 ";
 
-const FROM_1: &str = "
-ALTER TABLE cards ADD COLUMN hidden_at INTEGER;
-ALTER TABLE cards ADD COLUMN taken INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE cards ADD COLUMN page TEXT;
-PRAGMA user_version = 2;
-";
+/// A column of `cards` that came later than Tachy 0.1.0.
+struct Later {
+    /// The version that added it.
+    since: i64,
+    name: &'static str,
+    kind: &'static str,
+    /// What it holds for the cards of an older file.
+    default: &'static str,
+}
+
+const LATER: [Later; 5] = [
+    Later {
+        since: 2,
+        name: "hidden_at",
+        kind: "INTEGER",
+        default: "NULL",
+    },
+    Later {
+        since: 2,
+        name: "taken",
+        kind: "INTEGER NOT NULL DEFAULT 0",
+        default: "0",
+    },
+    Later {
+        since: 2,
+        name: "page",
+        kind: "TEXT",
+        default: "NULL",
+    },
+    Later {
+        since: 3,
+        name: "name",
+        kind: "TEXT",
+        default: "NULL",
+    },
+    Later {
+        since: 3,
+        name: "place",
+        kind: "INTEGER",
+        default: "NULL",
+    },
+];
 
 /// How far a file has come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Age {
     /// It holds nothing yet.
     New,
-    /// Of Tachy 0.1.0.
-    First,
-    Current,
+    /// The version that made its tables, this one at most.
+    Of(i64),
+}
+
+impl Age {
+    pub const CURRENT: Self = Self::Of(VERSION);
+
+    /// Every column of `cards` in the order of the tables above, with what stands
+    /// for those that this file does not have.
+    pub fn columns(self) -> String {
+        let has = |later: &Later| matches!(self, Self::Of(version) if version >= later.since);
+        let later = LATER.iter().map(|later| {
+            if has(later) {
+                later.name.to_string()
+            } else {
+                format!("{} AS {}", later.default, later.name)
+            }
+        });
+        let first = ["id", "rank", "copied_at", "bytes", "source", "face"].map(str::to_string);
+        first
+            .into_iter()
+            .chain(later)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 pub fn age(database: &Connection) -> Result<Age> {
     match number(database, "PRAGMA user_version")? {
         0 => Ok(Age::New),
-        1 => Ok(Age::First),
-        VERSION => Ok(Age::Current),
+        version @ 1..=VERSION => Ok(Age::Of(version)),
         _ => Err(StorageProblem::TooRecent),
     }
 }
@@ -81,29 +137,42 @@ pub fn start(database: &Connection) -> Result<()> {
     // Has to come before the first table, or a deletion gives no room back to
     // the disk.
     database.execute_batch("PRAGMA auto_vacuum = INCREMENTAL")?;
-    Ok(database.execute_batch(&format!("BEGIN IMMEDIATE; {TABLES} COMMIT"))?)
+    Ok(database.execute_batch(&format!(
+        "BEGIN IMMEDIATE; {TABLES} PRAGMA user_version = {VERSION}; COMMIT"
+    ))?)
 }
 
-/// `cards` without the hidden ones, with the columns that every version has. The
-/// interface reads a file of 0.1.0 as it is: the daemon alone changes it.
+/// `cards` without the hidden ones, with every column. The interface reads a file
+/// of an older version as it is: the daemon alone changes it.
 pub fn look(database: &Connection, age: Age) -> Result<()> {
-    let seen = match age {
-        Age::First => "SELECT *, 0 AS taken, NULL AS page FROM cards",
-        _ => "SELECT * FROM cards WHERE hidden_at IS NULL",
-    };
-    Ok(database.execute_batch(&format!("CREATE TEMP VIEW seen AS {seen}"))?)
+    let columns = age.columns();
+    Ok(database.execute_batch(&format!(
+        "CREATE TEMP VIEW seen AS
+         SELECT * FROM (SELECT {columns} FROM cards) WHERE hidden_at IS NULL"
+    ))?)
 }
 
 /// Brings the file of an older version to this one. A copy of it stands beside
 /// it until the new one has been checked.
 pub fn migrate(file: &Path) -> Result<()> {
     let database = connect(file)?;
-    let copy = file.with_extension("db.before-2");
+    let copy = file.with_extension(format!("db.before-{VERSION}"));
     // Left by a change that was stopped. SQLite has undone it or ended it.
     remove(&copy)?;
-    if age(&database)? != Age::First {
-        return Ok(());
-    }
+    let first = match age(&database)? {
+        Age::Of(version) if version < VERSION => version,
+        _ => return Ok(()),
+    };
+    let added = LATER.iter().filter(|later| later.since > first);
+    let added: String = added
+        .map(|later| {
+            format!(
+                "ALTER TABLE cards ADD COLUMN {} {};",
+                later.name, later.kind
+            )
+        })
+        .collect();
+    let steps = format!("BEGIN IMMEDIATE; {added} PRAGMA user_version = {VERSION}; COMMIT");
 
     let count = "SELECT COUNT(*) FROM cards";
     let before = number(&database, count)?;
@@ -112,7 +181,7 @@ pub fn migrate(file: &Path) -> Result<()> {
         .inspect_err(|problem| tracing::warn!("no copy before the change: {problem:?}"))
         .is_ok();
     let change = || -> Result<()> {
-        let done = database.execute_batch(&format!("BEGIN IMMEDIATE; {FROM_1} COMMIT"));
+        let done = database.execute_batch(&steps);
         Ok(done.inspect_err(|_| {
             let _ = database.execute_batch("ROLLBACK");
         })?)
@@ -130,15 +199,16 @@ pub fn migrate(file: &Path) -> Result<()> {
     if kept && !is_whole {
         fs::rename(&copy, file)?;
         return Err(StorageProblem::Other(
-            "the history of 0.1.0 could not be changed".into(),
+            "the history of an older version could not be changed".into(),
         ));
     }
-    tracing::info!("{before} cards of 0.1.0 were taken over");
+    tracing::info!("{before} cards of version {first} were taken over");
     remove(&copy)?;
     Ok(())
 }
 
-fn keep(database: &Connection, copy: &Path) -> Result<()> {
+/// Writes everything in another file.
+pub fn keep(database: &Connection, copy: &Path) -> Result<()> {
     create_private_file(copy)?;
     let copy = copy.to_string_lossy();
     database.execute("VACUUM INTO ?1", [copy.as_ref()])?;

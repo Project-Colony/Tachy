@@ -2,7 +2,7 @@
 //! says why, and nothing of what was copied.
 
 use super::{App, Reading};
-use crate::engine::control::{Became, NotKept, Refusal, TakenBack};
+use crate::engine::control::{Became, HiddenCard, NotKept, Refusal};
 use crate::i18n::{t, t_with};
 use crate::ui::faces::{Face, Leaf};
 use crate::wording;
@@ -35,6 +35,8 @@ impl App {
                 long_note: age,
                 has_own_title: false,
                 has_own_note: false,
+                name: None,
+                is_going: false,
             })
         };
         let status = match self.daemon.as_ref()? {
@@ -75,6 +77,7 @@ impl App {
             NotKept::Paused => ('\u{f04c}', "absent_paused"),
             NotKept::Skipped => ('\u{f051}', "absent_skipped"),
             NotKept::Deleted => ('\u{f1f8}', "absent_deleted"),
+            NotKept::Listed(_) => ('\u{f05e}', "absent_listed"),
             NotKept::OtherKind => ('\u{f059}', "absent_other_kind"),
             NotKept::TooLarge(_) => ('\u{f5cd}', "absent_too_large"),
             NotKept::NoAnswer => ('\u{f252}', "absent_no_answer"),
@@ -84,7 +87,7 @@ impl App {
     }
 }
 
-/// The seconds that are left to keep a card.
-pub(super) fn erased_in(taken: &TakenBack, now: i64) -> String {
+/// The seconds that are left to bring a hidden card back.
+pub(super) fn erased_in(taken: &HiddenCard, now: i64) -> String {
     (taken.until - now).max(1).to_string()
 }

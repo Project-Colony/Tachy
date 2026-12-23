@@ -8,7 +8,7 @@ mod keeper;
 
 use super::clipboard::{self, Shared, Support, Watched};
 use super::control::{self, Answer, NotKept, Refusal, Request};
-use super::history::{self, History, StorageProblem};
+use super::history::{self, History, Home, StorageProblem};
 use super::left_out;
 use super::lock::{self, Lock};
 use super::places::{Places, create_private_file, create_private_folder_of};
@@ -81,7 +81,9 @@ pub fn run(places: &Places, read_settings: ReadSettings) -> Stop {
 
 fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
     let _alone = be_alone(places)?;
-    let history = History::open(places).map_err(Stop::Storage)?;
+    // Where a first history begins. When nobody can tell, not on the disk.
+    let wanted = read_settings().map_or(Home::Memory, |settings| settings.home());
+    let history = History::open(places, wanted).map_err(Stop::Storage)?;
     let server = control::listen(places).map_err(Stop::Session)?;
     let shared = Arc::new(Shared::default());
     let (sender, receiver) = channel();
@@ -140,13 +142,18 @@ fn be_alone(places: &Places) -> Result<File, Stop> {
     Ok(file)
 }
 
-/// What [`Request::Clear`] does, when no daemon is there to do it.
-pub fn clear_without_daemon(places: &Places) -> Result<(), Stop> {
+/// What [`Request::Forget`] does, when no daemon is there to do it. Nobody knows
+/// how old the copy on the clipboard is then, so it stays. How many cards went.
+pub fn forget_without_daemon(
+    places: &Places,
+    since: Option<i64>,
+    with_pins: bool,
+) -> Result<usize, Stop> {
     let _alone = be_alone(places)?;
-    History::clear_closed(places).map_err(Stop::Storage)?;
+    let count = History::forget_closed(places, since, with_pins).map_err(Stop::Storage)?;
     // The next daemon would find the last copy where it was.
     left_out::write(places, Some(&NotKept::Deleted));
-    Ok(())
+    Ok(count)
 }
 
 /// Brings a request to the keeper and waits for what it says.

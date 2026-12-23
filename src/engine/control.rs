@@ -18,7 +18,21 @@ pub enum Request {
     Make(String),
     Pin(CardId),
     Unpin(CardId),
+    /// The card can come back for a few seconds: [`Status::deleted`].
     Delete(CardId),
+    /// Brings back the card that was deleted last.
+    Undo,
+    /// Erases for good what was copied or taken since that time, in seconds since
+    /// 1970, or everything. The pinned cards of that time go only `with_pins`. The
+    /// clipboard is emptied if its copy is of that time.
+    Forget {
+        since: Option<i64>,
+        with_pins: bool,
+    },
+    /// Gives a name to a card. An empty one takes it away.
+    Name(CardId, String),
+    /// Exchanges the places of two pinned cards.
+    SwapPins(CardId, CardId),
     /// Shows a hidden card again: [`Status::taken_back`].
     Restore(CardId),
     /// Deletes everything but the pinned cards.
@@ -59,7 +73,11 @@ pub struct Status {
     /// `None` until something is copied.
     pub last: Option<LastCopy>,
     /// The copy that a program has just taken back.
-    pub taken_back: Option<TakenBack>,
+    pub taken_back: Option<HiddenCard>,
+    /// The last one that the user deleted, as long as it can come back.
+    pub deleted: Option<HiddenCard>,
+    /// What [`Request::Forget`] did, in its own answer only.
+    pub forgot: Option<Forgot>,
     /// The types on the clipboard, sorted, as the daemon knows them. If the
     /// desktop says otherwise, the daemon does not follow any more.
     pub offered: Vec<String>,
@@ -67,6 +85,10 @@ pub struct Status {
     pub in_memory: Option<StorageProblem>,
     /// The file of the history was damaged, and this many cards were read in it.
     pub rescued: Option<usize>,
+    /// The history is in the folder of the session, and not on the disk.
+    pub has_history_in_memory: bool,
+    /// Why the history is not where the user wants it.
+    pub not_moved: Option<StorageProblem>,
     /// The clearing at lock is on, and nothing says when the session is locked.
     pub lock_unknown: bool,
     /// The preferences cannot be read. The daemon then keeps more, not less.
@@ -92,10 +114,18 @@ impl Status {
 
 /// A card that is hidden, and erased in a few seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TakenBack {
+pub struct HiddenCard {
     pub card: CardId,
     /// When it is erased, in seconds since 1970.
     pub until: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forgot {
+    /// How many cards are gone.
+    pub cards: usize,
+    /// The clipboard was emptied too.
+    pub clipboard: bool,
 }
 
 /// The last thing that was copied.
@@ -126,6 +156,9 @@ pub enum NotKept {
     Skipped,
     /// It had a card, which was deleted. The daemon has started again since.
     Deleted,
+    /// Made by a program of the user's list, with the name of that program. `None`
+    /// when the desktop did not say which one it was.
+    Listed(Option<String>),
     /// Only spaces.
     Blank,
     /// An empty text, or one zero byte: how some programs clear the clipboard.
@@ -150,6 +183,8 @@ pub enum Refusal {
     OtherVersion(String),
     /// The card is gone.
     NoCard,
+    /// No card was deleted a few seconds ago.
+    NothingToUndo,
     /// Larger than one card can be. The limit, in bytes.
     TooLarge(u64),
     /// Nothing is recorded already, so there is no copy to leave out.

@@ -66,7 +66,7 @@ pub fn hand(by_shortcut: bool, started: Instant) -> ExitCode {
         started: Some(started),
     });
     let height = app.height();
-    let tasks = Task::batch([tasks, close_when_asked(next), beside]);
+    let tasks = Task::batch([tasks, close_when_asked(next), beside, close_at_lock()]);
     // iced asks for the first state through a function that it could call again.
     let first = RefCell::new(Some((app, tasks)));
     let boot = move || first.take().expect("the hand opens once");
@@ -133,6 +133,24 @@ fn close_when_asked(next: Option<Receiver<()>>) -> Task<Message> {
         IS_CLOSING.store(true, Ordering::Relaxed);
         Task::done(Message::Leave)
     })
+}
+
+/// The cards must not wait behind the lock of the session.
+#[cfg(target_os = "linux")]
+fn close_at_lock() -> Task<Message> {
+    use crate::engine::lock::{self, Lock};
+    let (sender, receiver) = channel();
+    lock::watch(move |lock| {
+        let _ = sender.send(matches!(lock, Lock::Locked));
+    });
+    // `None` when nobody says it, or not any more.
+    background::run(move || receiver.into_iter().find(|is_locked| *is_locked))
+        .and_then(|_| Task::done(Message::Locked))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn close_at_lock() -> Task<Message> {
+    Task::none()
 }
 
 /// The hand in an ordinary window, on a desktop that has no place over the

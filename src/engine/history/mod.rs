@@ -58,6 +58,8 @@ pub enum StorageProblem {
     TooRecent,
     /// The file is damaged, or it is gone. Opening the history again mends it.
     Lost,
+    /// The history is in memory, and there is no room left for it.
+    MemoryFull,
     /// [`MOST_PINS`] or [`MOST_PINNED_BYTES`] is reached.
     PinsFull,
     Other(String),
@@ -75,6 +77,45 @@ impl From<io::Error> for StorageProblem {
 }
 
 pub type Result<T> = std::result::Result<T, StorageProblem>;
+
+/// Where the history is. The pinned cards are always on the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Home {
+    Disk,
+    /// The folder of the session: nothing of it is left after a restart.
+    Memory,
+}
+
+impl Home {
+    fn file(self, places: &Places) -> Option<PathBuf> {
+        match self {
+            Self::Disk => Some(places.history()),
+            Self::Memory => places.history_in_memory(),
+        }
+    }
+
+    fn other(self) -> Self {
+        match self {
+            Self::Disk => Self::Memory,
+            Self::Memory => Self::Disk,
+        }
+    }
+
+    /// The home that holds cards. An empty file holds none.
+    pub fn found(places: &Places) -> Option<Self> {
+        // The daemon erases the one that it leaves after it has filled the other,
+        // so both are the same for a moment.
+        [Self::Memory, Self::Disk]
+            .into_iter()
+            .find(|home| home.is_used(places))
+    }
+
+    fn is_used(self, places: &Places) -> bool {
+        self.file(places)
+            .and_then(|file| fs::metadata(file).ok())
+            .is_some_and(|file| file.len() > 0)
+    }
+}
 
 /// When a copy came, and its place in the order of the cards. Two copies can be
 /// read at the same time, and the first to come is not always the first to end.
@@ -96,6 +137,7 @@ pub struct Space {
 pub struct History {
     recent: Shelf,
     pins: Shelf,
+    home: Home,
     /// New cards that the disk refuses, in the folder of the session, which is
     /// memory. They go to the disk as soon as it takes them.
     unsaved: Option<Shelf>,
@@ -128,7 +170,7 @@ pub fn over(cards: &[&Card], limits: &Limits, now: i64) -> usize {
     let mut total = 0;
     let mut place = 0;
     let is_kept = |card: &&&Card| {
-        if card.copied_at <= now - limits.seconds {
+        if card.copied_at + limits.lives.of(&card.face) <= now {
             return false;
         }
         place += 1;
@@ -139,16 +181,33 @@ pub fn over(cards: &[&Card], limits: &Limits, now: i64) -> usize {
 }
 
 impl History {
-    /// For the daemon, which alone writes.
-    pub fn open(places: &Places) -> Result<Self> {
-        let (history, pins) = (places.history(), places.pins());
-        create_private_folder_of(&pins)?;
-        create_private_folder_of(&history)?;
-        let tag = history.with_file_name("CACHEDIR.TAG");
-        // Written once: on a full disk, writing it again would empty it.
-        if !fs::read(&tag).is_ok_and(|written| written == CACHEDIR_TAG.as_bytes()) {
-            fs::write(tag, CACHEDIR_TAG)?;
+    /// For the daemon, which alone writes. The history is opened where its cards
+    /// are, and started in `wanted` when there are none.
+    pub fn open(places: &Places, wanted: Home) -> Result<Self> {
+        let wanted = match wanted {
+            Home::Memory if places.history_in_memory().is_none() => Home::Disk,
+            wanted => wanted,
+        };
+        let home = match (wanted.is_used(places), wanted.other().is_used(places)) {
+            (false, true) => wanted.other(),
+            _ => wanted,
+        };
+        let history = home.file(places).expect("checked above");
+        // A move that was stopped leaves half a copy, or the one that it had to
+        // erase.
+        for file in [Home::Disk, Home::Memory].map(|home| home.file(places)) {
+            let left = file.as_deref().map(moving);
+            let old = file.filter(|file| *file != history);
+            for file in left.into_iter().chain(old) {
+                if let Err(error) = schema::remove(&file) {
+                    tracing::error!("an old copy of the history stays: {error}");
+                }
+            }
         }
+
+        let pins = places.pins();
+        create_private_folder_of(&pins)?;
+        prepare_folder(&history, home)?;
 
         let (recent, rescued) = Shelf::open_or_mend(&history, free_name)?;
         let (pins, rescued_pins) = Shelf::open_or_mend(&pins, free_name)?;
@@ -161,6 +220,7 @@ impl History {
         let mut history = Self {
             recent,
             pins,
+            home,
             unsaved: None,
             unsaved_file: places.unsaved(),
             refused: None,
@@ -173,7 +233,10 @@ impl History {
             history.recent.delete(card.id)?;
         }
         // Nobody can show them again: whoever could has ended.
-        history.recent.erase_hidden()?;
+        history.erase_hidden()?;
+        if let Err(problem) = history.pins.set_places() {
+            tracing::error!("the order of the pinned cards can change: {problem:?}");
+        }
         // Left by a daemon of the same session, on a disk that was full.
         if history.unsaved_file.as_deref().is_some_and(Path::exists) {
             history.unsaved = history.open_unsaved().ok();
@@ -206,7 +269,7 @@ impl History {
     pub fn mend(&mut self, places: &Places) -> Result<()> {
         let last = self.last;
         let rescued = self.rescued;
-        *self = Self::open(places)?;
+        *self = Self::open(places, self.home)?;
         self.last = self.last.max(last);
         // Nobody may have heard of it yet.
         self.rescued = self.rescued.or(rescued);
@@ -215,17 +278,27 @@ impl History {
 
     /// For the interface. `None` when nothing was ever kept.
     pub fn read(places: &Places) -> Result<Option<Self>> {
-        let (history, pins) = (places.history(), places.pins());
-        if !(is_there(&history)? && is_there(&pins)?) {
+        let pins = places.pins();
+        if !is_there(&pins)? {
             return Ok(None);
         }
         let start = Instant::now();
         loop {
-            if let (Some(recent), Some(pins)) = (Shelf::open(&history)?, Shelf::open(&pins)?) {
+            let home = Home::found(places).unwrap_or(Home::Disk);
+            let history = home.file(places).expect("it was found there");
+            let recent = if is_there(&history)? {
+                Shelf::open(&history)?
+            } else {
+                // A history in memory ends with the session, and the next one has
+                // not started.
+                Some(Shelf::nothing()?)
+            };
+            if let (Some(recent), Some(pins)) = (recent, Shelf::open(&pins)?) {
                 let unsaved = places.unsaved().filter(|file| file.exists());
                 return Ok(Some(Self {
                     recent,
                     pins,
+                    home,
                     // It can go to the disk at any moment.
                     unsaved: unsaved.and_then(|file| Shelf::open(&file).ok().flatten()),
                     unsaved_file: None,
@@ -333,6 +406,7 @@ impl History {
             let words = Words {
                 content: &content,
                 is_cut,
+                name: card.name.as_deref().unwrap_or_default(),
                 title: page.title.as_deref().unwrap_or_default(),
                 address: page.address.as_deref().unwrap_or_default(),
                 source: card.source.as_ref().map_or("", |source| &source.name),
@@ -353,6 +427,60 @@ impl History {
 
 /// What only the daemon does.
 impl History {
+    pub fn home(&self) -> Home {
+        self.home
+    }
+
+    /// Takes the history to its new home. The old one is erased once the new one
+    /// is complete, so a sudden stop leaves one that has every card.
+    pub fn move_to(&mut self, places: &Places, home: Home) -> Result<()> {
+        if home == self.home {
+            return Ok(());
+        }
+        let old = self.home.file(places).expect("it is open");
+        let new = home
+            .file(places)
+            .ok_or_else(|| StorageProblem::Other("the session has no folder in memory".into()))?;
+        prepare_folder(&new, home)?;
+        let moving = moving(&new);
+        let written = self
+            .recent
+            .write_to(&moving)
+            .and_then(|()| Ok(fs::rename(&moving, &new)?))
+            .and_then(|()| Shelf::started(&new));
+        let shelf = written.inspect_err(|_| {
+            for file in [&moving, &new] {
+                let _ = schema::remove(file);
+            }
+        });
+        // Closed before its file is erased.
+        self.recent = shelf.map_err(|problem| match (home, problem) {
+            (Home::Memory, StorageProblem::DiskFull) => StorageProblem::MemoryFull,
+            (_, problem) => problem,
+        })?;
+        if let Err(error) = schema::remove(&old) {
+            tracing::error!("the history could not be erased where it was: {error}");
+            if let Ok(Some(shelf)) = Shelf::open(&old)
+                && shelf.is_whole()
+            {
+                // Two would not stay the same.
+                self.recent = shelf;
+                schema::remove(&new)?;
+                return Err(error.into());
+            }
+        }
+        self.home = home;
+        // Their cards were taken over when they were found damaged.
+        self.damaged.retain(|(file, _)| {
+            let removed = schema::remove(file);
+            removed
+                .inspect_err(|error| tracing::error!("a damaged history stays: {error}"))
+                .is_err()
+        });
+        self.save();
+        Ok(())
+    }
+
     /// Takes the next place in the order of the cards.
     pub fn arrival(&mut self) -> Arrival {
         Arrival {
@@ -388,6 +516,9 @@ impl History {
         match self.recent.insert(card, draft, arrival, limits) {
             Ok(()) => self.save(),
             Err(StorageProblem::Lost) => return Err(StorageProblem::Lost),
+            Err(StorageProblem::DiskFull) if self.home == Home::Memory => {
+                return Err(StorageProblem::MemoryFull);
+            }
             Err(problem) => {
                 tracing::error!("a copy stays in memory: {problem:?}");
                 self.keep_in_memory(card, draft, arrival, limits)
@@ -494,7 +625,26 @@ impl History {
                 shelf.move_to(&mut self.pins, card, None)?;
             }
         }
+        // Beside the last copies, where it comes from.
+        let place = self.number();
+        self.pins.set_place(card, place)?;
         self.pins.has(card)
+    }
+
+    /// Exchanges the places of two pinned cards. `false` when one is not there any
+    /// more.
+    pub fn swap_pins(&mut self, one: CardId, other: CardId) -> Result<bool> {
+        self.pins.swap(one, other)
+    }
+
+    /// Gives a name to a card, or takes it away.
+    pub fn name(&mut self, card: CardId, name: Option<&str>) -> Result<bool> {
+        for shelf in self.shelves_mut() {
+            if shelf.set_name(card, name)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The card goes back to its place, for as long as any other from now on.
@@ -503,12 +653,49 @@ impl History {
         self.recent.has(card)
     }
 
-    pub fn delete(&mut self, card: CardId) -> Result<bool> {
+    /// Deletes a card, pinned or not. [`Self::show`] brings it back until
+    /// [`HIDDEN`] seconds have passed: then it is erased.
+    pub fn hide(&mut self, card: CardId, now: i64) -> Result<bool> {
         let mut found = false;
         for shelf in self.shelves_mut() {
-            found |= shelf.delete(card)?;
+            found |= shelf.hide(card, Some(now))?;
         }
         Ok(found)
+    }
+
+    /// Erases the hidden cards without waiting.
+    pub fn erase_hidden(&mut self) -> Result<()> {
+        self.shelves_mut().try_for_each(Shelf::erase_hidden)
+    }
+
+    /// Erases what was copied or taken since that time, or everything, and the
+    /// pinned cards of that time only `with_pins`. The hidden cards go too. How
+    /// many could be seen.
+    pub fn forget(&mut self, since: Option<i64>, with_pins: bool) -> Result<usize> {
+        self.erase_hidden()?;
+        let mut count = 0;
+        let Some(since) = since else {
+            for shelf in [&self.recent].into_iter().chain(&self.unsaved) {
+                count += shelf.count()?;
+            }
+            self.clear()?;
+            return Ok(count);
+        };
+        for shelf in [&mut self.recent].into_iter().chain(&mut self.unsaved) {
+            count += shelf.forget(since)?;
+        }
+        if with_pins {
+            count += self.pins.forget(since)?;
+        }
+        // Such a file can hold the same cards.
+        for (file, _) in self.damaged.iter().filter(|(_, at)| *at >= since) {
+            schema::remove(file)?;
+        }
+        self.damaged.retain(|(_, at)| *at < since);
+        if let Some(file) = &self.unsaved_file {
+            schema::remove(&damaged_unsaved(file))?;
+        }
+        Ok(count)
     }
 
     /// Hides a card that its program took back, if it could be a password: a
@@ -541,7 +728,7 @@ impl History {
     }
 
     /// Deletes everything but the pinned cards.
-    pub fn clear(&mut self) -> Result<()> {
+    fn clear(&mut self) -> Result<()> {
         self.drop_unsaved();
         self.recent.clear()?;
         for (file, _) in &self.damaged {
@@ -551,18 +738,29 @@ impl History {
         Ok(())
     }
 
-    /// The same for whoever knows that no daemon runs. Nothing is created when
-    /// nothing was kept.
-    pub fn clear_closed(places: &Places) -> Result<()> {
+    /// [`Self::forget`] for whoever knows that no daemon runs. Nothing is created
+    /// when nothing was kept.
+    pub fn forget_closed(places: &Places, since: Option<i64>, with_pins: bool) -> Result<usize> {
         // First, or opening the history would write these cards on the disk.
-        if let Some(unsaved) = places.unsaved() {
-            remove_unsaved(&unsaved)?;
+        let mut count = 0;
+        if let Some(file) = places.unsaved() {
+            if file.exists()
+                && let Ok(Some(mut unsaved)) = Shelf::open(&file)
+            {
+                count = unsaved.forget(since.unwrap_or(0))?;
+            }
+            schema::remove(&damaged_unsaved(&file))?;
+            if since.is_none() {
+                schema::remove(&file)?;
+            }
         }
-        let history = places.history();
-        if !is_there(&history)? && damaged_beside(&history).is_empty() {
-            return Ok(());
+        let home = Home::found(places);
+        let has_damaged = !damaged_beside(&places.history()).is_empty();
+        if home.is_none() && !has_damaged && !(with_pins && is_there(&places.pins())?) {
+            return Ok(count);
         }
-        Self::open(places)?.clear()
+        let mut history = Self::open(places, home.unwrap_or(Home::Disk))?;
+        Ok(count + history.forget(since, with_pins)?)
     }
 
     /// Deletes what is over the limits. The history does it by itself when a
@@ -570,7 +768,7 @@ impl History {
     pub fn clean(&mut self, limits: &Limits, now: i64) -> Result<()> {
         let mut done = Ok(());
         self.damaged.retain(|(file, changed_at)| {
-            if *changed_at > now - limits.seconds {
+            if changed_at + limits.lives.longest() > now {
                 return true;
             }
             // One that cannot be deleted is tried again. The others go all the
@@ -581,21 +779,42 @@ impl History {
         for shelf in [&mut self.recent].into_iter().chain(&mut self.unsaved) {
             shelf.clean(limits, now)?;
         }
+        self.pins.erase_what_was_hidden(now)?;
         done
     }
 
     /// When the next card, or the next damaged file, has to go.
     pub fn next_expiry(&self, limits: &Limits) -> Result<Option<i64>> {
-        let mut next = self.recent.next_expiry(limits.seconds)?;
+        let mut next = vec![
+            self.recent.next_expiry(&limits.lives)?,
+            self.pins.next_erasure()?,
+        ];
         if let Some(unsaved) = &self.unsaved {
-            next = [next, unsaved.next_expiry(limits.seconds)?]
-                .into_iter()
-                .flatten()
-                .min();
+            next.push(unsaved.next_expiry(&limits.lives)?);
         }
-        let damaged = self.damaged.iter().map(|(_, at)| at + limits.seconds);
-        Ok(next.into_iter().chain(damaged).min())
+        let damaged = self.damaged.iter();
+        let damaged = damaged.map(|(_, at)| at + limits.lives.longest());
+        Ok(next.into_iter().flatten().chain(damaged).min())
     }
+}
+
+/// Where the history is written before it takes the place of the other one.
+fn moving(history: &Path) -> PathBuf {
+    history.with_extension("db.moving")
+}
+
+/// Makes the folder of the history. On the disk, backups are told to skip it.
+fn prepare_folder(history: &Path, home: Home) -> Result<()> {
+    create_private_folder_of(history)?;
+    if home == Home::Memory {
+        return Ok(());
+    }
+    let tag = history.with_file_name("CACHEDIR.TAG");
+    // Written once: on a full disk, writing it again would empty it.
+    if !fs::read(&tag).is_ok_and(|written| written == CACHEDIR_TAG.as_bytes()) {
+        fs::write(tag, CACHEDIR_TAG)?;
+    }
+    Ok(())
 }
 
 /// Where a damaged file goes, beside those that were damaged before it.

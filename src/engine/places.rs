@@ -34,6 +34,11 @@ impl Places {
         self.data.join("history").join("history.db")
     }
 
+    /// The history of a user who wants nothing of it on the disk.
+    pub fn history_in_memory(&self) -> Option<PathBuf> {
+        Some(self.session.as_ref()?.join("history.db"))
+    }
+
     /// The pinned cards, outside that folder: they are worth a backup.
     pub fn pins(&self) -> PathBuf {
         self.data.join("pins.db")

@@ -6,12 +6,14 @@
 use super::demo::{self, OVERLAY, app, opening, refused_copy, with, with_globals};
 use super::driver::Driver;
 use super::{App, Edit, HISTORY, Message, PRIVACY, SHORTCUTS, Surface};
-use crate::engine::Card;
 use crate::engine::StorageProblem;
-use crate::engine::control::{NotKept, Refusal, Request, Status, TakenBack};
+use crate::engine::card::Source;
+use crate::engine::control::{HiddenCard, NotKept, Refusal, Request, Status};
 use crate::engine::history::{self, Space};
+use crate::engine::programs::Programs;
 use crate::engine::search::Words;
 use crate::engine::service::State as Service;
+use crate::engine::{Card, CardId};
 use crate::i18n::{Locale, set_locale};
 use crate::ui::zoom::Move;
 use colony_ui::preferences::Change;
@@ -268,12 +270,18 @@ fn pictures_of_the_states() {
     });
 }
 
+/// The pinned cards change the places of the others.
+fn raise(driver: &mut Driver, card: CardId) -> iced::Task<Message> {
+    let place = driver.app.place_of(card.number() as u64).unwrap();
+    driver.app.go_to(place)
+}
+
 /// The hand with this card seen from close, and what the engine reads of it.
 fn close(cards: Vec<Card>, raised: usize, width: f32, height: f32) -> Driver {
     let content = demo::whole(&cards[raised]);
     let id = cards[raised].id;
     let mut driver = Driver::new(app(cards), width, height);
-    let _ = driver.app.go_to(raised);
+    let _ = raise(&mut driver, id);
     driver.named(Named::ArrowUp, Code::ArrowUp);
     let _ = driver.app.update(Message::Opened(id, Ok(Some(content))));
     driver.wait(0.6);
@@ -369,7 +377,7 @@ fn pictures_of_the_way_up_and_down() {
         let cards = demo::full_hand();
         let content = demo::whole(&cards[6]);
         let mut driver = Driver::new(app(cards), WIDTH, HEIGHT);
-        let _ = driver.app.go_to(6);
+        let _ = raise(&mut driver, demo::id(7));
         driver.wait(0.6);
         save(&mut driver, "way-up-0");
         driver.named(Named::ArrowUp, Code::ArrowUp);
@@ -489,6 +497,11 @@ fn pictures_of_the_last_copy() {
             (NotKept::Paused, "absent-paused"),
             (NotKept::Skipped, "absent-skipped"),
             (NotKept::Deleted, "absent-deleted"),
+            (
+                NotKept::Listed(Some("Un programme au nom long".into())),
+                "absent-listed",
+            ),
+            (NotKept::Listed(None), "absent-unknown-program"),
             (NotKept::OtherKind, "absent-other-kind"),
             (NotKept::NoAnswer, "absent-no-answer"),
             (NotKept::Storage(StorageProblem::ReadOnly), "absent-storage"),
@@ -536,7 +549,7 @@ fn pictures_of_the_line() {
         for (status, name) in [
             (
                 Status {
-                    taken_back: Some(TakenBack {
+                    taken_back: Some(HiddenCard {
                         card: demo::id(9),
                         until: history::now() + 8,
                     }),
@@ -578,6 +591,132 @@ fn pictures_of_the_line() {
         let old = Refusal::OtherVersion(String::new());
         let old = Message::Answered(Request::Skip, Err(old));
         shot(with(design(), [old]), "other-version");
+    });
+}
+
+fn press_with(driver: &mut Driver, letter: &str, code: Code) {
+    let key = iced::keyboard::Key::Character(letter.into());
+    driver.press(key, code, Modifiers::COMMAND);
+    driver.wait(0.5);
+}
+
+#[test]
+fn pictures_of_the_pinned_cards() {
+    with_globals(|| {
+        let pins = || app(demo::pinned_hand());
+        shot(pins(), "pins");
+        sized(pins(), 1920.0, 1080.0, "pins-1920x1080");
+        sized(pins(), 520.0, 420.0, "pins-520x420");
+        let mut driver = Driver::new(pins(), WIDTH, HEIGHT);
+        driver.wait(0.6);
+        driver.point_at(60.0, 420.0);
+        driver.wait(0.3);
+        save(&mut driver, "pins-hover");
+        driver.point_at(600.0, 100.0);
+        driver.named(Named::Home, Code::Home);
+        driver.wait(0.5);
+        driver.named(Named::ArrowLeft, Code::ArrowLeft);
+        for frame in 0..5 {
+            driver.wait(0.03);
+            save(&mut driver, &format!("pins-fan-{frame}"));
+        }
+        driver.wait(0.5);
+        save(&mut driver, "pins-fanned");
+        let _ = driver.app.go_to(0);
+        driver.wait(0.6);
+        save(&mut driver, "pins-first");
+        driver.named(Named::F2, Code::F2);
+        driver.write(", étage 2");
+        driver.wait(0.2);
+        save(&mut driver, "naming");
+        let mut many = demo::hand();
+        many.extend((0..100).map(|number| Card {
+            pinned: true,
+            ..demo::text(200 + number, "un texte épinglé")
+        }));
+        shot(app(many), "pins-100");
+        let only = demo::pinned_hand().split_off(5);
+        shot(app(only), "pins-only");
+        let lost = refusing(pins(), NotKept::Listed(Some("KeePassXC".into())));
+        shot(lost, "pins-listed");
+        let index = demo::index_of(&demo::pinned_hand());
+        let indexed = with(pins(), [Message::Indexed(Ok(index))]);
+        let mut driver = Driver::new(indexed, WIDTH, HEIGHT);
+        driver.write("bureau");
+        driver.wait(0.5);
+        save(&mut driver, "pins-search");
+        colony_ui::set_active_theme("stellar_blade", "enya");
+        shot(pins(), "pins-light");
+        crate::preferences::Prefs::default().apply();
+        set_locale(Locale::En);
+        let mut driver = Driver::new(pins(), WIDTH, HEIGHT);
+        let _ = driver.app.go_to(2);
+        driver.wait(0.6);
+        save(&mut driver, "pins-en");
+        set_locale(Locale::Fr);
+        let named = close(demo::pinned_hand(), 5, WIDTH, HEIGHT);
+        save(&mut { named }, "close-named");
+        let named = close(demo::pinned_hand(), 7, WIDTH, HEIGHT);
+        save(&mut { named }, "close-named-colour");
+    });
+}
+
+#[test]
+fn pictures_of_what_is_forgotten() {
+    with_globals(|| {
+        let deleted = Status {
+            on_clipboard: Some(demo::id(1)),
+            deleted: Some(HiddenCard {
+                card: demo::id(2),
+                until: history::now() + 8,
+            }),
+            ..Status::default()
+        };
+        let mut left = demo::hand();
+        left.remove(1);
+        let gone = with(app(demo::hand()), [Message::Read(Ok(Some(left)))]);
+        shot(heard(gone, deleted), "deleted");
+
+        let open = |cards, width, height| {
+            let mut driver = Driver::new(app(cards), width, height);
+            driver.wait(0.6);
+            press_with(&mut driver, "h", Code::KeyH);
+            driver
+        };
+        let mut driver = open(demo::pinned_hand(), WIDTH, HEIGHT);
+        save(&mut driver, "forget");
+        for _ in 0..2 {
+            driver.named(Named::ArrowRight, Code::ArrowRight);
+        }
+        driver.wait(0.5);
+        save(&mut driver, "forget-hour");
+        let mut recent = demo::pinned_hand();
+        for card in &mut recent[7..] {
+            card.copied_at = history::now() - 100;
+        }
+        let mut driver = open(recent, WIDTH, HEIGHT);
+        driver.named(Named::Enter, Code::Enter);
+        driver.wait(0.6);
+        save(&mut driver, "forget-pins");
+        driver.named(Named::ArrowRight, Code::ArrowRight);
+        driver.wait(0.5);
+        save(&mut driver, "forget-pins-too");
+        save(&mut open(demo::hand(), 700.0, 420.0), "forget-700x420");
+        save(&mut open(demo::hand(), 380.0, 300.0), "forget-380x300");
+        save(
+            &mut open(demo::full_hand(), 1920.0, 1080.0),
+            "forget-1920x1080",
+        );
+        save(&mut open(Vec::new(), WIDTH, HEIGHT), "forget-nothing");
+        colony_ui::set_active_theme("stellar_blade", "enya");
+        save(&mut open(demo::hand(), WIDTH, HEIGHT), "forget-light");
+        crate::preferences::Prefs::default().apply();
+        set_locale(Locale::En);
+        save(&mut open(demo::hand(), WIDTH, HEIGHT), "forget-en");
+        set_locale(Locale::Fr);
+        let large = Change::TextSize(TextSize::XLarge);
+        let large = with(design(), [Message::Edit(Edit::Standard(large))]);
+        shot(with(large, [Message::AskToForget]), "forget-large-text");
     });
 }
 
@@ -702,6 +841,29 @@ fn pictures_of_the_preferences() {
         };
         let paused = heard(page(design(), PRIVACY, &[]), paused);
         sized(paused, 1160.0, 760.0, "preferences-privacy-paused");
+        let source = |name: &str| Source {
+            name: name.into(),
+            class: name.to_lowercase(),
+        };
+        let programs = |are_known| {
+            Message::Programs(Programs {
+                are_known,
+                open: ["Discord", "Firefox", "Ghostty"].map(source).into(),
+                suggested: ["Bitwarden", "Lilypad"].map(source).into(),
+                listed: vec![source("KeePassXC")],
+            })
+        };
+        let exclude = |class: &str| Message::Edit(Edit::Exclude(class.into()));
+        let listed = || with(page(design(), PRIVACY, &[]), [exclude("keepassxc")]);
+        let with_programs = with(listed(), [programs(true)]);
+        sized(with_programs, 1160.0, 1000.0, "preferences-programs");
+        let narrow = with(listed(), [programs(false)]);
+        sized(narrow, 420.0, 900.0, "preferences-programs-unknown");
+        let memory = with(
+            page(design(), HISTORY, &[]),
+            [Message::Edit(Edit::MemoryOnly(true))],
+        );
+        sized(memory, 1160.0, 860.0, "preferences-memory");
         let clears = with(page(design(), PRIVACY, &[]), [Message::Edit(Edit::Clear)]);
         sized(clears, 1160.0, 760.0, "preferences-privacy-clear");
         sized(

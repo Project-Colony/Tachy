@@ -2,7 +2,7 @@
 //! Wayland does not say who copied. Only Hyprland is asked for now.
 
 use super::card::Source;
-use super::hyprland;
+use super::hyprland::Window;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 use std::fs;
@@ -19,15 +19,16 @@ pub struct Origin {
     pub owner: Option<Owner>,
 }
 
-pub fn now() -> Origin {
-    let Some(window) = hyprland::active_window() else {
+/// What this window, which had the keyboard, says of a copy.
+pub fn of(window: Option<Window>) -> Origin {
+    let Some(window) = window else {
         return Origin::default();
     };
     Origin {
         owner: Process::open(window.pid).and_then(Owner::watch),
-        source: (!window.class.is_empty()).then(|| Source {
-            name: name_of(&window.class),
-            class: window.class,
+        source: window.program().map(|class| Source {
+            name: name_of(&class),
+            class,
         }),
     }
 }
@@ -103,20 +104,14 @@ impl Owner {
 }
 
 /// The name that the desktop shows for the windows of this class.
-fn name_of(class: &str) -> String {
-    let named = (!class.contains('/'))
-        .then(|| {
-            application_folders().iter().find_map(|folder| {
-                [class.to_string(), class.to_lowercase()]
-                    .iter()
-                    .find_map(|id| fs::read_to_string(folder.join(format!("{id}.desktop"))).ok())
-            })
-        })
-        .flatten()
-        .and_then(|entry| name_in(&entry));
+pub fn name_of(class: &str) -> String {
+    let entry = entry_of(class).or_else(|| entry_of(&class.to_lowercase()));
+    let named = entry.and_then(|entry| value_in(&entry, "Name"));
     named.unwrap_or_else(|| {
-        // "org.wezfurlong.wezterm": the last part is the program.
+        // "org.wezfurlong.wezterm": the last part is the program. The files that
+        // Colony installs say for which system they are.
         let last = class.rsplit('.').next().unwrap_or(class);
+        let last = last.strip_suffix("-linux").unwrap_or(last);
         let mut letters = last.chars();
         letters.next().map_or_else(String::new, |first| {
             first.to_uppercase().chain(letters).collect()
@@ -124,13 +119,24 @@ fn name_of(class: &str) -> String {
     })
 }
 
-fn name_in(entry: &str) -> Option<String> {
+/// The .desktop file of this name.
+pub fn entry_of(id: &str) -> Option<String> {
+    if id.contains('/') {
+        return None;
+    }
+    application_folders()
+        .iter()
+        .find_map(|folder| fs::read_to_string(folder.join(format!("{id}.desktop"))).ok())
+}
+
+/// The first value of this key for the program itself, and not for its actions.
+pub fn value_in(entry: &str, key: &str) -> Option<String> {
     entry
         .lines()
         .skip_while(|line| line.trim() != "[Desktop Entry]")
         .skip(1)
         .take_while(|line| !line.starts_with('['))
-        .find_map(|line| line.strip_prefix("Name=").map(str::trim))
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix('=').map(str::trim))
         .filter(|name| !name.is_empty())
         .map(str::to_string)
 }
@@ -158,15 +164,19 @@ mod tests {
         assert_eq!(name_of("org.example.nothing-like-it"), "Nothing-like-it");
         assert_eq!(name_of("../../../etc/passwd"), "/etc/passwd");
         assert_eq!(name_of("élan-that-is-not-there"), "Élan-that-is-not-there");
+        assert_eq!(name_of("nothing-like-it-linux"), "Nothing-like-it");
     }
 
     #[test]
     fn the_name_comes_from_the_entry_and_not_from_its_actions() {
         let entry = "# comment\n[Desktop Entry]\nType=Application\nName[fr]=Fichiers\n\
                      Name=Files\n[Desktop Action new]\nName=New window\n";
-        assert_eq!(name_in(entry).as_deref(), Some("Files"));
-        assert_eq!(name_in("[Desktop Entry]\n[Desktop Action a]\nName=b"), None);
-        assert_eq!(name_in(""), None);
+        assert_eq!(value_in(entry, "Name").as_deref(), Some("Files"));
+        assert_eq!(
+            value_in("[Desktop Entry]\n[Desktop Action a]\nName=b", "Name"),
+            None
+        );
+        assert_eq!(value_in("", "Name"), None);
     }
 
     #[test]

@@ -9,8 +9,10 @@ pub mod demo;
 #[cfg(test)]
 mod driver;
 mod errands;
+pub mod forget;
 mod keys;
 mod leaves;
+mod naming;
 mod page;
 #[cfg(test)]
 mod pictures;
@@ -22,8 +24,9 @@ pub use page::{Edit, HISTORY, PRIVACY, Page, SHORTCUTS};
 
 use crate::desktop::shortcuts::Desktop;
 use crate::engine::change::Change;
-use crate::engine::control::{Answer, Refusal, Request, Status};
+use crate::engine::control::{Answer, Forgot, Refusal, Request, Status};
 use crate::engine::history::Space;
+use crate::engine::programs::Programs;
 use crate::engine::search::{self, Index};
 use crate::engine::service::State as Service;
 use crate::engine::{Card, CardId, Face, Places, StorageProblem, history};
@@ -37,10 +40,12 @@ use close_up::CloseUp;
 pub use close_up::draft;
 use colony_ui::theme::{Palette, active_palette, effective_accent};
 use deck::{Deck, Detail};
+use forget::Forgetting;
 use iced::time::{Duration, Instant};
 use iced::widget::text_editor;
 use iced::{Element, Size, Subscription, Task, Theme, keyboard, theme};
 use leaves::Step;
+use naming::Naming;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -166,6 +171,12 @@ pub struct App {
     pub(crate) verbatim: bool,
     /// A pinned card that Delete was pressed on once.
     about_to_delete: Option<CardId>,
+    /// The last minutes are about to be erased.
+    pub(crate) forgetting: Option<Forgetting>,
+    /// A card is being named.
+    pub(crate) naming: Option<Naming>,
+    /// A pinned card is on its way to another place. The next step waits for it.
+    is_moving_pin: bool,
     wanted: Option<Wanted>,
     /// The card that was asked for goes into the window below.
     pastes: bool,
@@ -213,6 +224,17 @@ pub enum Message {
     /// Or a sentence that says what went wrong.
     Service(Result<Service, String>),
     Cleared(Result<(), String>),
+    /// An answer of the line that erases the last minutes.
+    Answer(forget::Answer),
+    /// Does what this line says.
+    Forget,
+    /// Opens it.
+    AskToForget,
+    Forgot(Result<Forgot, String>),
+    /// The session is locked.
+    Locked,
+    /// What can be added to the list of the programs that are never kept.
+    Programs(Programs),
     /// Whether the desktop lets a program follow the clipboard.
     Support(bool),
     /// The names of the types on the clipboard. `None` when nobody says them.
@@ -356,6 +378,9 @@ impl App {
             notice: None,
             verbatim: false,
             about_to_delete: None,
+            forgetting: None,
+            naming: None,
+            is_moving_pin: false,
             wanted: None,
             pastes: false,
             close_up: None,
@@ -410,6 +435,9 @@ impl App {
                 | Message::LeaveDraft
                 | Message::Change(_)
                 | Message::Make(_)
+                | Message::Forget
+                | Message::AskToForget
+                | Message::Answer(_)
         ) {
             self.is_on_button = false;
         }
@@ -457,6 +485,12 @@ impl App {
                 }
                 return Task::batch([self.read_again(), self.measure()]);
             }
+            Message::Answer(answer) => self.answer_forgetting(answer),
+            Message::Forget => return self.forget(),
+            Message::AskToForget => return self.toggle_forgetting(),
+            Message::Forgot(done) => return self.forgot(done),
+            Message::Locked => return self.leave_at_lock(),
+            Message::Programs(programs) => self.page.programs = Some(programs),
             Message::Support(is_offered) => self.not_offered = !is_offered,
             Message::Offered(types) => {
                 self.compare(types);
@@ -576,6 +610,7 @@ impl App {
         let is_first = self.reading == Reading::Coming;
         self.reading = Reading::Here;
         let was_never_used = is_first && cards.is_none();
+        self.is_moving_pin = false;
         self.deck.replace(cards.unwrap_or_default());
         self.greet(was_never_used);
         if self.awaited.is_some_and(|card| self.deck.raise_card(card)) {
@@ -610,9 +645,11 @@ impl App {
             // must not jump under the next key.
             return;
         }
-        let first = self.deck.card(0).map(|card| card.id);
+        let pins = self.deck.pins();
+        let first = self.deck.card(pins).map(|card| card.id);
         if first.is_some() {
-            self.deck.choose(usize::from(first == status.on_clipboard));
+            let is_there = first == status.on_clipboard;
+            self.deck.choose(pins + usize::from(is_there));
         }
     }
 
@@ -633,6 +670,11 @@ impl App {
             (Request::Make(text), Ok(status)) => {
                 next.push(self.made(text, status.on_clipboard));
             }
+            (Request::Undo, Ok(_)) => {
+                let before = before.as_ref().and_then(|before| before.as_ref().ok());
+                self.awaited = before.and_then(|before| Some(before.deleted?.card));
+                self.say(Tone::Quiet, t("undone").to_string());
+            }
             // Asked by itself, so nobody waits for the answer.
             (Request::Status, _) => {}
             (Request::Take(_) | Request::Make(_), Err(Refusal::NotRunning)) if self.can_start() => {
@@ -640,6 +682,7 @@ impl App {
                 self.wanted = Some(Wanted::Request(request.clone()));
             }
             (_, Err(refusal)) => {
+                self.is_moving_pin = false;
                 self.pastes = false;
                 self.leaves_after = false;
                 let action = match refusal {
@@ -802,6 +845,14 @@ impl App {
     }
 
     fn touch(&mut self, touch: Touch) -> Task<Message> {
+        if self.forgetting.is_some() || self.naming.is_some() {
+            if matches!(touch, Touch::Step(_)) {
+                return Task::none();
+            }
+            // The click ends what goes on, and does nothing to the card under it.
+            self.forgetting = None;
+            return self.keep_name();
+        }
         if self.is_editing() {
             // A wheel turns by itself, and never means to leave a text.
             if matches!(touch, Touch::Step(_)) || !self.may_leave_draft() {
@@ -814,7 +865,8 @@ impl App {
             Touch::Take { card, .. }
             | Touch::Pin(card)
             | Touch::Delete(card)
-            | Touch::Look(card) => card,
+            | Touch::Look(card)
+            | Touch::Raise(card) => card,
         };
         // It can be gone since the click.
         let Some(place) = self.place_of(key) else {
@@ -824,6 +876,7 @@ impl App {
         self.raise(place);
         let done = match touch {
             Touch::Step(_) => Task::none(),
+            Touch::Raise(_) => self.read_details(),
             Touch::Take { paste, .. } => self.take(paste),
             Touch::Pin(_) => self.pin(),
             Touch::Delete(_) => self.delete(),
@@ -859,23 +912,27 @@ impl App {
 
     fn raise(&mut self, place: usize) {
         self.has_moved = true;
-        let steps = self.steps().len();
+        let (pins, steps) = (self.deck.pins(), self.steps().len());
         let place = place.min(self.count().saturating_sub(1));
-        if place < steps {
-            self.chosen_step = Some(place);
+        self.chosen_step = None;
+        if place < pins {
+            self.deck.choose(place);
+        } else if place < pins + steps {
+            self.chosen_step = Some(place - pins);
         } else {
-            self.chosen_step = None;
             self.deck.choose(place - steps);
         }
         self.forget_question();
     }
 
-    /// The place of the raised card, or step.
+    /// The place of the raised card, or step. The pinned cards come first, then the
+    /// steps, then the last copies.
     pub fn chosen(&self) -> usize {
-        let steps = self.steps();
-        match self.chosen_step {
-            Some(step) if !steps.is_empty() => step.min(steps.len() - 1),
-            _ => steps.len() + self.deck.chosen(),
+        let (pins, steps) = (self.deck.pins(), self.steps());
+        match (self.chosen_step, self.deck.chosen()) {
+            (Some(step), _) if !steps.is_empty() => pins + step.min(steps.len() - 1),
+            (_, card) if card < pins => card,
+            (_, card) => card + steps.len(),
         }
     }
 
@@ -885,12 +942,15 @@ impl App {
     }
 
     fn raised_step(&self) -> Option<Step> {
-        self.steps().get(self.chosen()).copied()
+        let step = self.chosen().checked_sub(self.deck.pins())?;
+        self.steps().get(step).copied()
     }
 
     fn raised_card(&self) -> Option<&Card> {
-        let card = self.chosen().checked_sub(self.steps().len())?;
-        self.deck.card(card)
+        if self.raised_step().is_some() {
+            return None;
+        }
+        self.deck.chosen_card()
     }
 
     /// Puts the raised card on the clipboard, or does the raised step.
@@ -956,6 +1016,26 @@ impl App {
         self.ask(Request::Delete(id))
     }
 
+    /// Moves the raised pinned card by one place, to the left or to the right.
+    fn move_pin(&mut self, steps: i32) -> Task<Message> {
+        let Some(card) = self.raised_card() else {
+            return Task::none();
+        };
+        if !card.pinned {
+            self.say(Tone::Warning, t("move_only_pins").to_string());
+            return Task::none();
+        }
+        let id = card.id;
+        let place = self.deck.chosen().checked_add_signed(steps as isize);
+        let other = place.and_then(|place| self.deck.card(place));
+        let Some(other) = other.filter(|other| other.pinned && !self.is_moving_pin) else {
+            return Task::none();
+        };
+        let request = Request::SwapPins(id, other.id);
+        self.is_moving_pin = true;
+        self.ask(request)
+    }
+
     fn search(&mut self, query: String) -> Task<Message> {
         self.has_moved = true;
         self.deck.search(query);
@@ -1012,6 +1092,19 @@ impl App {
         self.leave()
     }
 
+    /// The session is locked: the cards must not be there when it is not any more,
+    /// and nothing is pasted then. A text that was being written becomes a card,
+    /// unless the lock clears them.
+    fn leave_at_lock(&mut self) -> Task<Message> {
+        self.pastes = false;
+        self.ending().paste = None;
+        self.forgetting = None;
+        if self.prefs.history.clear_on_lock {
+            return self.leave();
+        }
+        self.leave_with_the_draft()
+    }
+
     fn leave(&mut self) -> Task<Message> {
         self.is_leaving = true;
         let copied = self.copied.take();
@@ -1055,6 +1148,21 @@ impl App {
             tone: Tone::Quiet,
             action,
         };
+        if let Some(forgetting) = self.forgetting.as_ref().filter(|_| !self.page.open) {
+            return self.forgetting_line(forgetting);
+        }
+        if self.naming.is_some() && !self.page.open {
+            return quiet("hint_name", None);
+        }
+        if let Some(deleted) = self.status().and_then(|status| status.deleted.as_ref()) {
+            let left = erased_in(deleted, history::now());
+            let words = t_with("state_deleted", &[("left", &left)]);
+            return Notice {
+                words,
+                tone: Tone::Quiet,
+                action: Some(("edit_undo", Message::Ask(Request::Undo))),
+            };
+        }
         if let Some(turn) = self.turn {
             return quiet(turn.words(), None);
         }
@@ -1088,6 +1196,10 @@ impl App {
                     let left = erased_in(taken, history::now());
                     let words = t_with("state_taken_back", &[("left", &left)]);
                     return warn(words, Some(("keep", keep)));
+                }
+                if let Some(problem) = &status.not_moved {
+                    let reason = wording::storage(problem);
+                    return warn(t_with("state_not_moved", &[("reason", &reason)]), None);
                 }
                 if let Some(problem) = &status.in_memory {
                     let reason = wording::storage(problem);
@@ -1153,6 +1265,8 @@ impl App {
             "hint_search"
         } else if self.close_up.is_some() {
             "hint_close_up"
+        } else if self.raised_card().is_some_and(|card| card.pinned) {
+            "hint_pin"
         } else if self.can_paste {
             "hint_paste"
         } else {
@@ -1190,8 +1304,11 @@ impl App {
     }
 }
 
-/// What the file of a card is called: its own name, or its first words.
+/// What the file of a card is called: the name of the card, or its first words.
 fn name_of(card: &Card) -> String {
+    if let Some(name) = &card.name {
+        return name.clone();
+    }
     match &card.face {
         Face::Picture {
             name: Some(name), ..

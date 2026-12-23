@@ -3,9 +3,9 @@
 mod arguments;
 mod report;
 
-use crate::engine::control::{self, Refusal, Request};
+use crate::engine::control::{self, Forgot, Refusal, Request};
 use crate::engine::service::NO_NEW_TRY;
-use crate::engine::{Places, Settings, StorageProblem, program};
+use crate::engine::{History, Places, Settings, StorageProblem, history, program};
 use crate::i18n::{self, t, t_with};
 use crate::preferences;
 use crate::{NAME, wording};
@@ -42,6 +42,14 @@ pub fn answer(arguments: impl Iterator<Item = OsString>) -> Option<ExitCode> {
         Command::List { json, content } => tell(|places| report::list(places, json, content)),
         Command::Show(card) => tell(|places| report::show(places, card)),
         Command::Clear => clear(),
+        Command::Forget {
+            seconds,
+            with_pins,
+            notify,
+        } => {
+            speak_the_chosen_language();
+            say(forget(seconds, with_pins), notify)
+        }
         Command::Version => {
             println!("{VERSION_LINE}");
             ExitCode::SUCCESS
@@ -132,9 +140,54 @@ pub fn clear_history(places: &Places) -> Result<(), String> {
     match control::ask(places, Request::Clear) {
         #[cfg(target_os = "linux")]
         Err(Refusal::NotRunning) => {
-            crate::engine::daemon::clear_without_daemon(places).map_err(|stop| wording::stop(&stop))
+            crate::engine::daemon::forget_without_daemon(places, None, false)
+                .map(|_| ())
+                .map_err(|stop| wording::stop(&stop))
         }
         Ok(_) => Ok(()),
+        Err(refusal) => Err(told(&refusal)),
+    }
+}
+
+fn forget(seconds: u32, with_pins: bool) -> Result<String, String> {
+    let places = places()?;
+    let since = history::now() - i64::from(seconds);
+    let forgot = forget_since(&places, Some(since), with_pins)?;
+    let mut words = wording::forgot(&forgot);
+    let left = History::look(&places, |history| {
+        let cards = history.cards()?.into_iter();
+        Ok(cards
+            .filter(|card| card.pinned && card.copied_at >= since)
+            .count())
+    });
+    if let Ok(Some(left @ 1..)) = left {
+        words.push('\n');
+        words.push_str(&wording::cards("cli_forgot_not_pins", left));
+    }
+    Ok(words)
+}
+
+/// Erases what was copied since that time, or everything. It works without the
+/// daemon too.
+pub fn forget_since(
+    places: &Places,
+    since: Option<i64>,
+    with_pins: bool,
+) -> Result<Forgot, String> {
+    match control::ask(places, Request::Forget { since, with_pins }) {
+        #[cfg(target_os = "linux")]
+        Err(Refusal::NotRunning) => {
+            crate::engine::daemon::forget_without_daemon(places, since, with_pins)
+                .map(|cards| Forgot {
+                    cards,
+                    clipboard: false,
+                })
+                .map_err(|stop| wording::stop(&stop))
+        }
+        Ok(status) => Ok(status.forgot.unwrap_or(Forgot {
+            cards: 0,
+            clipboard: false,
+        })),
         Err(refusal) => Err(told(&refusal)),
     }
 }

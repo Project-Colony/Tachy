@@ -16,6 +16,7 @@ pub mod page;
 pub mod picture;
 pub mod places;
 pub mod program;
+pub mod programs;
 pub mod recognise;
 pub mod save;
 pub mod search;
@@ -31,7 +32,7 @@ mod hyprland;
 #[cfg(target_os = "linux")]
 mod left_out;
 #[cfg(target_os = "linux")]
-mod lock;
+pub mod lock;
 #[cfg(target_os = "linux")]
 mod origin;
 #[cfg(target_os = "linux")]

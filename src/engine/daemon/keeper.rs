@@ -2,10 +2,13 @@
 //! back on the clipboard.
 
 use super::{Asker, Event, ReadSettings};
+use crate::engine::card::name;
 use crate::engine::card::{CardId, Content, Draft};
 use crate::engine::clipboard::{self, Shared, Watch, Watched};
-use crate::engine::control::{Became, LastCopy, NotKept, Refusal, Request, Status, TakenBack};
-use crate::engine::history::{self, Arrival, History, StorageProblem};
+use crate::engine::control::{
+    Became, Forgot, HiddenCard, LastCopy, NotKept, Refusal, Request, Status,
+};
+use crate::engine::history::{self, Arrival, History, Home, StorageProblem};
 use crate::engine::left_out;
 use crate::engine::lock::Lock;
 use crate::engine::origin::Owner;
@@ -13,9 +16,9 @@ use crate::engine::pause::Pause;
 use crate::engine::places::Places;
 use crate::engine::settings::{Limits, Settings};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -98,6 +101,14 @@ struct Coming {
     before: Option<CardId>,
 }
 
+/// A card that was deleted a moment ago.
+struct Removed {
+    card: CardId,
+    until: i64,
+    /// What the clipboard held, if it was this card, and the number of that copy.
+    held: Option<(u64, Held)>,
+}
+
 pub struct Keeper {
     history: History,
     places: Places,
@@ -115,11 +126,15 @@ pub struct Keeper {
     /// The copies being read.
     reading: BTreeMap<u64, Coming>,
     offered: Option<Offered>,
+    /// The last one is brought back first.
+    removed: Vec<Removed>,
     last_offer: u64,
     /// After a failure to clean, until when not to try again.
     rest_until: i64,
     /// The same for the file of a pause that is over.
     pause_rests_until: Option<i64>,
+    /// After a history could not go where it should be, when to try again.
+    move_at: i64,
     /// When the disk is asked again to take the cards that are in memory.
     save_at: i64,
     status: Status,
@@ -149,9 +164,11 @@ impl Keeper {
             emptied: Some(Instant::now()),
             reading: BTreeMap::new(),
             offered: None,
+            removed: Vec::new(),
             last_offer: 0,
             rest_until: 0,
             pause_rests_until: None,
+            move_at: 0,
             save_at: 0,
             status: Status {
                 version: env!("CARGO_PKG_VERSION").to_string(),
@@ -231,7 +248,7 @@ impl Keeper {
         let is_on_purpose = |reason: &&NotKept| {
             matches!(
                 reason,
-                NotKept::Paused | NotKept::Skipped | NotKept::Deleted
+                NotKept::Paused | NotKept::Skipped | NotKept::Deleted | NotKept::Listed(_)
             )
         };
         let left_out = match &watch {
@@ -301,7 +318,7 @@ impl Keeper {
         match self.with_history(|history| history.take_back(card, now)) {
             Ok(true) => {
                 tracing::info!("a program took its copy back");
-                self.status.taken_back = Some(TakenBack {
+                self.status.taken_back = Some(HiddenCard {
                     card,
                     until: now + history::HIDDEN,
                 });
@@ -314,6 +331,7 @@ impl Keeper {
     /// Its content was copied again since, or the user wants it.
     fn is_shown_again(&mut self, card: CardId) {
         self.status.taken_back.take_if(|taken| taken.card == card);
+        self.removed.retain(|removed| removed.card != card);
     }
 
     fn now_holds(&mut self, at: i64, kept: Result<Held, NotKept>) {
@@ -453,10 +471,25 @@ impl Keeper {
             }
             Request::Pin(card) => found(self.with_history(|history| history.pin(card))),
             Request::Unpin(card) => found(self.with_history(|history| history.unpin(card))),
-            Request::Delete(card) => {
-                let found = found(self.with_history(|history| history.delete(card)));
-                self.forget_what_is_gone();
-                found
+            Request::Delete(card) => self.delete(card),
+            Request::Undo => self.undo(),
+            Request::Forget { since, with_pins } => match self.forget(since, with_pins) {
+                Ok(forgot) => {
+                    let status = Status {
+                        forgot: Some(forgot),
+                        ..self.status()
+                    };
+                    let _ = asker.send(Ok(status));
+                    return;
+                }
+                Err(refusal) => Err(refusal),
+            },
+            Request::Name(card, typed) => {
+                let name = name(&typed);
+                found(self.with_history(|history| history.name(card, name.as_deref())))
+            }
+            Request::SwapPins(one, other) => {
+                found(self.with_history(|history| history.swap_pins(one, other)))
             }
             Request::Restore(card) => {
                 self.is_shown_again(card);
@@ -500,16 +533,97 @@ impl Keeper {
         }
     }
 
-    fn clear(&mut self) -> Result<(), Refusal> {
-        // A copy from before must not come in after.
+    /// Hides a card. It is erased a few seconds later, or when the daemon starts
+    /// again.
+    fn delete(&mut self, card: CardId) -> Result<(), Refusal> {
+        let now = history::now();
+        found(self.with_history(|history| history.hide(card, now)))?;
+        self.removed.retain(|removed| removed.until > now);
+        let held = self.forget_what_is_gone();
+        self.removed.push(Removed {
+            card,
+            until: now + history::HIDDEN,
+            held: held.map(|held| (self.ticket, held)),
+        });
+        Ok(())
+    }
+
+    /// Brings the last deleted card back, on the clipboard too if nothing else was
+    /// copied since.
+    fn undo(&mut self) -> Result<(), Refusal> {
+        let now = history::now();
+        self.removed.retain(|removed| removed.until > now);
+        let removed = self.removed.pop().ok_or(Refusal::NothingToUndo)?;
+        found(self.with_history(|history| history.show(removed.card)))?;
+        match removed.held {
+            Some((ticket, held)) if ticket == self.ticket && matches!(self.held, Held::Nothing) => {
+                if let Held::Ours(card) = held {
+                    // The clipboard was emptied with it.
+                    self.offer(card, None)?;
+                } else {
+                    left_out::write(&self.places, None);
+                    self.held = held;
+                    // Its program can have ended in between.
+                    self.settle();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Erases the last minutes, or everything, for good: the cards, those that
+    /// could still come back, what is arriving, and the clipboard if its copy is
+    /// from then.
+    fn forget(&mut self, since: Option<i64>, with_pins: bool) -> Result<Forgot, Refusal> {
+        let copied_at = self.status.last.as_ref().map(|last| last.at);
+        self.forget_what_arrives();
+        let cards = self.with_history(|history| history.forget(since, with_pins))?;
+        self.status.overdue = None;
+        self.status.taken_back = None;
+        self.removed.clear();
+        let is_recent = match self.forget_what_is_gone() {
+            Some(_) => true,
+            // Its card is older, or pinned.
+            None if !matches!(self.held, Held::Nothing) => false,
+            // A copy that has no card is still a copy of that time.
+            None => match (since, copied_at) {
+                (Some(since), Some(at)) => at >= since,
+                (since, _) => since.is_none(),
+            },
+        };
+        let clipboard = is_recent && self.emptied.is_none();
+        if clipboard {
+            // Until the desktop says that it is empty.
+            self.leave_the_copy_alone();
+            self.status.last = None;
+            empty_the_clipboard();
+        }
+        Ok(Forgot { cards, clipboard })
+    }
+
+    /// A copy from before must not come in after.
+    fn forget_what_arrives(&mut self) {
         self.reading.clear();
         if matches!(self.held, Held::Reading) {
             self.held = Held::Nothing;
-            self.status.last = None;
+            if self
+                .status
+                .last
+                .as_ref()
+                .is_some_and(|last| last.became == Became::Reading)
+            {
+                self.status.last = None;
+            }
         }
-        self.with_history(History::clear)?;
+    }
+
+    fn clear(&mut self) -> Result<(), Refusal> {
+        self.forget_what_arrives();
+        self.with_history(|history| history.forget(None, false))?;
         self.status.overdue = None;
         self.status.taken_back = None;
+        self.removed.clear();
         self.forget_what_is_gone();
         if matches!(self.held, Held::Nothing) {
             // Nor after the next start, whatever became of it.
@@ -518,23 +632,27 @@ impl Keeper {
         Ok(())
     }
 
-    /// A card that was deleted does not stay on the clipboard by the hand of
-    /// Tachy. What another program offers is left alone.
-    fn forget_what_is_gone(&mut self) {
-        let (Held::Ours(card) | Held::Kept { card, .. }) = self.held else {
-            return;
-        };
-        if self.history.has(card).unwrap_or(true) {
-            return;
+    /// A card that is gone does not stay on the clipboard by the hand of Tachy.
+    /// What another program offers is left alone. What was held, if it was such a
+    /// card.
+    fn forget_what_is_gone(&mut self) -> Option<Held> {
+        let history = &self.history;
+        let is_gone = |card: CardId| !history.has(card).unwrap_or(true);
+        let offered = self.offered.take_if(|offered| is_gone(offered.card));
+        let is_sent = offered.as_ref().is_some_and(|offered| offered.is_sent);
+        no_answer(offered);
+        let is_held = matches!(
+            self.held,
+            Held::Ours(card) | Held::Kept { card, .. } if is_gone(card)
+        );
+        let held = is_held.then(|| std::mem::replace(&mut self.held, Held::Nothing));
+        match &held {
+            Some(Held::Ours(_)) => empty_the_clipboard(),
+            _ if is_sent => empty_the_clipboard(),
+            Some(_) => self.leave_the_copy_alone(),
+            None => {}
         }
-        if matches!(self.held, Held::Ours(_)) {
-            if let Err(error) = clipboard::clear() {
-                tracing::error!("cannot empty the clipboard: {error}");
-            }
-        } else {
-            self.leave_the_copy_alone();
-        }
-        self.held = Held::Nothing;
+        held
     }
 
     /// Its program still offers a copy whose card is gone. The next daemon must
@@ -597,6 +715,13 @@ impl Keeper {
             Ok(settings) => {
                 self.settings = settings;
                 self.status.preferences_unread = false;
+                let list = self.settings.never_kept.clone();
+                *self
+                    .shared
+                    .never_kept
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = list;
+                self.go_home();
             }
             Err(error) => {
                 tracing::error!("cannot read the preferences: {error}");
@@ -610,6 +735,16 @@ impl Keeper {
         self.clean(history::now());
     }
 
+    /// Takes the history where the user wants it, if it is not there.
+    fn go_home(&mut self) {
+        let (home, places) = (self.settings.home(), self.places.clone());
+        let moved = self.with_history(|history| history.move_to(&places, home));
+        self.status.not_moved = moved
+            .inspect_err(|problem| tracing::error!("the history does not move: {problem:?}"))
+            .err();
+        self.move_at = history::now() + REST;
+    }
+
     fn lock(&mut self, lock: Lock) {
         match lock {
             Lock::Watching => self.lock_is_known = true,
@@ -617,16 +752,27 @@ impl Keeper {
                 tracing::warn!("nothing says when the session is locked: {reason}");
                 self.lock_is_known = false;
             }
-            Lock::Locked if self.settings.clear_on_lock => {
-                if let Err(refusal) = self.clear() {
-                    tracing::error!("the history is not cleared at lock: {refusal:?}");
+            Lock::Locked => {
+                let erased = if self.settings.clear_on_lock {
+                    self.clear()
+                } else {
+                    self.erase_what_waits()
+                };
+                if let Err(refusal) = erased {
+                    tracing::error!("cards are not erased at lock: {refusal:?}");
                     if let Refusal::Storage(problem) = refusal {
                         self.status.overdue = Some(problem);
                     }
                 }
             }
-            Lock::Locked => {}
         }
+    }
+
+    /// Nobody can bring the deleted cards back any more.
+    fn erase_what_waits(&mut self) -> Result<(), Refusal> {
+        self.removed.clear();
+        self.status.taken_back = None;
+        Ok(self.with_history(History::erase_hidden)?)
     }
 
     fn on_clipboard(&self) -> Option<CardId> {
@@ -647,6 +793,15 @@ impl Keeper {
             paused_until: pause.end().filter(|end| now < *end),
             skips: pause == Pause::NextCopy,
             taken_back: self.status.taken_back.filter(|taken| now < taken.until),
+            deleted: self
+                .removed
+                .iter()
+                .rfind(|removed| now < removed.until)
+                .map(|removed| HiddenCard {
+                    card: removed.card,
+                    until: removed.until,
+                }),
+            has_history_in_memory: self.history.home() == Home::Memory,
             in_memory: self.history.refused().cloned(),
             rescued: self.history.rescued(),
             lock_unknown: self.settings.clear_on_lock && !self.lock_is_known,
@@ -660,7 +815,9 @@ impl Keeper {
         let expiry = self.history.next_expiry(&self.limits).ok().flatten();
         let expiry = expiry.map(|at| at.max(self.rest_until));
         let save = self.history.refused().map(|_| self.save_at);
-        let next = expiry.into_iter().chain(save).chain(self.pause().end());
+        let moving = self.status.not_moved.as_ref().map(|_| self.move_at);
+        let next = expiry.into_iter().chain(save).chain(moving);
+        let next = next.chain(self.pause().end());
         let next = next.min().map_or(ROUND, |at| {
             Duration::from_secs(at.saturating_sub(now).max(0) as u64)
         });
@@ -683,6 +840,9 @@ impl Keeper {
             self.save_at = now + NEXT_TRY;
             self.history.save();
         }
+        if self.status.not_moved.is_some() && self.move_at <= now {
+            self.go_home();
+        }
         let is_due = |at| at <= now && self.rest_until <= now;
         if matches!(self.history.next_expiry(&self.limits), Ok(Some(at)) if is_due(at)) {
             self.clean(now);
@@ -704,6 +864,12 @@ impl Keeper {
             // Its time is over. The next daemon would give it a new one.
             self.leave_the_copy_alone();
         }
+    }
+}
+
+fn empty_the_clipboard() {
+    if let Err(error) = clipboard::clear() {
+        tracing::error!("cannot empty the clipboard: {error}");
     }
 }
 

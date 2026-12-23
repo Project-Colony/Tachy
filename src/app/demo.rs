@@ -71,6 +71,8 @@ pub fn card(number: i64, ago: i64, source: Option<&str>, face: Face) -> Card {
         id: id(number),
         copied_at: history::now() - ago,
         pinned: false,
+        place: number,
+        name: None,
         bytes: bytes as u64,
         source: source.map(|name| Source {
             name: name.into(),
@@ -128,6 +130,7 @@ pub fn index_of(cards: &[Card]) -> Index {
         let words = Words {
             content: &content,
             is_cut: false,
+            name: card.name.as_deref().unwrap_or_default(),
             title: page.title.as_deref().unwrap_or_default(),
             address: page.address.as_deref().unwrap_or_default(),
             source: card.source.as_ref().map_or("", |source| &source.name),
@@ -243,6 +246,27 @@ pub fn full_hand() -> Vec<Card> {
         title: None,
     });
     cards
+}
+
+/// The cards of the design after pinned ones, some of which have a name.
+pub fn pinned_hand() -> Vec<Card> {
+    let texts = [
+        ("Adresse du bureau", "12 rue des Lilas\n69003 Lyon"),
+        ("", "https://doc.rust-lang.org/std"),
+        ("Bleu des titres", "#2c4a6e"),
+        ("", "cargo clippy --all-targets -- -D warnings"),
+        (
+            "Formule de fin",
+            "Je reste à votre disposition pour toute question.",
+        ),
+    ];
+    let pins = (100..).zip(texts).map(|(number, (name, text))| Card {
+        pinned: true,
+        name: (!name.is_empty()).then(|| name.to_string()),
+        copied_at: history::now() - 86_400 * (110 - number),
+        ..self::text(number, text)
+    });
+    hand().into_iter().chain(pins).collect()
 }
 
 /// The mountains of the design, in the shape of a small picture.

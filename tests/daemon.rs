@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 
 mod desktop;
+mod keeping;
 
 use desktop::screen::{self, Picture};
 use desktop::{Copy, DISPLAY, Desktop, Hyprland, INSTANCE, Protocol, Reply};
@@ -1157,7 +1158,6 @@ fn what_is_deleted_leaves_the_clipboard_too() {
     world.ask(Request::Delete(card));
     assert!(!world.desktop.is_empty());
     assert_eq!(world.ask(Request::Status).on_clipboard, None);
-    assert!(!world.is_on_the_disk("erased-marker"));
     world.desktop.empty();
     thread::sleep(LATER);
     assert!(world.desktop.is_empty(), "a deleted card is not given back");

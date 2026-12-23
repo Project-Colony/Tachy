@@ -37,9 +37,15 @@ pub const O: u32 = 24;
 /// "^", which writes nothing before the next letter. With Shift, "¨".
 pub const CIRCUMFLEX: u32 = 26;
 pub const ENTER: u32 = 28;
+/// "z" on a French keyboard.
+pub const Z: u32 = 17;
 pub const S: u32 = 31;
+pub const H: u32 = 35;
+/// Not the one of the number pad.
+pub const DELETE: u32 = 111;
 pub const D: u32 = 32;
 pub const N: u32 = 49;
+pub const F2: u32 = 60;
 pub const UP: u32 = 103;
 pub const RIGHT: u32 = 106;
 pub const DOWN: u32 = 108;

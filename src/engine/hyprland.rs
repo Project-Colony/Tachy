@@ -9,18 +9,55 @@ use std::time::Duration;
 
 const PATIENCE: Duration = Duration::from_millis(500);
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
 pub struct Window {
     pub address: String,
     pub class: String,
     pub pid: i32,
 }
 
+impl Window {
+    /// What names its program: the class, or the file of the program for one that
+    /// gives no class. The windows of iced have none unless their program asks.
+    pub fn program(&self) -> Option<String> {
+        if !self.class.is_empty() {
+            return Some(self.class.clone());
+        }
+        let program = std::fs::read_link(format!("/proc/{}/exe", self.pid)).ok()?;
+        Some(program.file_name()?.to_string_lossy().into_owned())
+    }
+}
+
 /// The window that has the keyboard.
 pub fn active_window() -> Option<Window> {
-    let answer = request("j/activewindow").ok()?;
+    ask_for_active_window().ok().flatten()
+}
+
+/// The same for whoever has to know that Hyprland did not answer. `None` without
+/// a window, and on another desktop.
+pub fn ask_for_active_window() -> io::Result<Option<Window>> {
+    let answer = match request("j/activewindow") {
+        Ok(answer) => answer,
+        Err(error) if is_absent(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     // Without a window the answer is an empty object.
-    serde_json::from_str(&answer).ok()
+    let window: Window = serde_json::from_str(&answer)?;
+    Ok(Some(window).filter(|window| !window.address.is_empty()))
+}
+
+/// Every open window. `None` on another desktop.
+pub fn windows() -> Option<Vec<Window>> {
+    serde_json::from_str(&request("j/clients").ok()?).ok()
+}
+
+/// Whether nobody is there to answer.
+fn is_absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
 }
 
 /// Presses a shortcut in `window`, wherever the keyboard is.

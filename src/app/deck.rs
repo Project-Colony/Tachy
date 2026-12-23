@@ -1,4 +1,5 @@
-//! The cards that the hand holds, the search among them, and the raised one.
+//! The cards that the hand holds, the search among them, and the raised one. The
+//! pinned cards come first, in the order that the user gave them.
 
 use crate::engine::search::{Index, Query};
 use crate::engine::{Card, CardId, Face};
@@ -70,6 +71,12 @@ impl Deck {
         self.cards.iter().filter(|card| !card.pinned)
     }
 
+    /// The pinned cards that were copied or taken since that time.
+    pub fn pins_since(&self, since: i64) -> impl Iterator<Item = &Card> {
+        let pins = self.cards.iter().filter(|card| card.pinned);
+        pins.filter(move |card| card.copied_at >= since)
+    }
+
     /// Whether something was typed that nobody has looked for yet: the raised
     /// card is not the one that was searched for.
     pub fn is_waiting(&self) -> bool {
@@ -122,8 +129,24 @@ impl Deck {
     }
 
     /// The cards that the search finds.
-    pub fn found(&self) -> impl ExactSizeIterator<Item = &Card> {
+    pub fn found(&self) -> impl ExactSizeIterator<Item = &Card> + DoubleEndedIterator {
         self.found.iter().map(|place| &self.cards[*place])
+    }
+
+    /// How many of the cards that the search finds are pinned: the first ones.
+    pub fn pins(&self) -> usize {
+        self.found().take_while(|card| card.pinned).count()
+    }
+
+    /// The card that rises first: the one whose name was typed, or the last copy,
+    /// or the pinned card beside it.
+    fn first(&self) -> usize {
+        let is_named = |card: &Card| {
+            let name = card.name.as_deref();
+            name.is_some_and(|name| self.query.is_in_name(name))
+        };
+        let named = self.found().position(is_named);
+        named.unwrap_or_else(|| self.pins().min(self.found.len().saturating_sub(1)))
     }
 
     pub fn chosen_card(&self) -> Option<&Card> {
@@ -140,12 +163,17 @@ impl Deck {
 
     /// Takes the cards as they are now. The raised card stays raised, or the one
     /// that takes its place when it is gone.
-    pub fn replace(&mut self, cards: Vec<Card>) {
+    pub fn replace(&mut self, mut cards: Vec<Card>) {
+        // The others stay as they come, the last copied first.
+        cards.sort_by_key(|card| (!card.pinned, if card.pinned { card.place } else { 0 }));
         let raised = self.chosen_card().map(|card| card.id);
         self.details
             .retain(|id, _| cards.iter().any(|card| card.id == *id));
         self.cards = cards;
         self.filter();
+        if raised.is_none() {
+            self.chosen = self.first();
+        }
         self.raise(raised);
     }
 
@@ -155,7 +183,7 @@ impl Deck {
         self.texts = Texts::Here(index);
         self.filter();
         if waited {
-            self.chosen = 0;
+            self.chosen = self.first();
         } else {
             self.raise(raised);
         }
@@ -180,7 +208,7 @@ impl Deck {
         if self.typed.is_empty() {
             self.raise(raised);
         } else {
-            self.chosen = 0;
+            self.chosen = self.first();
         }
     }
 
@@ -302,6 +330,54 @@ mod tests {
         assert!(deck.chosen_card().is_none());
         deck.search(String::new());
         assert_eq!(deck.found().len(), 5);
+    }
+
+    #[test]
+    fn the_pinned_cards_come_first_in_their_own_order() {
+        let mut deck = Deck::default();
+        let card = |number, place| Card {
+            pinned: place > 0,
+            place,
+            ..demo::text(number, "text")
+        };
+        deck.replace(vec![card(1, 0), card(2, 30), card(3, 0), card(4, 20)]);
+        let order = |deck: &Deck| {
+            deck.found()
+                .map(|card| card.id.number())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&deck), [4, 2, 1, 3]);
+        assert_eq!(
+            (deck.pins(), raised(&deck)),
+            (2, 1),
+            "it opens on the last copy"
+        );
+        deck.search("/pinned".into());
+        assert_eq!((order(&deck), raised(&deck)), (vec![4, 2], 2));
+        // Only pinned cards are left.
+        deck.search(String::new());
+        deck.replace(vec![card(2, 30), card(4, 20)]);
+        assert_eq!(raised(&deck), 2);
+    }
+
+    #[test]
+    fn a_card_whose_name_was_typed_rises_before_the_last_copy() {
+        let mut deck = deck(&["invoice of today", "plain", "a template"]);
+        let mut cards: Vec<Card> = deck.found().cloned().collect();
+        cards[2].name = Some("Invoice, model".into());
+        cards[2].pinned = true;
+        let mut index = demo::index(&["invoice of today", "plain"]);
+        let words = crate::engine::search::Words {
+            name: "Invoice, model",
+            ..Default::default()
+        };
+        index.add(cards[2].id, &words);
+        deck.replace(cards);
+        deck.set_index(index);
+        deck.search("invoice".into());
+        assert_eq!((deck.found().len(), raised(&deck)), (2, 2));
+        deck.search("today".into());
+        assert_eq!(raised(&deck), 0);
     }
 
     #[test]

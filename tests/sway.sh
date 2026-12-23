@@ -116,7 +116,18 @@ wl-paste --type image/png | cmp - "$(dirname "$0")/../assets/screenshots/first-l
 "$tachy" toggle 2> /dev/null &
 hand=$!
 until_true "the hand opens again" '[ "$("$tachy" status --json | jq ".openings_ms | length")" = 3 ]'
+sleep 1
+wtype -M shift -k Delete -m shift
+until_true "a card is deleted" '[ "$(cards length)" = 4 ]'
+sleep 1
+picture sway-deleted
+wtype -M ctrl -k z -m ctrl
+until_true "the card comes back" '[ "$(cards length)" = 5 ]'
 "$tachy" toggle
 closed
 "$tachy" status
+
+"$tachy" forget 10m
+[ "$(cards length)" = 0 ] || fail "cards of the last minutes are left"
+until_true "the clipboard is empty" '! wl-paste --list-types > /dev/null 2>&1'
 echo "Everything worked."

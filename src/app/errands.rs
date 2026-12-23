@@ -377,6 +377,23 @@ pub fn clear(places: &Places) -> Task<Message> {
     background::run(move || Message::Cleared(cli::clear_history(&places)))
 }
 
+/// Erases the last minutes for good, with or without the daemon.
+pub fn forget(places: &Places, since: Option<i64>, with_pins: bool) -> Task<Message> {
+    let places = places.clone();
+    background::run(move || Message::Forgot(cli::forget_since(&places, since, with_pins)))
+}
+
+/// Looks for the programs that can go on the list of those never kept.
+#[cfg(target_os = "linux")]
+pub fn look_at_programs(list: Vec<String>) -> Task<Message> {
+    background::run(move || Message::Programs(crate::engine::programs::look(&list)))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn look_at_programs(_: Vec<String>) -> Task<Message> {
+    Task::none()
+}
+
 pub fn remove_service() -> Task<Message> {
     background::run(|| {
         let state =

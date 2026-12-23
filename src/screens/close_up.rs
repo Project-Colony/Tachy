@@ -87,9 +87,14 @@ impl<'a> Sheet<'a> {
         self.height < LOW
     }
 
-    /// The first line: what it is, and beside it how much.
+    /// The first line: what it is, and beside it how much. The name of the card
+    /// comes before both.
     fn title(&self, title: &str, about: String) -> Row<'a, Message> {
         let look = &self.look;
+        let (title, about) = match &self.card.name {
+            Some(name) => (name.as_str(), format!("{title}, {about}")),
+            None => (title, about),
+        };
         let ink = look.on(look.ground);
         let long = |words: &str, font: Font, size| {
             measure(words, font, look.size(size), f32::INFINITY).width

@@ -1,10 +1,11 @@
 //! The line above the cards: the name, the search, and what there is to know.
 
 use crate::NAME;
+use crate::app::forget::{Answer, Forgetting, Span};
 use crate::app::{App, Message, Notice, Tone};
 use crate::i18n::{t, t_with};
 use crate::ui::Look;
-use crate::ui::controls::{bold, cross, name, pill, words};
+use crate::ui::controls::{bold, choice, cross, danger, name, pill, words};
 use crate::ui::fit::{fit, measure};
 use crate::ui::plan::{self, MARGIN};
 use iced::alignment::Vertical;
@@ -33,6 +34,100 @@ pub struct Header {
     state: f32,
     is_below: bool,
     second_line: f32,
+    /// The answers of the line that erases the last minutes, when there are any.
+    answers: Option<Answers>,
+}
+
+/// Beside the name if they fit there, or on lines of their own.
+struct Answers {
+    labels: Vec<(Answer, &'static str)>,
+    holds: Answer,
+    has_lead: bool,
+    /// How high they are under the name.
+    under: f32,
+}
+
+/// The margins of an answer, the space after it, and its height.
+const ANSWER_SIDE: f32 = 11.0;
+const ANSWER_GAP: f32 = 5.0;
+const ANSWER: f32 = 27.0;
+
+impl Answers {
+    /// `beside` is the room on the line of the name, `whole` that of a line.
+    fn new(forgetting: &Forgetting, look: &Look, beside: f32, whole: f32) -> (Self, f32) {
+        let (answers, holds) = forgetting.answers();
+        let width =
+            |words: &str| measure(words, look.typo.regular, look.size(12.0), f32::INFINITY).width;
+        let lead = width(t(forgetting.lead())) + look.px(12.0);
+        let labelled = |is_short| -> Vec<_> {
+            let label = |answer: Answer| (answer, t(label(answer, is_short)));
+            answers.iter().copied().map(label).collect()
+        };
+        let taken = |label: &str| width(label) + look.px(2.0 * ANSWER_SIDE + ANSWER_GAP);
+        let all = |labels: &[(Answer, &str)]| labels.iter().map(|(_, it)| taken(it)).sum::<f32>();
+        let mut this = Self {
+            labels: labelled(false),
+            holds,
+            has_lead: true,
+            under: 0.0,
+        };
+        let width = all(&this.labels);
+        if lead + width <= beside {
+            return (this, lead + width);
+        }
+        this.has_lead = false;
+        this.labels = labelled(true);
+        let width = all(&this.labels);
+        if width <= beside {
+            return (this, width);
+        }
+        let mut lines = 1.0;
+        let mut left = whole;
+        for (_, label) in &this.labels {
+            if taken(label) > left {
+                lines += 1.0;
+                left = whole;
+            }
+            left -= taken(label);
+        }
+        this.under = lines * look.px(ANSWER + ANSWER_GAP);
+        (this, 0.0)
+    }
+
+    fn view<'a>(&self, look: &Look, lead: &str) -> Element<'a, Message> {
+        let ink = look.on(look.ground);
+        let answers = self.labels.iter().map(|(answer, label)| {
+            choice(look, label, *answer == self.holds, Message::Answer(*answer))
+                .height(look.px(ANSWER))
+                .padding(Padding::from([0.0, look.px(ANSWER_SIDE)]))
+                .into()
+        });
+        let gap = look.px(ANSWER_GAP);
+        let answers = Row::with_children(answers).spacing(gap).wrap();
+        let lead = self.has_lead.then(|| {
+            words(look, t(lead), 12.0, ink.muted)
+                .wrapping(text::Wrapping::None)
+                .width(Length::Shrink)
+        });
+        Row::new()
+            .push(lead)
+            .push(answers.vertical_spacing(gap))
+            .spacing(look.px(12.0))
+            .align_y(Vertical::Center)
+            .into()
+    }
+}
+
+fn label(answer: Answer, is_short: bool) -> &'static str {
+    match answer {
+        Answer::Span(Span::Minutes(5)) => "forget_5",
+        Answer::Span(Span::Minutes(15)) => "forget_15",
+        Answer::Span(Span::Minutes(_)) => "forget_60",
+        Answer::Span(Span::Everything) if is_short => "forget_all_short",
+        Answer::Span(Span::Everything) => "forget_all",
+        Answer::Pins(false) => "forget_not_pins",
+        Answer::Pins(true) => "forget_pins_too",
+    }
 }
 
 impl Header {
@@ -54,11 +149,16 @@ impl Header {
         });
         let state = long(&notice.words, look.typo.regular, STATE) + button + look.px(20.0);
         let rest = (room - name).max(1.0);
-        let least = if app.page.open {
-            0.0
-        } else {
-            look.px(NARROWEST_SEARCH)
+        let forgetting = app.forgetting.as_ref().filter(|_| !app.page.open);
+        let answers =
+            forgetting.map(|forgetting| Answers::new(forgetting, look, rest - look.px(GAP), room));
+        let under = answers.as_ref().map_or(0.0, |(answers, _)| answers.under);
+        let least = match &answers {
+            Some((_, width)) => width + look.px(GAP),
+            None if app.page.open => 0.0,
+            None => look.px(NARROWEST_SEARCH),
         };
+        let answers = answers.map(|(answers, _)| answers);
 
         let is_below = rest - state < least;
         // A hint that does not fit is left out. The rest is always said.
@@ -71,7 +171,8 @@ impl Header {
                 search: rest,
                 state: 0.0,
                 is_below: false,
-                second_line: 0.0,
+                second_line: under,
+                answers,
             };
         }
         let state_room = if is_below { room } else { state };
@@ -92,7 +193,8 @@ impl Header {
             search: if is_below { rest } else { rest - state },
             state: state_room,
             is_below,
-            second_line: lines,
+            second_line: lines + under,
+            answers,
         }
     }
 
@@ -122,7 +224,18 @@ impl Header {
         ]
         .align_y(Vertical::Center)
         .height(look.px(HEIGHT));
-        if !app.page.open {
+        let lead = app.forgetting.as_ref().map_or("", Forgetting::lead);
+        let mut under = None;
+        if let Some(answers) = &self.answers {
+            let shown = answers.view(look, lead);
+            if answers.under == 0.0 {
+                let shown = container(shown).padding(Padding::ZERO.left(look.px(GAP)));
+                first = first.push(line(look.line)).push(shown.width(Length::Fill));
+            } else {
+                first = first.push(space().width(Length::Fill));
+                under = Some(container(shown).height(answers.under - look.px(ANSWER_GAP)));
+            }
+        } else if !app.page.open {
             let search = container(self.search(app, look))
                 .width(Length::Fill)
                 .clip(true);
@@ -132,9 +245,9 @@ impl Header {
         }
         let state = self.state_view(app, look);
         let header = if self.is_below {
-            column![first, state]
+            column![first].push(under).push(state)
         } else {
-            column![first.push(state)]
+            column![first.push(state)].push(under)
         };
         container(header.spacing(look.px(4.0)))
             .padding(Padding {
@@ -169,7 +282,18 @@ impl Header {
             });
         let query = app.deck.typed();
         let gap = look.px(GAP);
-        let content: Row<'a, Message> = if app.shows_steps() {
+        let content: Row<'a, Message> = if let Some(naming) = &app.naming {
+            let lead = t("name_lead");
+            let taken = measure(lead, look.typo.regular, look.size(SEARCH), f32::INFINITY).width;
+            let room = self.search - gap - taken - look.px(22.0);
+            let typed = end_of(&naming.typed, look, room);
+            row![
+                words(look, lead, SEARCH, ink.muted).wrapping(text::Wrapping::None),
+                bold(look, typed, SEARCH, ink.text).wrapping(text::Wrapping::None),
+                caret,
+            ]
+            .spacing(look.px(6.0))
+        } else if app.shows_steps() {
             // Letters do nothing here, so there is no mark for them.
             let title = if app.cannot_work_here() {
                 "search_not_here"
@@ -242,7 +366,10 @@ impl Header {
             .notice
             .action
             .as_ref()
-            .map(|(label, message)| pill(look, t(label), Some(message.clone())));
+            .map(|(label, message)| match message {
+                Message::Forget => danger(look, t(label), message.clone()),
+                message => pill(look, t(label), Some(message.clone())),
+            });
         let words = words(look, self.notice.words.clone(), STATE, color).wrapping(wrapping);
         let words = if self.is_below && button.is_some() {
             container(words).width(Length::Fill)

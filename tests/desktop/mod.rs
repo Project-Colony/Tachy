@@ -240,6 +240,8 @@ impl ClientData for Anyone {}
 pub struct Hyprland {
     pub window: Arc<Mutex<String>>,
     pub orders: Arc<Mutex<Vec<String>>>,
+    /// It takes the questions and gives no answer.
+    pub is_silent: Arc<AtomicBool>,
 }
 
 pub const INSTANCE: &str = "test-instance";
@@ -251,15 +253,25 @@ impl Hyprland {
         let socket = std::os::unix::net::UnixListener::bind(folder.join(".socket.sock")).unwrap();
         let window = Arc::new(Mutex::new("{}".to_string()));
         let orders = Arc::new(Mutex::new(Vec::new()));
+        let is_silent = Arc::new(AtomicBool::new(false));
         let (current, log) = (window.clone(), orders.clone());
+        let silent = is_silent.clone();
         thread::spawn(move || {
+            let mut left = Vec::new();
             for stream in socket.incoming() {
                 let mut stream = stream.unwrap();
+                if silent.load(Ordering::Relaxed) {
+                    // Open, or that would be an answer.
+                    left.push(stream);
+                    continue;
+                }
                 let mut request = [0; 1024];
                 let length = stream.read(&mut request).unwrap();
                 let request = String::from_utf8_lossy(&request[..length]).into_owned();
                 let answer = if request == "j/activewindow" {
                     current.lock().unwrap().clone()
+                } else if request == "j/clients" {
+                    format!("[{}]", current.lock().unwrap())
                 } else {
                     log.lock().unwrap().push(request);
                     "ok".to_string()
@@ -267,7 +279,11 @@ impl Hyprland {
                 let _ = stream.write_all(answer.as_bytes());
             }
         });
-        Self { window, orders }
+        Self {
+            window,
+            orders,
+            is_silent,
+        }
     }
 
     pub fn focus(&self, class: &str, pid: u32) {

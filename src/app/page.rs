@@ -3,6 +3,7 @@
 use super::{App, Message, Tone, Turn, errands};
 use crate::engine::control::Request;
 use crate::engine::history::{self, Space};
+use crate::engine::programs::Programs;
 use crate::engine::{Card, Settings};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language};
@@ -28,6 +29,9 @@ pub struct Page {
     /// Clearing the history waits for a yes.
     pub clears: bool,
     pub space: Option<Space>,
+    /// What can be added to the list of the programs that are never kept. `None`
+    /// before anyone has looked.
+    pub programs: Option<Programs>,
 }
 
 impl Default for Page {
@@ -40,6 +44,7 @@ impl Default for Page {
             lowered: None,
             clears: false,
             space: None,
+            programs: None,
         }
     }
 }
@@ -62,6 +67,10 @@ pub enum Edit {
     AcceptLimits,
     RefuseLimits,
     ClearOnLock(bool),
+    MemoryOnly(bool),
+    /// The windows of this class are those of a program that is never kept.
+    Exclude(String),
+    Include(String),
     StartWithSession(bool),
     Clear,
     AcceptClear,
@@ -81,7 +90,11 @@ impl App {
         if was_open {
             return Task::none();
         }
-        Task::batch([errands::look_at_service(), self.measure()])
+        Task::batch([
+            errands::look_at_service(),
+            errands::look_at_programs(self.prefs.history.never_kept.clone()),
+            self.measure(),
+        ])
     }
 
     pub(super) fn measure(&self) -> Task<Message> {
@@ -134,6 +147,27 @@ impl App {
                     clear_on_lock,
                     ..self.prefs.history.clone()
                 });
+            }
+            Edit::MemoryOnly(memory_only) => {
+                let change = self.change_history(Settings {
+                    memory_only,
+                    ..self.prefs.history.clone()
+                });
+                if self.notice.is_none() && self.status().is_none() {
+                    self.say(Tone::Quiet, t("memory_later").to_string());
+                }
+                return change;
+            }
+            Edit::Exclude(class) => {
+                let mut settings = self.prefs.history.clone();
+                settings.never_kept.retain(|listed| *listed != class);
+                settings.never_kept.push(class);
+                return self.change_history(settings);
+            }
+            Edit::Include(class) => {
+                let mut settings = self.prefs.history.clone();
+                settings.never_kept.retain(|listed| *listed != class);
+                return self.change_history(settings);
             }
             Edit::StartWithSession(true) => return self.start(),
             Edit::StartWithSession(false) => {

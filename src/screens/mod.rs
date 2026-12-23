@@ -78,7 +78,9 @@ pub fn view(app: &App, size: Size) -> Element<'_, Message> {
             is_at_the_bottom: app.surface != Surface::Window,
         };
         let words = header.view(app, &look);
-        let mut hand = Hand::new(&look, words, room, leaves, chosen, Message::Touch);
+        let hand = Hand::new(&look, words, room, leaves, chosen, Message::Touch);
+        let (pins, fanned) = app.pins();
+        let mut hand = hand.with_pins(pins, fanned);
         if !app.deck.is_waiting() {
             hand = hand.searched(app.deck.query());
         }

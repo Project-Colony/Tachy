@@ -31,6 +31,11 @@ pub enum Command {
     Show(CardId),
     Take(CardId),
     Clear,
+    Forget {
+        seconds: u32,
+        with_pins: bool,
+        notify: bool,
+    },
     Version,
     Help,
     Unknown(String),
@@ -54,6 +59,7 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Command {
         "status" => &["--json"],
         "list" => &["--json", "--content"],
         "pause" | "skip" | "resume" => &["--notify"],
+        "forget" => &["--pins", "--notify"],
         _ => &[],
     };
     if let Some(odd) = options.iter().find(|it| !known.contains(&it.as_str())) {
@@ -108,6 +114,11 @@ fn command(
         "show" => Command::Show(card(words)?),
         "take" => Command::Take(card(words)?),
         "clear" => Command::Clear,
+        "forget" => Command::Forget {
+            seconds: needed(name, words.pop(), "argument_time", seconds)?,
+            with_pins: has("--pins"),
+            notify: has("--notify"),
+        },
         _ => return Ok(None),
     }))
 }
@@ -137,8 +148,9 @@ fn needed<T>(
     })
 }
 
-/// Longer than this, a pause without an end says better what is wanted.
-const LONGEST_PAUSE: u32 = 30 * 86_400;
+/// Longer than this, a pause without an end says better what is wanted. No card
+/// that is not pinned is older.
+const LONGEST: u32 = 30 * 86_400;
 
 /// "30s", "10m", "2h" or "1d", in seconds.
 fn seconds(word: &str) -> Option<u32> {
@@ -152,7 +164,7 @@ fn seconds(word: &str) -> Option<u32> {
         _ => return None,
     };
     let seconds = number.checked_mul(unit)?;
-    (1..=LONGEST_PAUSE).contains(&seconds).then_some(seconds)
+    (1..=LONGEST).contains(&seconds).then_some(seconds)
 }
 
 #[cfg(test)]
@@ -167,6 +179,11 @@ mod tests {
     #[test]
     fn only_the_known_arguments_are_accepted() {
         let pause = |seconds, notify| Command::Pause { seconds, notify };
+        let forget = |seconds, with_pins, notify| Command::Forget {
+            seconds,
+            with_pins,
+            notify,
+        };
         for (line, command) in [
             ("", Command::Window),
             ("toggle", Command::Window),
@@ -178,6 +195,9 @@ mod tests {
             ("skip --notify", Command::Skip { notify: true }),
             ("resume", Command::Resume { notify: false }),
             ("clear", Command::Clear),
+            ("forget 15m", forget(900, false, false)),
+            ("forget --notify 2h --pins", forget(7200, true, true)),
+            ("clear --pins", Command::Unknown("--pins".into())),
             ("status", Command::Status { json: false }),
             ("status --json", Command::Status { json: true }),
             (
@@ -214,6 +234,8 @@ mod tests {
             for (line, words) in [
                 ("take", "Il manque à take"),
                 ("show x", "«\u{a0}x\u{a0}»"),
+                ("forget", "Il manque à forget"),
+                ("forget all", "«\u{a0}all\u{a0}»"),
                 ("pause soon", "«\u{a0}soon\u{a0}»"),
             ] {
                 let Command::Wrong(said) = parsed(line) else {

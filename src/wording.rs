@@ -3,7 +3,7 @@
 
 use crate::NAME;
 use crate::engine::StorageProblem;
-use crate::engine::control::{NotKept, Refusal};
+use crate::engine::control::{Forgot, NotKept, Refusal};
 use crate::engine::history::{MOST_PINNED_BYTES, MOST_PINS};
 use crate::i18n::{Locale, locale, t, t_with};
 use std::io;
@@ -15,6 +15,7 @@ pub fn refusal(refusal: &Refusal) -> String {
         Refusal::NoAnswer => "refusal_no_answer",
         Refusal::NoCard => "refusal_no_card",
         Refusal::Paused => "refusal_paused",
+        Refusal::NothingToUndo => "refusal_nothing_to_undo",
         Refusal::NotOnThisSystem => "refusal_not_on_this_system",
         Refusal::Storage(problem) => return storage(problem),
         Refusal::TooLarge(limit) => {
@@ -37,6 +38,7 @@ pub fn other_version(version: &str) -> String {
 pub fn storage(problem: &StorageProblem) -> String {
     match problem {
         StorageProblem::DiskFull => t("storage_disk_full").to_string(),
+        StorageProblem::MemoryFull => t("storage_memory_full").to_string(),
         StorageProblem::ReadOnly => t_with("storage_read_only", &[("name", NAME)]),
         StorageProblem::TooRecent => t_with("storage_too_recent", &[("name", NAME)]),
         StorageProblem::Lost => t_with("storage_lost", &[("name", NAME)]),
@@ -91,6 +93,10 @@ pub fn not_kept(reason: &NotKept) -> Option<String> {
         NotKept::TooLarge(limit) => {
             return Some(t_with("not_kept_too_large", &[("limit", &size(*limit))]));
         }
+        NotKept::Listed(Some(name)) => {
+            return Some(t_with("not_kept_listed", &[("program", name)]));
+        }
+        NotKept::Listed(None) => "not_kept_unknown_program",
         NotKept::Secret => "not_kept_secret",
         NotKept::Paused => "not_kept_paused",
         NotKept::Skipped => "not_kept_skipped",
@@ -110,6 +116,10 @@ pub fn absent(reason: &NotKept) -> String {
         NotKept::TooLarge(limit) => {
             return t_with("absent_too_large_words", &[("limit", &size(*limit))]);
         }
+        NotKept::Listed(Some(name)) => {
+            return t_with("absent_listed_words", &[("program", name)]);
+        }
+        NotKept::Listed(None) => "absent_unknown_program_words",
         NotKept::Secret => "absent_secret_words",
         NotKept::Paused => "absent_paused_words",
         NotKept::Skipped => "absent_skipped_words",
@@ -143,6 +153,28 @@ pub fn duration(hours: u32) -> String {
         t(&format!("{key}_one")).to_string()
     } else {
         t_with(key, &[("count", &count.to_string())])
+    }
+}
+
+/// What is gone for good, and whether the clipboard is empty too.
+pub fn forgot(forgot: &Forgot) -> String {
+    let mut words = match forgot.cards {
+        0 => t("forgot_nothing").to_string(),
+        count => cards("forgot", count),
+    };
+    if forgot.clipboard {
+        words.push(' ');
+        words.push_str(t("forgot_clipboard"));
+    }
+    words
+}
+
+/// "1 card" or "12 cards", in a sentence of its own.
+pub fn cards(key: &str, cards: usize) -> String {
+    if cards == 1 {
+        t(&format!("{key}_one")).to_string()
+    } else {
+        t_with(key, &[("count", &cards.to_string())])
     }
 }
 

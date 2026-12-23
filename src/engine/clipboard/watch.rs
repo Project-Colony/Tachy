@@ -10,9 +10,11 @@ use crate::engine::card::Draft;
 use crate::engine::control::NotKept;
 use crate::engine::files::FileList;
 use crate::engine::history;
+use crate::engine::hyprland::{self, Window};
 use crate::engine::origin::{self, Owner};
 use crate::engine::page::Page;
 use crate::engine::pause::Pause;
+use crate::engine::programs;
 use std::fs::File;
 use std::os::fd::OwnedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -41,6 +43,8 @@ pub struct Shared {
     pausing: Mutex<Pause>,
     /// The largest copy that is read, in bytes.
     pub item_bytes: AtomicU64,
+    /// The programs whose copies are not read.
+    pub never_kept: Mutex<Vec<String>>,
     /// The number of the last copy.
     newest: AtomicU64,
 }
@@ -64,6 +68,29 @@ impl Shared {
             Some(NotKept::Skipped)
         } else {
             None
+        }
+    }
+}
+
+/// Whether the window that has the keyboard is one of a program whose copies are
+/// not read. When Hyprland does not say which one it is, nothing is read.
+fn listed(shared: &Shared, window: &mut Option<Option<Window>>) -> Option<NotKept> {
+    let list = shared.never_kept.lock();
+    let list = list.unwrap_or_else(PoisonError::into_inner).clone();
+    if list.is_empty() {
+        return None;
+    }
+    match hyprland::ask_for_active_window() {
+        Ok(active) => {
+            let program = active.as_ref().and_then(Window::program);
+            *window = Some(active);
+            program
+                .filter(|class| programs::is_listed(&list, class))
+                .map(|class| NotKept::Listed(Some(origin::name_of(&class))))
+        }
+        Err(error) => {
+            tracing::warn!("Hyprland does not say which window copies: {error}");
+            Some(NotKept::Listed(None))
         }
     }
 }
@@ -158,6 +185,10 @@ fn follow(
         let is_first = ticket == 1;
         let left_out = left_out.filter(|_| is_first).cloned();
         let refusal = shared.refusal(is_first).or(left_out);
+        // Asked for before anything is read, and only when it matters.
+        let mut window = None;
+        let is_read = refusal.is_none() && matches!(choice, Choice::Read(_));
+        let refusal = refusal.or_else(|| is_read.then(|| listed(shared, &mut window))?);
         let mut wanted = match (choice, refusal) {
             (Choice::Secret, _) => {
                 tell(Watch::NotKept(NotKept::Secret));
@@ -181,7 +212,7 @@ fn follow(
             (report.clone(), take_place.clone(), free_place.clone());
         let (types, shared) = (types.clone(), shared.clone());
         thread::spawn(move || {
-            let origin = origin::now();
+            let origin = origin::of(window.unwrap_or_else(hyprland::active_window));
             // Waited for here: programs that are stuck must not keep the next
             // event from being heard.
             let _ = take_place.send(());

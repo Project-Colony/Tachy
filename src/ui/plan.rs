@@ -23,6 +23,14 @@ pub const NARROW: f32 = 640.0;
 /// seems to go on.
 const PEEK: f32 = 0.45;
 
+/// A folded pinned card shows its edge, this wide, over that of the one before.
+const EDGE: f32 = 26.0;
+const EDGE_STEP: f32 = 9.0;
+/// All the edges together take no more than this and one edge.
+const EDGES: f32 = 72.0;
+/// Between the fanned pinned cards and the last copies, more than a gap.
+const APART: f32 = 22.0;
+
 /// How high the hand is when it has the room.
 pub fn height(look: &Look) -> f32 {
     look.px(RAISED.height)
@@ -57,6 +65,13 @@ pub struct Plan {
     width: f32,
     count: usize,
     chosen: usize,
+    /// How many of the first cards are pinned.
+    pins: usize,
+    /// They are folded into their edges.
+    is_folded: bool,
+    edge: f32,
+    edge_step: f32,
+    apart: f32,
 }
 
 impl Plan {
@@ -80,7 +95,28 @@ impl Plan {
             width: area.width,
             count,
             chosen,
+            pins: 0,
+            is_folded: false,
+            edge: look.px(EDGE),
+            edge_step: look.px(EDGE_STEP),
+            apart: look.px(APART),
         }
+    }
+
+    /// The first cards are pinned ones. They are `fanned` as the others, or they
+    /// show their edges only.
+    pub fn with_pins(mut self, pins: usize, fanned: bool) -> Self {
+        self.pins = pins;
+        // The raised card is never folded.
+        self.is_folded = !fanned && self.chosen >= pins;
+        let steps = pins.saturating_sub(1).max(1) as f32;
+        self.edge_step *= (EDGES / (steps * EDGE_STEP)).min(1.0);
+        self
+    }
+
+    /// Whether only the edge of this card shows.
+    pub fn is_folded(&self, card: usize) -> bool {
+        self.is_folded && card < self.pins
     }
 
     /// Every card as wide as the raised one.
@@ -106,9 +142,24 @@ impl Plan {
 
     /// The left side of a card, from the left side of the first one.
     pub fn left(&self, card: usize) -> f32 {
+        if self.is_folded(card) {
+            return card as f32 * self.edge_step;
+        }
         let step = self.card.width + self.gap;
+        // Where the row would start without the folded cards, or the gap after
+        // those that are not.
+        let start = match self.pins {
+            0 => 0.0,
+            _ if card < self.pins => 0.0,
+            pins if self.is_folded => {
+                let edges = (pins - 1) as f32 * self.edge_step + self.edge + self.gap;
+                edges - pins as f32 * step
+            }
+            _ => self.apart,
+        };
         let more_gap = self.wide_gap - self.gap;
-        let before = if self.chosen > 0 { more_gap } else { 0.0 };
+        let first = if self.is_folded { self.pins } else { 0 };
+        let before = if self.chosen > first { more_gap } else { 0.0 };
         let extra = match card.cmp(&self.chosen) {
             std::cmp::Ordering::Less => 0.0,
             std::cmp::Ordering::Equal => before,
@@ -116,7 +167,7 @@ impl Plan {
                 before + self.raised_width() - self.card.width + more_gap
             }
         };
-        card as f32 * step + extra
+        start + card as f32 * step + extra
     }
 
     /// The size of a card that has risen by a part, from 0 to 1.
@@ -138,7 +189,8 @@ impl Plan {
         let left = self.left(self.chosen);
         let right = left + self.raised_width();
         // The first card is shown whole as soon as it can.
-        let furthest = if self.chosen <= 1 {
+        let first = if self.is_folded { self.pins } else { 0 };
+        let furthest = if self.chosen <= first + 1 {
             0.0
         } else {
             left - peek(false)
@@ -154,11 +206,19 @@ impl Plan {
     }
 
     fn width_of(&self, card: usize) -> f32 {
-        if card == self.chosen {
+        if self.is_folded(card) {
+            self.edge
+        } else if card == self.chosen {
             self.raised_width()
         } else {
             self.card.width
         }
+    }
+
+    /// How wide a card is that has been folded by a part, from 0 to 1. `width` is
+    /// that of the whole card.
+    pub fn shown(&self, width: f32, folded: f32) -> f32 {
+        width + (self.edge.min(width) - width) * folded
     }
 
     /// The place of a card in the area.
@@ -250,6 +310,43 @@ mod tests {
                         assert!(after.x > left + close.width);
                     }
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn folded_pins_leave_the_place_to_the_last_copies() {
+        with_globals(|| {
+            for pins in [1, 2, 8, 9, 100] {
+                let plan = plan(1160.0, pins + 5, pins).with_pins(pins, false);
+                assert_eq!(plan.slide(0.0), 0.0);
+                let last = plan.left(pins - 1) + plan.width_of(pins - 1);
+                assert!(last <= 72.0 + 26.0 + 0.01, "{pins} pins take {last}");
+                assert!((plan.left(pins) - last - 15.0).abs() < 0.01, "{pins}");
+                assert_eq!(plan.left(pins + 1) - plan.left(pins), 270.0 + 20.0);
+                for card in 1..pins {
+                    assert!(plan.left(card) > plan.left(card - 1));
+                }
+            }
+            // The one that is chosen is never folded.
+            let plan = plan(1160.0, 8, 2).with_pins(3, false);
+            assert!((0..8).all(|card| !plan.is_folded(card)));
+        });
+    }
+
+    #[test]
+    fn fanned_pins_stand_apart_and_never_overlap() {
+        with_globals(|| {
+            for chosen in 0..8 {
+                let plan = plan(1160.0, 8, chosen).with_pins(3, true);
+                for card in 1..8 {
+                    let gap = plan.left(card) - plan.left(card - 1) - plan.width_of(card - 1);
+                    let least = if card == 3 { 15.0 + 22.0 } else { 15.0 };
+                    assert!(gap >= least - 0.01, "{card} with {chosen}: {gap}");
+                }
+                let slide = plan.slide(0.0);
+                let raised = plan.place(plan.left(chosen), slide, 1.0);
+                assert!(raised.x >= 0.0 && raised.x + raised.width <= 1160.0);
             }
         });
     }

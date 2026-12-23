@@ -86,6 +86,11 @@ impl Query {
         &self.words
     }
 
+    /// Whether this name has every word.
+    pub fn is_in_name(&self, name: &str) -> bool {
+        !self.words.is_empty() && self.missing_in([name].into_iter()).is_none()
+    }
+
     /// Whether the card is of a kind that was asked for.
     pub fn keeps(&self, card: &Card) -> bool {
         (!self.is_pinned || card.pinned)
@@ -155,6 +160,8 @@ pub struct Words<'a> {
     pub content: &'a str,
     /// It goes on after that.
     pub is_cut: bool,
+    /// The one that the user gave to the card.
+    pub name: &'a str,
     /// Of the page of a browser.
     pub title: &'a str,
     pub address: &'a str,
@@ -167,8 +174,8 @@ struct Entry {
     content: Folded,
     /// The start of the original, for what a card shows of it.
     original: Box<str>,
-    /// Title, address and source, each with its original.
-    others: [(Folded, Box<str>); 3],
+    /// Name, title, address and source, each with its original.
+    others: [(Folded, Box<str>); 4],
 }
 
 impl Entry {
@@ -203,7 +210,7 @@ impl Index {
         let entry = Entry {
             content: Folded::of(words.content),
             original: words.content.into(),
-            others: [part(words.title), part(words.address), part(words.source)],
+            others: [words.name, words.title, words.address, words.source].map(part),
         };
         self.entries.insert(card, entry);
         self.has_unread_ends |= words.is_cut;
@@ -410,6 +417,7 @@ mod tests {
         let mut index = Index::default();
         let words = Words {
             content: "un mot",
+            name: "Adresse du bureau",
             title: "La Forêt",
             address: "https://example.org/chemin?q=clé",
             source: "Firefox",
@@ -417,7 +425,14 @@ mod tests {
         };
         index.add(CardId(1), &words);
         let has = |typed| index.has(CardId(1), &Query::read(typed));
-        for typed in ["mot", "foret", "example.org", "cle", "firefox mot foret"] {
+        for typed in [
+            "mot",
+            "bureau",
+            "foret",
+            "example.org",
+            "cle",
+            "firefox mot foret",
+        ] {
             assert!(has(typed), "{typed}");
         }
         assert!(!has("motfirefox"), "two of them are not one");

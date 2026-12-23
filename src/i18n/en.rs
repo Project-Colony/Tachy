@@ -15,11 +15,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 list           List the cards, the last copied first\n\
          \x20 show ID        Write what a card holds, as it was copied\n\
          \x20 take ID        Put a card on the clipboard\n\
-         \x20 clear          Delete the history, except the pinned cards\n\n\
+         \x20 clear          Delete the history, except the pinned cards\n\
+         \x20 forget TIME    Erase what was copied in the last 5m, 15m or 1h\n\n\
          Options:\n\
          \x20 --json         Write JSON (status, list)\n\
          \x20 --content      Add what each card holds (list)\n\
-         \x20 --notify       Answer with a notification (pause, skip, resume)\n\
+         \x20 --notify       Answer with a notification (pause, skip, resume, forget)\n\
+         \x20 --pins         Erase the pinned cards of that time too (forget)\n\
          \x20 -h, --help     Print this help and exit\n\
          \x20 -V, --version  Print the version and exit",
     ),
@@ -53,6 +55,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "status_stopped",
         "Not following the clipboard: nothing is recorded.",
     ),
+    ("status_history_in_memory", "The history is in memory only."),
     (
         "status_last_none",
         "Last copy: none since the daemon started",
@@ -67,6 +70,18 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "cli_cleared",
         "The history is empty. The pinned cards are still there.",
+    ),
+    ("forgot", "{count} cards erased for good."),
+    ("forgot_one", "1 card erased for good."),
+    ("forgot_nothing", "No card of that time is left."),
+    ("forgot_clipboard", "The clipboard is empty too."),
+    (
+        "cli_forgot_not_pins",
+        "{count} pinned cards of that time are still there. Add --pins to erase them.",
+    ),
+    (
+        "cli_forgot_not_pins_one",
+        "1 pinned card of that time is still there. Add --pins to erase it.",
     ),
     (
         "cli_not_running",
@@ -94,12 +109,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Recording is paused already, so there is no next copy to leave out.",
     ),
     (
+        "refusal_nothing_to_undo",
+        "There is no deleted card to bring back: it takes less than 10 seconds.",
+    ),
+    (
         "refusal_not_on_this_system",
         "{name} follows the clipboard on Linux only for now.",
     ),
     (
         "storage_disk_full",
         "The disk is full. The cards you have are safe.",
+    ),
+    (
+        "storage_memory_full",
+        "There is no room left in memory. The cards you have are safe.",
     ),
     (
         "storage_read_only",
@@ -157,6 +180,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("search_one", "1 card"),
     ("search_many", "{count} cards"),
     ("hint_paste", "Enter copies, Shift+Enter pastes"),
+    ("hint_pin", "F2 names it, Ctrl+Shift+Left or Right moves it"),
+    ("hint_name", "Enter keeps the name, Escape changes nothing"),
     ("hint_copy", "Enter copies"),
     ("hint_steps", "Arrows move, Enter does it"),
     ("hint_button", "Enter presses the button"),
@@ -167,6 +192,28 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Alt+2 takes card 2, Up enlarges, /image filters",
     ),
     ("hint_filters", "/image  /link  /file  /colour  /pinned"),
+    ("name_lead", "Name:"),
+    ("forget_lead", "Erase:"),
+    ("forget_lead_pins", "Pinned cards:"),
+    ("forget_5", "5 min"),
+    ("forget_15", "15 min"),
+    ("forget_60", "1 h"),
+    ("forget_all", "All but the pinned ones"),
+    ("forget_all_short", "All but pinned"),
+    ("forget_not_pins", "Keep them"),
+    ("forget_pins_too", "Erase them too"),
+    ("forget_enter", "Erase (Enter)"),
+    ("forget_cards", "{count} cards, for good"),
+    ("forget_cards_one", "1 card, for good"),
+    ("forget_pins", "{count} pinned cards are of that time too"),
+    ("forget_pins_one", "1 pinned card is of that time too"),
+    ("forget_only_pins", "Only pinned cards are of that time"),
+    (
+        "forget_no_card",
+        "No card, but a copy left out or just deleted",
+    ),
+    ("forget_nothing", "Nothing was copied in that time"),
+    ("forget_choose", "Choose (Ctrl+H)"),
     ("hand_empty", "Copy something and its card appears here."),
     (
         "hand_nothing_found",
@@ -213,6 +260,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("delete", "Delete"),
     ("delete_cards", "Delete {count} cards"),
     ("delete_cards_one", "Delete 1 card"),
+    ("undone", "The card is back."),
+    (
+        "move_only_pins",
+        "Only a pinned card can be moved. Ctrl+P pins this one.",
+    ),
     (
         "delete_pinned",
         "This card is pinned. Press Shift+Delete again, or click the bin again, to delete it.",
@@ -311,6 +363,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "The last copy, taken back by its program, will be erased in {left} s.",
     ),
     (
+        "state_deleted",
+        "Card deleted. It is erased for good in {left} s.",
+    ),
+    ("state_not_moved", "The history could not move. {reason}"),
+    (
         "state_behind",
         "Tachy does not follow the clipboard any more. Start its service again.",
     ),
@@ -357,6 +414,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "The last copy has no card any more: it was deleted.",
     ),
     (
+        "not_kept_listed",
+        "The last copy was not kept: {program} is on your list.",
+    ),
+    (
+        "not_kept_unknown_program",
+        "The last copy was not kept: nothing says whether its program is on your list.",
+    ),
+    (
         "not_kept_other_kind",
         "The last copy was not kept: it is neither text, nor a picture, nor files.",
     ),
@@ -384,6 +449,15 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "absent_taken_back_words",
         "Its program took this copy back. It will be erased in {left} s.",
+    ),
+    ("absent_listed", "Not read"),
+    (
+        "absent_listed_words",
+        "{program} is on your list of programs never kept.",
+    ),
+    (
+        "absent_unknown_program_words",
+        "Hyprland did not say which program copied. It could be on your list.",
     ),
     ("absent_other_kind", "Not kept"),
     (
@@ -506,10 +580,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "history_desc",
         "What is kept, and for how long. Pinned cards are outside these limits.",
     ),
-    ("history_hours", "Keep for"),
+    ("history_hours", "Keep texts for"),
     (
         "history_hours_desc",
-        "A card that is older is deleted. Taking it starts the time again.",
+        "Links and colours too. An older card is deleted. Taking it starts the time again.",
+    ),
+    ("history_picture_hours", "Keep pictures for"),
+    ("history_picture_hours_desc", "They take the most room."),
+    ("history_file_hours", "Keep lists of files for"),
+    (
+        "history_file_hours_desc",
+        "Tachy keeps their paths, never the files themselves.",
     ),
     ("history_items", "Number of cards"),
     ("history_items_desc", "The oldest ones go first."),
@@ -523,6 +604,19 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "history_total_size_desc",
         "The oldest ones make room for a new one.",
     ),
+    ("history_memory", "Keep the history in memory only"),
+    (
+        "history_memory_desc",
+        "Nothing of it is written on the disk, and it is gone when the session ends. Pinned cards stay on the disk.",
+    ),
+    (
+        "history_memory_old",
+        "What was on the disk before is erased. On btrfs the old blocks can stay until their room is used again, and a snapshot keeps them until you delete it. Memory itself can go to the swap, which is on the disk unless it is zram.",
+    ),
+    (
+        "memory_later",
+        "Tachy will move the history when recording starts.",
+    ),
     (
         "history_lowered",
         "{count} cards are over this limit and will be deleted.",
@@ -534,6 +628,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "history_space",
         "On the disk: {history} for the history. Pinned cards: {count} out of {most}, {pins} out of {room}.",
+    ),
+    (
+        "history_space_in_memory",
+        "In memory: {history} for the history. Pinned cards, on the disk: {count} out of {most}, {pins} out of {room}.",
     ),
     ("duration_hours", "{count} hours"),
     ("duration_hours_one", "1 hour"),
@@ -547,7 +645,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "privacy_lock",
         "Clear the history when the session is locked",
     ),
-    ("privacy_lock_desc", "Pinned cards stay."),
+    (
+        "privacy_lock_desc",
+        "Pinned cards stay. With or without this, a lock closes Tachy and ends the 10 seconds of the deleted cards.",
+    ),
     ("privacy_pause", "Pause recording"),
     (
         "privacy_pause_desc",
@@ -562,6 +663,22 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "For a password that its program does not mark: the next copy leaves no card, the one after it is kept again. An empty copy counts too: some programs make one to clear the clipboard.",
     ),
     ("skip", "Skip the next copy"),
+    ("privacy_programs", "Programs never kept"),
+    (
+        "privacy_programs_desc",
+        "Nothing is read of what you copy while one of their windows has the keyboard. Tachy follows the window and cannot see which program really copies, so this list does not replace the secret mark.",
+    ),
+    (
+        "privacy_programs_unknown",
+        "This list does nothing here: only Hyprland says which window has the keyboard.",
+    ),
+    ("programs_installed", "Installed:"),
+    ("programs_open", "Open now:"),
+    ("privacy_forget", "Forget the last minutes"),
+    (
+        "privacy_forget_desc",
+        "Erases what you copied in the last 5 or 15 minutes, or in the last hour, for good. The clipboard is emptied with it.",
+    ),
     (
         "privacy_stopped",
         "Recording is stopped, so there is nothing to pause.",
@@ -581,7 +698,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "privacy_secrets",
-        "{name} does not read a copy that its program marks as secret. KeePassXC and the private windows of Firefox set this mark. {name} cannot recognise a password that is not marked, and keeps it like any text: choose “{skip}” before you copy it, or delete its card afterwards.",
+        "{name} does not read a copy that its program marks as secret. KeePassXC and the private windows of Firefox set this mark. {name} cannot recognise a password that is not marked, and keeps it like any text: choose “{skip}” before you copy it, put its program on the list above, or erase the last minutes afterwards.",
     ),
     ("privacy_return", "When a program closes"),
     (
@@ -633,7 +750,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_move", "Left, Right, wheel"),
     (
         "keys_move_do",
-        "Raise the next card. Page Up and Page Down move by five",
+        "Raise the next card. Page Up and Page Down move by five. The pinned cards are on the left of the last copy",
     ),
     ("keys_ends", "Home, End"),
     ("keys_ends_do", "The last copy, and the oldest one"),
@@ -688,8 +805,28 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("keys_pin", "Ctrl+P"),
     ("keys_pin_do", "Pin the raised card, or unpin it"),
+    ("keys_move_pin", "Ctrl+Shift+Left, Right"),
+    ("keys_move_pin_do", "Move a pinned card among the others"),
+    ("keys_name", "F2"),
+    (
+        "keys_name_do",
+        "Name the raised card. The search finds it by its name",
+    ),
     ("keys_delete", "Shift+Delete"),
-    ("keys_delete_do", "Delete the raised card"),
+    (
+        "keys_delete_do",
+        "Delete the raised card. It is erased after 10 seconds",
+    ),
+    ("keys_undo", "Ctrl+Z"),
+    (
+        "keys_undo_do",
+        "Bring back the card deleted last, for 10 seconds",
+    ),
+    ("keys_forget", "Ctrl+H"),
+    (
+        "keys_forget_do",
+        "Erase the last minutes for good, or everything but the pinned cards",
+    ),
     ("keys_word", "Ctrl+Backspace"),
     ("keys_word_do", "Erase the last word of the search"),
     ("keys_tab", "Tab"),

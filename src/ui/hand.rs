@@ -36,6 +36,8 @@ pub enum Touch {
     Delete(u64),
     /// Brings the card closer, or puts it back.
     Look(u64),
+    /// Raises a card of which only the edge shows.
+    Raise(u64),
 }
 
 /// Where the parts of the hand are, in the whole of it.
@@ -52,6 +54,9 @@ pub struct Room {
 pub struct Hand<'a, Message> {
     leaves: Vec<Leaf<'a>>,
     chosen: usize,
+    /// How many of the first cards are pinned, and whether they are fanned.
+    pins: usize,
+    fanned: bool,
     look: Look,
     query: Query,
     room: Room,
@@ -81,6 +86,8 @@ impl<'a, Message: 'a> Hand<'a, Message> {
         Self {
             chosen: chosen.min(leaves.len().saturating_sub(1)),
             leaves,
+            pins: 0,
+            fanned: false,
             look: *look,
             query: Query::default(),
             room,
@@ -91,6 +98,14 @@ impl<'a, Message: 'a> Hand<'a, Message> {
             on_shown: None,
             on_lowered: None,
         }
+    }
+
+    /// The first cards are pinned. They show their edges only, unless they are
+    /// `fanned` or one of them is raised.
+    pub fn with_pins(mut self, pins: usize, fanned: bool) -> Self {
+        self.pins = pins;
+        self.fanned = fanned;
+        self
     }
 
     /// What the raised card shows from close. Without it, it shows what it did,
@@ -174,7 +189,8 @@ impl<'a, Message: 'a> Hand<'a, Message> {
     fn plan(&self, area: Size) -> Plan {
         let row = plan::height(&self.look).min(area.height);
         let row = Size::new(area.width, row);
-        let mut plan = Plan::new(&self.look, row, self.leaves.len(), self.chosen);
+        let plan = Plan::new(&self.look, row, self.leaves.len(), self.chosen);
+        let mut plan = plan.with_pins(self.pins, self.fanned);
         if self.is_close {
             plan = plan.with_close_card(plan::closest(&self.look, area.width, area.height));
         }
@@ -195,6 +211,8 @@ fn is_step(leaf: &Leaf<'_>) -> bool {
 const LASTS: Duration = Duration::from_millis(160);
 /// How far below its place a new card starts, in the design.
 const DEPTH: f32 = 34.0;
+/// How far a card that is about to go stands out of the row.
+const PULLED: f32 = 10.0;
 /// A finger or a touchpad moves this far for one card.
 const NOTCH: f32 = 60.0;
 
@@ -208,6 +226,10 @@ struct Spot {
     hover: f32,
     /// How far below its place it still is.
     below: f32,
+    /// From 0 to 1: only its edge shows.
+    folded: f32,
+    /// From 0 to 1: it is about to go.
+    going: f32,
 }
 
 #[derive(Debug, Default)]
@@ -255,13 +277,22 @@ impl<'a, Message: 'a> Hand<'a, Message> {
         let close = plan::closest(&self.look, area.width, area.height);
         let between = |far: f32, near: f32| far + (near - far) * spot.grown;
         let is_chosen = index == plan.chosen();
+        let pulled = self.look.px(PULLED) * spot.going * (1.0 - spot.risen);
+        let bounds = Rectangle {
+            x: area.x + place.x,
+            y: area.y + between(row + place.y, 0.0) + spot.below - pulled,
+            width: between(place.width, close.width),
+            height: between(place.height, close.height),
+        };
         Some(Pose {
-            bounds: Rectangle {
-                x: area.x + place.x,
-                y: area.y + between(row + place.y, 0.0) + spot.below,
-                width: between(place.width, close.width),
-                height: between(place.height, close.height),
+            shown: Rectangle {
+                width: plan.shown(bounds.width, spot.folded),
+                ..bounds
             },
+            bounds,
+            folded: spot.folded,
+            going: spot.going,
+            stack: (index + 1 == self.pins).then_some(self.pins),
             risen: spot.risen,
             grown: spot.grown,
             is_covered: is_chosen && self.has_content && spot.grown > UNVEILS,
@@ -294,16 +325,19 @@ impl<'a, Message: 'a> Hand<'a, Message> {
         let keys: HashSet<u64> = self.leaves.iter().map(|leaf| leaf.key).collect();
         state.spots.retain(|key, _| keys.contains(key));
         // One that comes before the others pushes them, or it would stand under
-        // the first of them until that one has made room.
-        if let [first, second, ..] = self.leaves.as_slice()
+        // the first of them until that one has made room. It comes from behind the
+        // pinned cards, if there are any.
+        if let [first, second, ..] = &self.leaves[self.pins.min(self.leaves.len())..]
             && let Some(second) = state.spots.get(&second.key).copied()
         {
             state.spots.entry(first.key).or_insert(Spot {
-                left: second.left - plan.left(1),
+                left: second.left - (plan.left(self.pins + 1) - plan.left(self.pins)),
                 risen: 0.0,
                 grown: 0.0,
                 hover: 0.0,
                 below: 0.0,
+                folded: 0.0,
+                going: 0.0,
             });
         }
         for (index, leaf) in self.leaves.iter().enumerate() {
@@ -320,7 +354,11 @@ impl<'a, Message: 'a> Hand<'a, Message> {
                 } else {
                     0.0
                 },
+                folded: as_part(plan.is_folded(index)),
+                going: 0.0,
             });
+            towards(&mut spot.folded, as_part(plan.is_folded(index)), 0.005);
+            towards(&mut spot.going, as_part(leaf.is_going), 0.01);
             towards(&mut spot.left, plan.left(index), 0.5);
             towards(&mut spot.risen, risen, 0.005);
             towards(&mut spot.grown, risen * as_part(self.is_close), 0.002);
@@ -337,7 +375,10 @@ impl<'a, Message: 'a> Hand<'a, Message> {
         area: (Rectangle, f32),
         point: Point,
     ) -> Option<(usize, Part)> {
-        self.leaves.iter().enumerate().find_map(|(index, leaf)| {
+        // The edge of a pinned card is over that of the one before.
+        let pins = (0..self.pins).rev();
+        pins.chain(self.pins..self.leaves.len()).find_map(|index| {
+            let leaf = self.leaves.get(index)?;
             let pose = self.pose(state, plan, index, leaf, area)?;
             let part = faces::part_at(&self.look, leaf, &pose, point)?;
             Some((index, part))
@@ -348,6 +389,10 @@ impl<'a, Message: 'a> Hand<'a, Message> {
         let leaf = self.leaves.get(card)?;
         if leaf.face.is_outline() {
             return None;
+        }
+        if card < self.pins && !self.fanned && self.chosen >= self.pins {
+            // Nobody can tell yet what it is.
+            return Some(Touch::Raise(leaf.key));
         }
         let is_close = self.is_close && card == self.chosen;
         let card = leaf.key;
@@ -620,10 +665,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Hand<'_, Message> {
             let pose = self.pose(state, &plan, index, leaf, cards)?;
             Some((leaf, Pose { words, ..pose }))
         };
-        let (raised, others): (Vec<_>, Vec<_>) = self
-            .leaves
-            .iter()
-            .enumerate()
+        // The pinned cards are above the others, which come from behind them.
+        let leaves = self.leaves.iter().enumerate();
+        let pins = leaves.clone().take(self.pins);
+        let (raised, others): (Vec<_>, Vec<_>) = leaves
+            .skip(self.pins)
+            .chain(pins)
             .filter_map(pose)
             .partition(|(_, pose)| pose.chosen);
         // The raised card is above its neighbours while they make room for it.
@@ -741,6 +788,8 @@ mod tests {
                 long_note: String::new(),
                 has_own_title: false,
                 has_own_note: false,
+                name: None,
+                is_going: false,
             };
             let cards = || [1, 2, 3].map(|key| leaf(key, faces::Face::Text("a")));
             let area = Rectangle::with_size(Size::new(1160.0, 222.0));

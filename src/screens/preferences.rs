@@ -3,16 +3,17 @@
 
 use crate::app::{self, App, Edit, Message, Turn, keys_label};
 use crate::desktop::shortcuts::Shortcut;
-use crate::engine::Settings;
 use crate::engine::control::Request;
 use crate::engine::history::{MOST_PINNED_BYTES, MOST_PINS};
+use crate::engine::programs::Programs;
 use crate::engine::service::State as Service;
+use crate::engine::{Settings, Source};
 use crate::i18n::{t, t_with};
 use crate::logging::Log;
 use crate::preferences::Language;
 use crate::ui::Look;
 use crate::ui::controls::{
-    SWITCH_SIDE, bold, choice, danger, outline, sample, scroll, switch, words,
+    SWITCH_SIDE, bold, choice, danger, outline, removable, sample, scroll, switch, words,
 };
 use crate::ui::look::Ink;
 use crate::ui::reach::Reach;
@@ -27,7 +28,7 @@ use iced::{Element, Length, Padding};
 pub const PAGE: &str = "page";
 
 /// The shortcuts, as pairs of string keys: what to press, what happens.
-const KEYS: [(&str, &str); 20] = [
+const KEYS: [(&str, &str); 24] = [
     ("keys_letters", "keys_letters_do"),
     ("keys_filters", "keys_filters_do"),
     ("keys_move", "keys_move_do"),
@@ -43,7 +44,11 @@ const KEYS: [(&str, &str); 20] = [
     ("keys_save", "keys_save_do"),
     ("keys_open", "keys_open_do"),
     ("keys_pin", "keys_pin_do"),
+    ("keys_move_pin", "keys_move_pin_do"),
+    ("keys_name", "keys_name_do"),
     ("keys_delete", "keys_delete_do"),
+    ("keys_undo", "keys_undo_do"),
+    ("keys_forget", "keys_forget_do"),
     ("keys_word", "keys_word_do"),
     ("keys_tab", "keys_tab_do"),
     ("keys_preferences", "keys_preferences_do"),
@@ -298,8 +303,8 @@ impl<'a> Page<'a> {
                 .filter(|lowered| read(&lowered.settings) != current)
                 .map(|lowered| {
                     self.question(
-                        cards_words("history_lowered", lowered.cards),
-                        &cards_words("delete_cards", lowered.cards),
+                        wording::cards("history_lowered", lowered.cards),
+                        &wording::cards("delete_cards", lowered.cards),
                         Edit::AcceptLimits,
                         Edit::RefuseLimits,
                     )
@@ -318,6 +323,20 @@ impl<'a> Page<'a> {
                 |settings| settings.hours,
                 &wording::duration,
                 |settings, hours| settings.hours = hours,
+            ))
+            .push(limit(
+                "history_picture_hours",
+                &HOURS,
+                |settings| settings.picture_hours,
+                &wording::duration,
+                |settings, hours| settings.picture_hours = hours,
+            ))
+            .push(limit(
+                "history_file_hours",
+                &HOURS,
+                |settings| settings.file_hours,
+                &wording::duration,
+                |settings, hours| settings.file_hours = hours,
             ))
             .push(limit(
                 "history_items",
@@ -340,9 +359,31 @@ impl<'a> Page<'a> {
                 &megabytes,
                 |settings, size| settings.total_megabytes = size,
             ));
+        let is_in_memory = settings.memory_only;
+        page = page.push(
+            column![
+                switch(
+                    &self.look,
+                    t("history_memory"),
+                    t("history_memory_desc"),
+                    is_in_memory,
+                    Some(Message::Edit(Edit::MemoryOnly(!is_in_memory)))
+                ),
+                self.say(t("history_memory_old")),
+            ]
+            .spacing(3),
+        );
         if let Some(space) = &app.page.space {
+            let is_in_memory = match app.status() {
+                Some(status) => status.has_history_in_memory,
+                None => is_in_memory,
+            };
             page = page.push(self.say(t_with(
-                "history_space",
+                if is_in_memory {
+                    "history_space_in_memory"
+                } else {
+                    "history_space"
+                },
                 &[
                     ("history", &wording::size(space.history)),
                     ("pins", &wording::size(space.pins)),
@@ -422,11 +463,16 @@ impl<'a> Page<'a> {
             "privacy_skip_desc"
         };
 
+        let forget = self.setting(
+            "privacy_forget",
+            "privacy_forget_desc",
+            outline(look, t("forget_choose"), Some(Message::AskToForget)),
+        );
         let loose = app.deck.loose();
         let clear: Element<'a, Message> = if app.page.clears {
             self.question(
-                cards_words("privacy_clear_sure", loose),
-                &cards_words("delete_cards", loose),
+                wording::cards("privacy_clear_sure", loose),
+                &wording::cards("delete_cards", loose),
                 Edit::AcceptClear,
                 Edit::RefuseClear,
             )
@@ -455,6 +501,8 @@ impl<'a> Page<'a> {
             )
             .push(self.setting_with("privacy_pause", pause_words, pause))
             .push(self.setting("privacy_skip", skip_words, skip))
+            .push(self.programs())
+            .push(forget)
             .push(clear)
             .push(paragraph(
                 "step_secrets",
@@ -476,6 +524,67 @@ impl<'a> Page<'a> {
                 "privacy_disk",
                 t_with("privacy_disk_desc", &[("name", NAME)]),
             ))
+            .into()
+    }
+
+    /// The programs whose copies are not read, then those that can be added: the
+    /// installed password managers, and whatever has a window now.
+    fn programs(&self) -> Element<'a, Message> {
+        let look = &self.look;
+        let nothing = Programs::default();
+        let programs = self.app.page.programs.as_ref();
+        let is_unknown = programs.is_some_and(|programs| !programs.are_known);
+        let programs = programs.unwrap_or(&nothing);
+        let list = &self.app.prefs.history.never_kept;
+        let known = || {
+            let sources = programs.listed.iter().chain(&programs.suggested);
+            sources.chain(&programs.open)
+        };
+        let chosen = list.iter().map(|class| {
+            let source = known().find(|source| source.class == *class);
+            let name = source.map_or(class.as_str(), |source| &source.name);
+            removable(look, name, Message::Edit(Edit::Include(class.clone()))).into()
+        });
+        let is_listed = |source: &&Source| {
+            let class = source.class.to_lowercase();
+            list.iter().any(|listed| listed.to_lowercase() == class)
+        };
+        let add = |lead: &str, sources: Vec<&Source>| {
+            let buttons = sources.iter().map(|source| {
+                let add = Message::Edit(Edit::Exclude(source.class.clone()));
+                outline(look, &source.name, Some(add)).into()
+            });
+            (!sources.is_empty()).then(|| {
+                let lead = container(self.say(t(lead))).center_y(look.px(28.0));
+                let all = std::iter::once(lead.into()).chain(buttons);
+                Row::with_children(all)
+                    .spacing(8)
+                    .wrap()
+                    .vertical_spacing(8)
+            })
+        };
+        let free = |source: &&Source| !is_listed(source);
+        let suggested: Vec<_> = programs.suggested.iter().filter(free).collect();
+        let mut open: Vec<_> = programs.open.iter().filter(free).collect();
+        open.retain(|source| !suggested.iter().any(|it| it.class == source.class));
+
+        let about = column![
+            self.title(t("privacy_programs")),
+            self.say(t("privacy_programs_desc")),
+        ];
+        let mut content = column![about.spacing(3)].spacing(8);
+        if is_unknown {
+            content = content.push(self.warn(t("privacy_programs_unknown")));
+        }
+        content
+            .push((!list.is_empty()).then(|| {
+                Row::with_children(chosen)
+                    .spacing(8)
+                    .wrap()
+                    .vertical_spacing(8)
+            }))
+            .push(add("programs_installed", suggested))
+            .push(add("programs_open", open))
             .into()
     }
 
@@ -563,14 +672,5 @@ impl<'a> Page<'a> {
                 .spacing(8),
             )
             .into()
-    }
-}
-
-/// "1 card" or "12 cards", in a sentence.
-fn cards_words(key: &str, cards: usize) -> String {
-    if cards == 1 {
-        t(&format!("{key}_one")).to_string()
-    } else {
-        t_with(key, &[("count", &cards.to_string())])
     }
 }

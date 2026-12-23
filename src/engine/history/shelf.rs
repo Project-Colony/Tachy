@@ -9,7 +9,7 @@ use super::schema::{self, Age, is_sound, number};
 use super::{Arrival, Result, StorageProblem};
 use crate::engine::card::{Card, CardId, Content, Draft};
 use crate::engine::places::create_private_file;
-use crate::engine::settings::Limits;
+use crate::engine::settings::{Limits, Lives};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params};
 use std::collections::BTreeSet;
 use std::fs;
@@ -105,7 +105,7 @@ impl Shelf {
         if schema::age(&database)? == Age::New {
             schema::start(&database)?;
         }
-        Self::of(database, file, Age::Current)
+        Self::of(database, file, Age::CURRENT)
     }
 
     /// Opens a file that exists, to read it. The connection can write all the
@@ -117,6 +117,13 @@ impl Shelf {
             Age::New => Ok(None),
             age => Self::of(database, file, age).map(Some),
         }
+    }
+
+    /// One without cards, which is no file.
+    pub fn nothing() -> Result<Self> {
+        let database = Connection::open_in_memory()?;
+        schema::start(&database)?;
+        Self::of(database, Path::new(""), Age::CURRENT)
     }
 
     fn of(database: Connection, file: &Path, age: Age) -> Result<Self> {
@@ -162,9 +169,9 @@ impl Shelf {
         number(&self.database, query)
     }
 
-    /// The highest identifier or rank in use.
+    /// The highest identifier, rank or place in use.
     pub fn last_number(&self) -> Result<i64> {
-        self.number("SELECT COALESCE(MAX(MAX(id), MAX(rank)), 0) FROM cards")
+        self.number("SELECT COALESCE(MAX(MAX(id, rank, COALESCE(place, 0))), 0) FROM cards")
     }
 
     pub fn count(&self) -> Result<usize> {
@@ -175,22 +182,29 @@ impl Shelf {
         Ok(self.number("SELECT COALESCE(SUM(bytes), 0) FROM seen")? as u64)
     }
 
-    /// When the next card has to go, if they live for this many seconds.
-    pub fn next_expiry(&self, seconds: i64) -> Result<Option<i64>> {
-        Ok(self.database.query_row(
-            "SELECT MIN(MIN(copied_at) + ?1, COALESCE(MIN(hidden_at) + ?2, MIN(copied_at) + ?1))
-             FROM cards",
-            [seconds, HIDDEN],
-            |row| row.get(0),
-        )?)
+    /// When the next card has to go, with these lives.
+    pub fn next_expiry(&self, lives: &Lives) -> Result<Option<i64>> {
+        let life = life(lives);
+        let query = format!(
+            "SELECT MIN(MIN(copied_at + {life}, COALESCE(hidden_at + {HIDDEN}, copied_at + {life})))
+             FROM cards"
+        );
+        Ok(self.database.query_row(&query, [], |row| row.get(0))?)
+    }
+
+    /// When the next hidden card is erased.
+    pub fn next_erasure(&self) -> Result<Option<i64>> {
+        let query = format!("SELECT MIN(hidden_at) + {HIDDEN} FROM cards");
+        Ok(self.database.query_row(&query, [], |row| row.get(0))?)
     }
 
     /// The cards, each with its rank. One that cannot be understood is left out,
     /// and does not hide the others.
     pub fn ranked_cards(&self, pinned: bool) -> Result<Vec<(i64, Card)>> {
-        let mut query = self
-            .database
-            .prepare("SELECT rank, id, copied_at, bytes, source, face, page FROM seen")?;
+        let mut query = self.database.prepare(
+            "SELECT rank, id, copied_at, bytes, source, face, page, name, COALESCE(place, rank)
+             FROM seen",
+        )?;
         let mut rows = query.query([])?;
         let mut cards = Vec::new();
         while let Some(row) = rows.next()? {
@@ -331,11 +345,9 @@ impl Shelf {
     /// Hides a card, which [`Self::clean`] erases a little later, or shows it
     /// again. `false` when there is nothing to change.
     pub fn hide(&mut self, card: CardId, at: Option<i64>) -> Result<bool> {
-        let changed = self.database.execute(
-            "UPDATE cards SET hidden_at = ?2 WHERE id = ?1 AND (hidden_at IS NULL) = (?2 IS NOT NULL)",
-            params![card.0, at],
-        )?;
-        Ok(changed > 0)
+        let change = "UPDATE cards SET hidden_at = ?2
+                      WHERE id = ?1 AND (hidden_at IS NULL) = (?2 IS NOT NULL)";
+        self.deleting(|cards| Ok(cards.execute(change, params![card.0, at])?))
     }
 
     /// Erases what is hidden, without waiting.
@@ -343,6 +355,85 @@ impl Shelf {
         let hidden = "DELETE FROM cards WHERE hidden_at IS NOT NULL";
         self.deleting(|cards| Ok(cards.execute(hidden, [])?))?;
         Ok(())
+    }
+
+    /// The same for what was hidden long enough ago.
+    pub fn erase_what_was_hidden(&mut self, now: i64) -> Result<()> {
+        self.deleting(|cards| Ok(delete_hidden(cards, now)?))?;
+        Ok(())
+    }
+
+    /// Deletes every card that was copied, or taken, since that time. How many
+    /// were there to see.
+    pub fn forget(&mut self, since: i64) -> Result<usize> {
+        let seen = "SELECT COUNT(*) FROM seen WHERE copied_at >= ?1";
+        let count = self
+            .database
+            .query_row(seen, [since], |row| row.get::<_, i64>(0))?;
+        let forgotten = "DELETE FROM cards WHERE copied_at >= ?1";
+        self.deleting(|cards| Ok(cards.execute(forgotten, [since])?))?;
+        Ok(count as usize)
+    }
+
+    /// `false` when the card is not here.
+    pub fn set_name(&mut self, card: CardId, name: Option<&str>) -> Result<bool> {
+        let change = "UPDATE cards SET name = ?2 WHERE id = ?1 AND hidden_at IS NULL";
+        Ok(self.database.execute(change, params![card.0, name])? > 0)
+    }
+
+    pub fn set_place(&mut self, card: CardId, place: i64) -> Result<()> {
+        let change = "UPDATE cards SET place = ?2 WHERE id = ?1";
+        self.database.execute(change, [card.0, place])?;
+        Ok(())
+    }
+
+    /// Gives a place to the cards that were pinned before they had one, in the
+    /// order in which they were copied.
+    pub fn set_places(&mut self) -> Result<()> {
+        let change = "UPDATE cards SET place = rank WHERE place IS NULL";
+        self.database.execute(change, [])?;
+        Ok(())
+    }
+
+    /// Each of the two takes the place of the other. `false` when one is not
+    /// here.
+    pub fn swap(&mut self, one: CardId, other: CardId) -> Result<bool> {
+        let change = self.database.transaction()?;
+        let place = |card: CardId| {
+            let query = "SELECT place FROM seen WHERE id = ?1";
+            let place = change.query_row(query, [card.0], |row| row.get::<_, i64>(0));
+            place.optional()
+        };
+        let (Some(first), Some(second)) = (place(one)?, place(other)?) else {
+            return Ok(false);
+        };
+        let set = "UPDATE cards SET place = ?2 WHERE id = ?1";
+        change.execute(set, [one.0, second])?;
+        change.execute(set, [other.0, first])?;
+        change.commit()?;
+        Ok(true)
+    }
+
+    /// Writes all of it in another file, which is on the disk and complete when
+    /// this ends well.
+    pub fn write_to(&self, file: &Path) -> Result<()> {
+        schema::remove(file)?;
+        schema::keep(&self.database, file)?;
+        let count = "SELECT COUNT(*) FROM cards";
+        let copy = connect(file)?;
+        if !is_sound(&copy)? || number(&copy, count)? != self.number(count)? {
+            return Err(StorageProblem::Other(
+                "the copy of the history is not whole".into(),
+            ));
+        }
+        drop(copy);
+        fs::File::open(file)?.sync_all()?;
+        Ok(())
+    }
+
+    /// Whether every card can still be read.
+    pub fn is_whole(&self) -> bool {
+        is_sound(&self.database).unwrap_or(false)
     }
 
     /// Moves a card to the other file: written there first, so that a sudden
@@ -363,14 +454,11 @@ impl Shelf {
 
     /// `false` when its content is not here.
     fn copy_to(&self, other: &mut Self, card: CardId, copied_at: Option<i64>) -> Result<bool> {
-        let of_card = match self.age {
-            Age::First => "id, rank, copied_at, bytes, source, face, NULL, 0, NULL",
-            _ => "id, rank, copied_at, bytes, source, face, hidden_at, taken, page",
-        };
+        let of_card = self.age.columns();
         let change = other.database.transaction()?;
         let mut has_content = false;
         for (table, key, columns) in [
-            ("cards", "id", of_card),
+            ("cards", "id", of_card.as_str()),
             ("contents", "card", "card, mime_type, bytes"),
             ("thumbnails", "card", "card, bytes"),
         ] {
@@ -509,10 +597,11 @@ fn delete_over(change: &Connection, limits: &Limits, now: i64) -> rusqlite::Resu
         "UPDATE cards SET copied_at = ?1 WHERE copied_at > ?1 + 3600",
         [now],
     )?;
+    let hidden = delete_hidden(change, now)?;
+    let life = life(&limits.lives);
     let expired = change.execute(
-        // Hidden after now: the clock was set back since.
-        "DELETE FROM cards WHERE copied_at <= ?1 OR hidden_at <= ?2 OR hidden_at > ?3",
-        [now - limits.seconds, now - HIDDEN, now],
+        &format!("DELETE FROM cards WHERE copied_at + {life} <= ?1"),
+        [now],
     )?;
     let over = change.execute(
         "DELETE FROM cards WHERE id IN (
@@ -523,7 +612,27 @@ fn delete_over(change: &Connection, limits: &Limits, now: i64) -> rusqlite::Resu
          )",
         [limits.items, limits.total_bytes],
     )?;
-    Ok(expired + over)
+    Ok(hidden + expired + over)
+}
+
+/// One that was hidden after now goes too: the clock was set back since.
+fn delete_hidden(cards: &Connection, now: i64) -> rusqlite::Result<usize> {
+    let hidden = "DELETE FROM cards WHERE hidden_at <= ?1 OR hidden_at > ?2";
+    cards.execute(hidden, [now - HIDDEN, now])
+}
+
+/// The life of a card in seconds, by its kind, as SQL. A face that cannot be read
+/// is one of a text.
+fn life(lives: &Lives) -> String {
+    let Lives {
+        texts,
+        pictures,
+        files,
+    } = lives;
+    format!(
+        "CASE CASE WHEN json_valid(face) THEN face ->> '$.kind' END
+         WHEN 'picture' THEN {pictures} WHEN 'files' THEN {files} ELSE {texts} END"
+    )
 }
 
 fn json(value: &impl serde::Serialize) -> Result<String> {
@@ -547,6 +656,8 @@ fn card(row: &Row<'_>, pinned: bool) -> rusqlite::Result<(i64, Card)> {
         id: CardId(row.get(1)?),
         copied_at: row.get(2)?,
         pinned,
+        place: row.get(8)?,
+        name: row.get(7)?,
         bytes: row.get::<_, i64>(3)? as u64,
         source: source
             .map(|source| serde_json::from_str(&source))

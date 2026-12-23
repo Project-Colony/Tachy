@@ -1,15 +1,17 @@
 //! What the hand does with the keyboard, the pointer and the answers of the
 //! daemon. The tasks go to a daemon of the test, or nowhere.
 
+mod keeping;
+
 use super::demo::{self, OVERLAY, app, id, opening, refused_copy, with, with_globals};
 use super::driver::Driver;
 use super::{App, Edit, HISTORY, Message, Tone, Turn, Wanted};
-use crate::engine::Places;
 use crate::engine::StorageProblem;
-use crate::engine::control::{Became, LastCopy, NotKept, Refusal, Request, Status, TakenBack};
+use crate::engine::control::{Became, HiddenCard, LastCopy, NotKept, Refusal, Request, Status};
 use crate::engine::history;
 use crate::engine::search::Words;
 use crate::engine::service::State as Service;
+use crate::engine::{Card, Places};
 use crate::i18n::t;
 use crate::preferences;
 use crate::preferences::tests::Folder;
@@ -26,6 +28,15 @@ fn on_screen(app: App) -> Driver {
     let mut driver = Driver::new(app, 1160.0, 560.0);
     driver.wait(0.05);
     driver
+}
+
+/// Every kind of card in the order of the copies: none is pinned.
+fn full_hand() -> Vec<Card> {
+    let loose = |card| Card {
+        pinned: false,
+        ..card
+    };
+    demo::full_hand().into_iter().map(loose).collect()
 }
 
 fn raised(driver: &Driver) -> i64 {
@@ -70,7 +81,7 @@ fn the_hand_opens_on_the_card_before_the_one_a_paste_gives() {
 #[test]
 fn keys_move_in_the_hand_and_stop_at_its_ends() {
     with_globals(|| {
-        let mut driver = on_screen(app(demo::full_hand()));
+        let mut driver = on_screen(app(full_hand()));
         for (key, code, expected) in [
             (Named::ArrowRight, Code::ArrowRight, 3),
             (Named::PageDown, Code::PageDown, 8),
@@ -136,6 +147,11 @@ fn a_pinned_card_is_deleted_the_second_time_only() {
         let mut cards = demo::hand();
         cards[1].pinned = true;
         let mut driver = on_screen(app(cards));
+        // From the last copy to the pinned card on its left.
+        assert_eq!(raised(&driver), 3);
+        driver.named(Named::Home, Code::Home);
+        assert_eq!(raised(&driver), 1);
+        driver.named(Named::ArrowLeft, Code::ArrowLeft);
         let delete = |driver: &mut Driver| {
             driver.press(Key::Named(Named::Delete), Code::Delete, Modifiers::SHIFT);
         };
@@ -374,7 +390,7 @@ fn a_copy_without_a_card_leaves_its_reason_in_the_first_place() {
         assert_eq!(reading(5).unwrap().0, t("absent_reading"));
 
         // Its card was hidden: the first card is not the one that goes.
-        let taken_back = Some(TakenBack {
+        let taken_back = Some(HiddenCard {
             card: id(9),
             until: history::now() + 8,
         });
@@ -454,7 +470,7 @@ fn the_line_says_what_goes_on_and_offers_what_can_be_done() {
         assert!(soon.words.contains("encore 8 min"), "{}", soon.words);
 
         let taken_back = || Status {
-            taken_back: Some(TakenBack {
+            taken_back: Some(HiddenCard {
                 card: id(9),
                 until: history::now() + 8,
             }),
@@ -748,7 +764,12 @@ fn the_page_opens_on_general_and_closes_with_its_questions() {
             ],
         );
         let lowered = app.page.lowered.clone().unwrap();
-        assert_eq!(lowered.cards, 2, "the two that are older than an hour");
+        assert_eq!(lowered.cards, 1, "the only text older than an hour");
+        let mut files = app.prefs.history.clone();
+        (files.hours, files.file_hours) = (24, 1);
+        let asked = Message::Edit(Edit::Limits(files));
+        app = with(app, [asked]);
+        assert_eq!(app.page.lowered.clone().unwrap().cards, 1, "and one list");
         assert_eq!(app.prefs.history.hours, 24, "it waits for a yes");
         app = with(
             app,
@@ -931,7 +952,7 @@ fn seen_from_close(driver: &Driver) -> Option<i64> {
 #[test]
 fn a_card_comes_closer_and_the_arrows_go_on_from_there() {
     with_globals(|| {
-        let mut driver = on_screen(app(demo::full_hand()));
+        let mut driver = on_screen(app(full_hand()));
         let low = driver.app.height();
         driver.named(Named::ArrowUp, Code::ArrowUp);
         assert_eq!(seen_from_close(&driver), Some(2));
@@ -958,7 +979,7 @@ fn a_card_comes_closer_and_the_arrows_go_on_from_there() {
 #[test]
 fn escape_puts_back_then_ends_the_search_then_closes() {
     with_globals(|| {
-        let cards = demo::full_hand();
+        let cards = full_hand();
         let indexed = Message::Indexed(Ok(demo::index_of(&cards)));
         let mut driver = on_screen(with(app(cards), [indexed]));
         driver.write("fourmi");
@@ -980,7 +1001,7 @@ fn escape_puts_back_then_ends_the_search_then_closes() {
 #[test]
 fn what_is_seen_from_close_follows_the_search() {
     with_globals(|| {
-        let cards = demo::full_hand();
+        let cards = full_hand();
         let indexed = Message::Indexed(Ok(demo::index_of(&cards)));
         let mut driver = on_screen(with(app(cards), [indexed]));
         driver.named(Named::ArrowUp, Code::ArrowUp);
@@ -1017,7 +1038,7 @@ fn a_right_click_brings_closer_and_puts_back() {
 #[test]
 fn a_long_text_and_a_tall_picture_have_the_keys_that_scroll() {
     with_globals(|| {
-        let mut driver = on_screen(app(demo::full_hand()));
+        let mut driver = on_screen(app(full_hand()));
         let _ = driver.app.go_to(6);
         driver.named(Named::ArrowUp, Code::ArrowUp);
         read_whole(&mut driver);
@@ -1049,7 +1070,7 @@ fn a_long_text_and_a_tall_picture_have_the_keys_that_scroll() {
 
 /// Opens the editor on a text of the hand.
 fn editing() -> Driver {
-    let mut driver = on_screen(app(demo::full_hand()));
+    let mut driver = on_screen(app(full_hand()));
     let _ = driver.app.go_to(5);
     driver.press(Key::Character("e".into()), Code::KeyE, Modifiers::COMMAND);
     assert!(!driver.app.is_editing(), "the text is not there yet");
@@ -1265,11 +1286,11 @@ fn a_card_that_goes_while_it_is_edited_leaves_its_place() {
     with_globals(|| {
         let mut driver = editing();
         driver.write("precious ");
-        let mut cards = demo::full_hand();
+        let mut cards = full_hand();
         cards.remove(5);
         let _ = driver.app.update(Message::Read(Ok(Some(cards))));
         assert!(written(&driver).starts_with("precious "));
-        // The next card, which is pinned, does not show through.
+        // The next card does not show through.
         let (leaves, chosen) = driver.app.leaves(history::now());
         assert_eq!(leaves[chosen].pinned, None);
         assert_eq!(leaves[chosen].long_note, t("refusal_no_card"));
@@ -1278,7 +1299,7 @@ fn a_card_that_goes_while_it_is_edited_leaves_its_place() {
         driver.named(Named::Escape, Code::Escape);
         assert_eq!((raised(&driver), seen_from_close(&driver)), (7, Some(7)));
         let (leaves, chosen) = driver.app.leaves(history::now());
-        assert_eq!(leaves[chosen].pinned, Some(true));
+        assert_eq!(leaves[chosen].pinned, Some(false));
     });
 }
 
@@ -1321,7 +1342,7 @@ fn a_search_without_result_says_when_it_did_not_read_everything() {
 #[test]
 fn what_is_written_before_the_editor_is_there_goes_into_it() {
     with_globals(|| {
-        let mut driver = on_screen(app(demo::full_hand()));
+        let mut driver = on_screen(app(full_hand()));
         let _ = driver.app.go_to(5);
         driver.press(Key::Character("e".into()), Code::KeyE, Modifiers::COMMAND);
         driver.write("ab");
@@ -1363,7 +1384,7 @@ fn the_editor_closes_only_once_the_new_card_is_there() {
 
         let _ = driver.app.update(made(&text));
         assert!(!driver.app.is_editing());
-        let mut cards = demo::full_hand();
+        let mut cards = full_hand();
         cards.insert(0, demo::text(99, "x"));
         let _ = driver.app.update(Message::Read(Ok(Some(cards))));
         assert_eq!((raised(&driver), seen_from_close(&driver)), (99, Some(99)));
@@ -1436,7 +1457,7 @@ fn a_page_opens_once_the_hand_is_gone() {
         let open = |driver: &mut Driver| {
             driver.press(Key::Character("o".into()), Code::KeyO, Modifiers::COMMAND);
         };
-        let mut driver = on_screen(app(demo::full_hand()));
+        let mut driver = on_screen(app(full_hand()));
         open(&mut driver);
         assert_eq!(words(&driver.app), t("open_nothing"));
         assert!(!driver.app.is_leaving);
@@ -1451,7 +1472,7 @@ fn a_page_opens_once_the_hand_is_gone() {
         );
 
         // The whole address of a link is read first.
-        let mut driver = on_screen(app(demo::full_hand()));
+        let mut driver = on_screen(app(full_hand()));
         let _ = driver.app.go_to(8);
         open(&mut driver);
         assert!(!driver.app.is_leaving);
@@ -1512,7 +1533,7 @@ fn the_controls_of_a_close_card_never_overlap() {
                     for card in [0, 1, 3, 5, 8, 11, 15] {
                         let changes = [Change::FontSize(font), Change::TextSize(text)];
                         let changes = changes.map(|it| Message::Edit(Edit::Standard(it)));
-                        let mut hand = with(app(demo::full_hand()), changes);
+                        let mut hand = with(app(full_hand()), changes);
                         set_locale(locale);
                         hand.notice = None;
                         set_reduced_motion(true);

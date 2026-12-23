@@ -139,6 +139,35 @@ pub fn outline<'a, Message: Clone + 'a>(
     .padding(Padding::from([0.0, look.px(12.0)]))
 }
 
+/// Something on a list, which a click takes away.
+pub fn removable<'a, Message: Clone + 'a>(
+    look: &Look,
+    label: &str,
+    message: Message,
+) -> Press<'a, Message> {
+    let look = *look;
+    let fill = mix(look.ground, look.accent, 0.2);
+    let ink = look.on(fill);
+    let cross = text('\u{f00d}')
+        .size(look.size(10.0))
+        .font(icon_font())
+        .color(ink.muted);
+    let label = bold(&look, label, 12.0, ink.text).wrapping(text::Wrapping::None);
+    let content = row![label, cross]
+        .spacing(look.px(8.0))
+        .align_y(Vertical::Center);
+    Press::new(content, move |frame: &mut Frame, status: Status| {
+        let radius = frame.height() / 2.0;
+        fill_rounded(frame, 1.0, radius, mix(fill, look.error, strength(status)));
+        if status.focused {
+            draw_ring(frame, &look, radius);
+        }
+    })
+    .on_press(message)
+    .height(look.px(28.0))
+    .padding(Padding::from([0.0, look.px(12.0)]))
+}
+
 /// The margin of the name on each side, for its background.
 const NAME_SIDE: f32 = 7.0;
 
