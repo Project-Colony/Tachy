@@ -51,21 +51,58 @@ it too.
 
 | Key | What it does |
 |---|---|
-| Letters | search, without case or accents |
+| Letters | search, without case or accents. What is found is marked on the cards |
+| `/image`, `/link`, `/file`, `/colour`, `/pinned` | show one kind of card, alone or with other words. The French words work too: `/lien`, `/fichier`, `/couleur`, `/épinglée` |
 | Left, Right, wheel | raise the next card; Page Up and Page Down move by five |
 | Enter | put the raised card on the clipboard and close |
 | Shift+Enter | the same, then paste it in the window below (Hyprland only) |
 | 1 to 9 | take that card. The place of the key counts, so an AZERTY keyboard needs no Shift |
 | Alt+1 to Alt+9 | the same during a search |
 | Ctrl+F | write the next key in the search, even a digit |
+| Up, Down | bring the raised card closer, put it back. A right click does both |
+| Ctrl+E | edit a text |
+| Ctrl+S | save the card as a file |
+| Ctrl+O | open the link, or the page that the copy comes from |
 | Ctrl+P | pin the raised card, or unpin it |
 | Shift+Delete | delete it; a pinned card asks for the keys twice |
 | Ctrl+, | open Preferences, as a click on the program's name does |
-| Escape | end the search, then close |
+| Escape | put the card back, then end the search, then close |
 
 The hand opens on the second card, because the first one is what a paste gives
 already. It needs the `wlr-layer-shell` protocol to stand over the windows.
 Without it, the hand is an ordinary window.
+
+The search looks at the texts, the names of the files, the words of a link, the
+address of the page a copy comes from and the name of the program. All the words
+have to be there, in any order. The first Escape brings all the cards back around
+the one that was found, so that you see what you copied before and after it.
+
+### A card from close
+
+![A text seen from close, with its actions under it](assets/screenshots/close-text.png)
+
+Up makes the raised card grow to 70 % of the height of the screen. Left and Right
+then go from one card to the next.
+
+- A text is shown whole and scrolls with the wheel, Page Up, Page Down, Home and
+  End. It opens where the searched word is.
+- A picture is shown whole, or at one pixel for one. The wheel zooms, the pointer
+  drags. Ctrl with +, - and 0 does the same, and Ctrl with the arrows moves it.
+- Files are listed with their size. Those that are gone are crossed out.
+- A colour is written in five ways: hexadecimal, `rgb()`, `hsl()`, `oklch()` and
+  `Color::from_rgb8` of iced.
+- The page that a browser gave with the copy is named under it.
+
+Small changes make a new card, on the clipboard, and leave the first one as it
+is: a text on one line, without blanks at its ends, or quoted for a shell, a link
+without its tracking parameters (a fixed list, such as `utm_source` and
+`fbclid`), a colour in another notation. Editing does the same: Ctrl+Enter makes
+the card, and Escape asks once before it drops what you wrote. A click beside the
+hand asks nothing and makes the card. Undo and redo are there. A text over 1 MB
+can be read and not edited.
+
+Saving writes in a `Tachy` folder of your pictures or your documents, and never
+over a file that exists.
 
 On the first launch three cards come before the history. The first one starts the
 service, the second one copies the line that binds a key, for Hyprland, Sway or
@@ -86,6 +123,10 @@ Preferences can start it with the session through a systemd user service. A
 desktop that does not reach `graphical-session.target`, such as Hyprland without
 uwsm, needs a line in its own configuration instead, and Preferences show it.
 
+- On Hyprland a card names the window that had the keyboard when you copied. That
+  is a guess, so the card says "probably from". A picture offered under a single
+  type, as `wl-copy` does for a screenshot, names no program: the window behind
+  did not make it.
 - The same content copied twice is one card, moved to the front.
 - A copy that carries `x-kde-passwordManagerHint` is not read at all. KeePassXC
   sets this mark, and so do the private windows of Firefox. A program that does
@@ -236,17 +277,19 @@ How releases are built, signed and published:
 ## Privacy
 
 Tachy sends no telemetry, no analytics and no crash reports. It has no
-network code and connects to no server.
+network code and connects to no server. Ctrl+O gives an address to `xdg-open`, and
+your browser does the rest.
 
 | Data | Stored or sent | Where, and why |
 |---|---|---|
 | What you copy | stored on this computer | `history/history.db` in the data folder, until it passes the limits or you delete it |
 | Pinned cards | stored on this computer | `pins.db` in the data folder, until you delete them |
 | The program that had the keyboard when you copied | stored on this computer | with the card, on Hyprland only: its name and the class of its window, never its title |
-| The page of a browser | stored on this computer | with the card, when the browser gives it: its full address, and the words of a copied link. Tachy does not open it. The window does not show it yet, `tachy list --json --content` does |
+| The page of a browser | stored on this computer | with the card, when the browser gives it: its full address, and the words of a copied link. The card shows it from close, and your browser opens it when you press Ctrl+O |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
 | A pause, whether the shortcut is known, how long the last 20 openings took | stored on this computer | three small files named `paused`, `shortcut` and `openings` in the data folder |
 | Why the present copy must not be read | stored in memory | `$XDG_RUNTIME_DIR/tachy/left-out`, until the next copy: one word such as `"skipped"` |
+| A card that you save | stored on this computer | in the `Tachy` folder of your pictures or documents, until you delete it |
 | The service | stored on this computer | `~/.config/systemd/user/tachy.service`, written when you start it from Tachy and removed when you turn it off |
 | Logs | stored on this computer | `tachy.log` and `daemon.log` in the data folder: the version, then warnings and errors. What you copy is never written there. Each launch starts its file over |
 

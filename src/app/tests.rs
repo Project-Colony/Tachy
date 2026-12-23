@@ -103,24 +103,24 @@ fn letters_search_and_escape_gives_the_hand_back() {
         let indexed = Message::Indexed(Ok(demo::index(&texts)));
         let mut driver = on_screen(with(app(demo::hand()), [indexed]));
         driver.write("GIT");
-        assert_eq!(driver.app.deck.query(), "GIT");
+        assert_eq!(driver.app.deck.typed(), "GIT");
         assert_eq!(raised(&driver), 3);
         driver.named(Named::Backspace, Code::Backspace);
-        assert_eq!(driver.app.deck.query(), "GI");
+        assert_eq!(driver.app.deck.typed(), "GI");
         // A digit that is typed during a search belongs to it.
         driver.press(Key::Character("&".into()), Code::Digit1, Modifiers::empty());
-        assert_eq!(driver.app.deck.query(), "GI&");
+        assert_eq!(driver.app.deck.typed(), "GI&");
         assert!(driver.app.deck.chosen_card().is_none());
         driver.press(
             Key::Named(Named::Backspace),
             Code::Backspace,
             Modifiers::COMMAND,
         );
-        assert_eq!(driver.app.deck.query(), "");
+        assert_eq!(driver.app.deck.typed(), "");
 
         driver.write("xion");
         driver.named(Named::Escape, Code::Escape);
-        assert_eq!(driver.app.deck.query(), "");
+        assert_eq!(driver.app.deck.typed(), "");
         assert_eq!(raised(&driver), 5, "the card that was found stays raised");
         assert!(!driver.app.is_leaving);
         driver.named(Named::Escape, Code::Escape);
@@ -212,14 +212,14 @@ fn a_card_taken_while_the_service_is_stopped_starts_it_first() {
         };
         let app = take(with(app(demo::hand()), stopped));
         assert_eq!(app.turn, Some(Turn::On));
-        assert_eq!(app.wanted, Some(Wanted::Card(id(3))));
+        assert_eq!(app.wanted, Some(Wanted::Request(Request::Take(id(3)))));
         assert_eq!(words(&app), t("step_starting"));
 
         // It cannot start: the reason shows, and nothing is asked again.
         let failed = Message::Service(Err("La raison.".into()));
         let app = with(app, [failed]);
         assert_eq!(words(&app), "La raison.");
-        assert_eq!((app.wanted, app.turn), (None, None));
+        assert_eq!((&app.wanted, app.turn), (&None, None));
 
         // Something else was done while it started.
         let mut driver = on_screen(take(app));
@@ -241,11 +241,11 @@ fn a_card_taken_while_the_daemon_changes_is_taken_from_the_new_one() {
         driver.press(Key::Named(Named::Enter), Code::Enter, Modifiers::SHIFT);
         let gone = Message::Heard(Err(Refusal::NotRunning));
         let mut app = with(driver.app, [gone]);
-        assert_eq!(app.wanted, Some(Wanted::Card(id(2))));
+        assert_eq!(app.wanted, Some(Wanted::Request(Request::Take(id(2)))));
         assert_eq!(words(&app), t("state_restarting"));
         assert_eq!(absent(&app), None, "nothing is wrong");
         app = with(app, [Message::Service(Ok(Service::Active))]);
-        assert_eq!((app.wanted, app.turn), (None, None));
+        assert_eq!((&app.wanted, app.turn), (&None, None));
         let taken = Message::Answered(Request::Take(id(2)), Ok(current(Status::default())));
         app = with(app, [taken]);
         assert!(app.is_leaving);
@@ -602,7 +602,7 @@ fn the_first_steps_stay_beside_the_first_copy() {
 
         // Letters have nothing to search in yet.
         driver.write("a");
-        assert_eq!(driver.app.deck.query(), "");
+        assert_eq!(driver.app.deck.typed(), "");
         driver.named(Named::Enter, Code::Enter);
         assert_eq!(driver.app.copied, Some(driver.app.toggle_line()));
 
@@ -884,4 +884,410 @@ mod with_a_daemon {
             }
         });
     }
+}
+
+/// What the threads read of the raised card, which no test starts.
+fn read_whole(driver: &mut Driver) {
+    let Some(card) = driver.app.raised_card().cloned() else {
+        return;
+    };
+    let content = demo::whole(&card);
+    let _ = driver
+        .app
+        .update(Message::Opened(card.id, Ok(Some(content))));
+    driver.wait(0.05);
+    driver.draw_picture();
+}
+
+fn seen_from_close(driver: &Driver) -> Option<i64> {
+    let open = driver.app.close_up.as_ref()?;
+    Some(open.card.id.number())
+}
+
+#[test]
+fn a_card_comes_closer_and_the_arrows_go_on_from_there() {
+    with_globals(|| {
+        let mut driver = on_screen(app(demo::full_hand()));
+        let low = driver.app.height();
+        driver.named(Named::ArrowUp, Code::ArrowUp);
+        assert_eq!(seen_from_close(&driver), Some(2));
+        // The band has its new height before anything moves.
+        assert!(driver.app.height() > low + 100);
+        read_whole(&mut driver);
+        driver.named(Named::ArrowRight, Code::ArrowRight);
+        assert_eq!(seen_from_close(&driver), Some(3));
+        read_whole(&mut driver);
+        driver.named(Named::ArrowUp, Code::ArrowUp);
+        assert_eq!(seen_from_close(&driver), Some(3));
+
+        let high = driver.app.height();
+        driver.named(Named::ArrowDown, Code::ArrowDown);
+        assert_eq!(seen_from_close(&driver), None);
+        assert_eq!(raised(&driver), 3);
+        assert_eq!(driver.app.height(), high, "until the card is back");
+        driver.wait(0.05);
+        assert_eq!(driver.app.height(), low);
+        assert!(!driver.app.is_leaving);
+    });
+}
+
+#[test]
+fn escape_puts_back_then_ends_the_search_then_closes() {
+    with_globals(|| {
+        let cards = demo::full_hand();
+        let indexed = Message::Indexed(Ok(demo::index_of(&cards)));
+        let mut driver = on_screen(with(app(cards), [indexed]));
+        driver.write("fourmi");
+        driver.named(Named::ArrowUp, Code::ArrowUp);
+        read_whole(&mut driver);
+        assert_eq!(seen_from_close(&driver), Some(7));
+        let escape = |driver: &mut Driver| driver.named(Named::Escape, Code::Escape);
+        escape(&mut driver);
+        assert_eq!(seen_from_close(&driver), None);
+        assert_eq!(driver.app.deck.typed(), "fourmi");
+        escape(&mut driver);
+        assert_eq!((driver.app.deck.typed(), raised(&driver)), ("", 7));
+        assert!(!driver.app.is_leaving);
+        escape(&mut driver);
+        assert!(driver.app.is_leaving);
+    });
+}
+
+#[test]
+fn what_is_seen_from_close_follows_the_search() {
+    with_globals(|| {
+        let cards = demo::full_hand();
+        let indexed = Message::Indexed(Ok(demo::index_of(&cards)));
+        let mut driver = on_screen(with(app(cards), [indexed]));
+        driver.named(Named::ArrowUp, Code::ArrowUp);
+        driver.write("fourmi");
+        assert_eq!(seen_from_close(&driver), Some(7));
+        // The answer for the first one comes late.
+        let late = demo::whole(&demo::hand()[0]);
+        let _ = driver.app.update(Message::Opened(id(2), Ok(Some(late))));
+        let open = driver.app.close_up.as_ref().unwrap();
+        assert!(matches!(open.view, super::close_up::View::Coming));
+        driver.write(" introuvable");
+        assert_eq!(seen_from_close(&driver), None);
+        driver.wait(0.05);
+        assert!(!driver.app.is_high);
+    });
+}
+
+#[test]
+fn a_right_click_brings_closer_and_puts_back() {
+    with_globals(|| {
+        let mut driver = on_screen(app(demo::hand()));
+        driver.right_click(620.0, 420.0);
+        assert_eq!(seen_from_close(&driver), Some(3));
+        read_whole(&mut driver);
+        // A click in what is shown takes nothing, the button does.
+        driver.click(620.0, 250.0);
+        assert_eq!(driver.app.wanted, None);
+        assert!(!driver.app.is_renewed, "nothing was asked for");
+        driver.right_click(620.0, 250.0);
+        assert_eq!(seen_from_close(&driver), None);
+    });
+}
+
+#[test]
+fn a_long_text_and_a_tall_picture_have_the_keys_that_scroll() {
+    with_globals(|| {
+        let mut driver = on_screen(app(demo::full_hand()));
+        let _ = driver.app.go_to(6);
+        driver.named(Named::ArrowUp, Code::ArrowUp);
+        read_whole(&mut driver);
+        let before = driver.picture(1.0).1;
+        driver.named(Named::PageDown, Code::PageDown);
+        assert_eq!(seen_from_close(&driver), Some(7), "the same card");
+        assert_ne!(driver.picture(1.0).1, before, "further in its text");
+        driver.named(Named::Home, Code::Home);
+        assert_eq!(driver.picture(1.0).1, before);
+
+        let _ = driver.app.go_to(11);
+        read_whole(&mut driver);
+        let place = |driver: &mut Driver| driver.app.picture().unwrap().place();
+        let top = place(&mut driver);
+        driver.named(Named::PageDown, Code::PageDown);
+        assert!(place(&mut driver).y < top.y);
+        driver.named(Named::End, Code::End);
+        driver.named(Named::Home, Code::Home);
+        assert_eq!(place(&mut driver), top);
+        assert_eq!(seen_from_close(&driver), Some(12));
+
+        // With nothing to scroll, they go from card to card as before.
+        let _ = driver.app.go_to(0);
+        read_whole(&mut driver);
+        driver.named(Named::PageDown, Code::PageDown);
+        assert_eq!(seen_from_close(&driver), Some(6));
+    });
+}
+
+/// Opens the editor on a text of the hand.
+fn editing() -> Driver {
+    let mut driver = on_screen(app(demo::full_hand()));
+    let _ = driver.app.go_to(5);
+    driver.press(Key::Character("e".into()), Code::KeyE, Modifiers::COMMAND);
+    assert!(!driver.app.is_editing(), "the text is not there yet");
+    read_whole(&mut driver);
+    assert!(driver.app.is_editing());
+    driver.focus(super::close_up::EDITOR);
+    driver
+}
+
+fn written(driver: &Driver) -> &str {
+    let open = driver.app.close_up.as_ref().unwrap();
+    open.draft.as_ref().unwrap().text()
+}
+
+#[test]
+fn a_text_is_changed_and_nothing_is_lost_without_a_question() {
+    with_globals(|| {
+        let mut driver = editing();
+        let start = written(&driver).to_string();
+        // Letters and digits go to the text, and not to the search or the cards.
+        driver.write("1é ");
+        assert_eq!(written(&driver), format!("1é {start}"));
+        assert_eq!(driver.app.deck.typed(), "");
+        driver.press(Key::Character("z".into()), Code::KeyW, Modifiers::COMMAND);
+        assert_eq!(written(&driver), start);
+        driver.press(Key::Character("y".into()), Code::KeyY, Modifiers::COMMAND);
+        assert_eq!(written(&driver), format!("1é {start}"));
+
+        let escape = |driver: &mut Driver| driver.named(Named::Escape, Code::Escape);
+        escape(&mut driver);
+        assert_eq!(words(&driver.app), t("edit_leaves"));
+        assert!(driver.app.is_editing());
+        // Writing on takes the question away.
+        driver.write("x");
+        assert_eq!(words(&driver.app), t("hint_edit"));
+        escape(&mut driver);
+        assert!(driver.app.is_editing(), "asked again");
+        escape(&mut driver);
+        assert!(!driver.app.is_editing());
+        assert_eq!(seen_from_close(&driver), Some(6), "the card is still there");
+
+        // Nothing was written: nothing to ask.
+        let mut driver = editing();
+        escape(&mut driver);
+        assert!(!driver.app.is_editing());
+        // A click on another card would lose the text too.
+        let mut driver = editing();
+        driver.write("x");
+        driver.click(20.0, 480.0);
+        assert_eq!(words(&driver.app), t("edit_leaves"));
+        assert!(driver.app.is_editing());
+    });
+}
+
+#[test]
+fn the_editor_closes_only_once_the_new_card_is_there() {
+    with_globals(|| {
+        let mut driver = editing();
+        driver.write("x");
+        let text = written(&driver).to_string();
+        driver.press(Key::Named(Named::Enter), Code::Enter, Modifiers::COMMAND);
+        assert!(driver.app.is_editing());
+        let refused = Message::Answered(
+            Request::Make(text.clone()),
+            Err(Refusal::Storage(StorageProblem::DiskFull)),
+        );
+        let _ = driver.app.update(refused);
+        assert_eq!(written(&driver), text, "it is still to be kept");
+        assert_eq!(words(&driver.app), t("storage_disk_full"));
+
+        // The service is stopped: it starts, then it is asked again.
+        let stopped = Message::Answered(Request::Make(text.clone()), Err(Refusal::NotRunning));
+        let _ = driver.app.update(stopped);
+        let asked = Some(Wanted::Request(Request::Make(text.clone())));
+        assert_eq!(
+            (&driver.app.wanted, driver.app.turn),
+            (&asked, Some(Turn::On))
+        );
+
+        let made = Status {
+            on_clipboard: Some(id(99)),
+            ..Status::default()
+        };
+        let made = Message::Answered(Request::Make(text), Ok(current(made)));
+        let _ = driver.app.update(made);
+        assert!(!driver.app.is_editing());
+        let mut cards = demo::full_hand();
+        cards.insert(0, demo::text(99, "x"));
+        let _ = driver.app.update(Message::Read(Ok(Some(cards))));
+        assert_eq!((raised(&driver), seen_from_close(&driver)), (99, Some(99)));
+        assert_eq!(words(&driver.app), t("made_card"));
+    });
+}
+
+#[test]
+fn a_text_that_was_written_outlives_a_click_beside_the_hand() {
+    with_globals(|| {
+        let mut driver = editing();
+        driver.write("x");
+        let _ = driver.app.update(Message::Leave);
+        assert!(!driver.app.is_leaving, "its card comes first");
+        let made = Message::Answered(Request::Make(String::new()), Ok(Status::default()));
+        let _ = driver.app.update(made);
+        assert!(driver.app.is_leaving);
+
+        // It cannot be kept: the hand stays, with the text.
+        let mut driver = editing();
+        driver.write("x");
+        let _ = driver.app.update(Message::Leave);
+        let refused = Message::Answered(Request::Make(String::new()), Err(Refusal::NoAnswer));
+        let _ = driver.app.update(refused);
+        assert!(!driver.app.is_leaving && driver.app.is_editing());
+
+        // Nothing was written.
+        let mut driver = editing();
+        let _ = driver.app.update(Message::Leave);
+        assert!(driver.app.is_leaving);
+    });
+}
+
+#[test]
+fn only_a_text_that_is_not_too_long_can_be_edited() {
+    with_globals(|| {
+        let edit = |driver: &mut Driver| {
+            driver.press(Key::Character("e".into()), Code::KeyE, Modifiers::COMMAND);
+        };
+        let mut driver = on_screen(app(demo::hand()));
+        edit(&mut driver);
+        assert_eq!(words(&driver.app), t("edit_only_text"));
+        assert_eq!(seen_from_close(&driver), None);
+
+        let long: std::sync::Arc<str> = "a b ".repeat(300_000).into();
+        let content = super::close_up::Content::Text {
+            paper: std::sync::Arc::new(crate::ui::paper::Paper::new(&long)),
+            text: long,
+            first: 0,
+            changes: Vec::new(),
+        };
+        let _ = driver.app.go_to(0);
+        edit(&mut driver);
+        let _ = driver.app.update(Message::Opened(id(1), Ok(Some(content))));
+        assert!(!driver.app.is_editing());
+        assert!(
+            words(&driver.app).contains("1\u{a0}Mo"),
+            "{}",
+            words(&driver.app)
+        );
+        driver.wait(0.05);
+        driver.named(Named::End, Code::End);
+        driver.picture(1.0);
+    });
+}
+
+#[test]
+fn a_page_opens_once_the_hand_is_gone() {
+    with_globals(|| {
+        let open = |driver: &mut Driver| {
+            driver.press(Key::Character("o".into()), Code::KeyO, Modifiers::COMMAND);
+        };
+        let mut driver = on_screen(app(demo::full_hand()));
+        open(&mut driver);
+        assert_eq!(words(&driver.app), t("open_nothing"));
+        assert!(!driver.app.is_leaving);
+
+        let _ = driver.app.go_to(11);
+        open(&mut driver);
+        assert!(driver.app.is_leaving);
+        let page = driver.app.ending().page.take();
+        assert_eq!(
+            page.as_deref(),
+            Some("https://project-colony.example.org/galerie/2026")
+        );
+
+        // The whole address of a link is read first.
+        let mut driver = on_screen(app(demo::full_hand()));
+        let _ = driver.app.go_to(8);
+        open(&mut driver);
+        assert!(!driver.app.is_leaving);
+        let address = "https://example.org/?a=1#b".to_string();
+        let _ = driver.app.update(Message::Address(Some(address.clone())));
+        assert!(driver.app.is_leaving);
+        assert_eq!(driver.app.ending().page.take(), Some(address));
+    });
+}
+
+#[test]
+fn a_search_marks_what_it_finds_and_says_where_it_is() {
+    with_globals(|| {
+        let note = |typed: &str, card: i64| {
+            let cards = demo::full_hand();
+            let indexed = Message::Indexed(Ok(demo::index_of(&cards)));
+            let mut driver = on_screen(with(app(cards), [indexed]));
+            driver.write(typed);
+            let (leaves, _) = driver.app.leaves(history::now());
+            let leaf = leaves.iter().find(|leaf| leaf.key == card as u64);
+            leaf.map(|leaf| (leaf.note.clone(), leaf.has_own_note))
+        };
+        // It is on the card already.
+        assert_eq!(
+            note("capture", 2),
+            Some(("1920 x 1080, 12 min".into(), false))
+        );
+        // It is in the name of another file, in an address, in the program.
+        assert_eq!(note("photo-07", 16), Some(("photo-07.jpg".into(), true)));
+        let address = "https://project-colony.example.org/galerie/2026";
+        assert_eq!(note("galerie", 12), Some((address.into(), true)));
+        assert!(note("ghostty", 6).unwrap().1);
+        assert_eq!(note("inkscape", 4), Some(("Inkscape".into(), true)));
+        // "lien" is a word of Tachy on that card, and not of the card.
+        assert_eq!(note("lien", 3), None);
+        assert_eq!(note("/lien", 3), Some(("lien, 40 min".into(), false)));
+        assert!(!note("/couleur ff7", 4).unwrap().1);
+        assert_eq!(note("/couleur", 3), None);
+        assert!(!note("/épinglée", 7).unwrap().1);
+    });
+}
+
+/// Everything that can be seen from close, in both languages, with the smallest
+/// and the largest letters: each control is on the card, and none on another.
+#[test]
+fn the_controls_of_a_close_card_never_overlap() {
+    use crate::i18n::{Locale, set_locale};
+    use colony_ui::TextSize;
+    use colony_ui::preferences::Change;
+    with_globals(|| {
+        let sizes = [
+            (FontSize::Small, TextSize::Small),
+            (FontSize::Large, TextSize::XLarge),
+        ];
+        for locale in [Locale::Fr, Locale::En] {
+            for (font, text) in sizes {
+                for (width, height) in [(1160.0, 560.0), (700.0, 500.0)] {
+                    for card in [0, 1, 3, 5, 8, 11, 15] {
+                        let changes = [Change::FontSize(font), Change::TextSize(text)];
+                        let changes = changes.map(|it| Message::Edit(Edit::Standard(it)));
+                        let mut hand = with(app(demo::full_hand()), changes);
+                        set_locale(locale);
+                        hand.notice = None;
+                        set_reduced_motion(true);
+                        let mut driver = Driver::new(hand, width, height);
+                        let _ = driver.app.go_to(card);
+                        driver.named(Named::ArrowUp, Code::ArrowUp);
+                        driver.wait(0.05);
+                        read_whole(&mut driver);
+                        driver.wait(0.05);
+                        let what = format!("card {card}, {locale:?} {font:?} on {width}");
+                        let stops: Vec<_> = driver.stops().into_iter().map(|it| it.0).collect();
+                        for (index, stop) in stops.iter().enumerate() {
+                            assert!(
+                                stop.x >= 0.0 && stop.x + stop.width <= width,
+                                "{what}: {stop:?}"
+                            );
+                            assert!(stop.y + stop.height <= height, "{what}: {stop:?}");
+                            for other in &stops[..index] {
+                                let both = stop.shrink(1.0).intersection(&other.shrink(1.0));
+                                assert_eq!(both, None, "{what}: {stop:?} on {other:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        set_locale(Locale::Fr);
+    });
 }

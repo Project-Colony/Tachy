@@ -166,6 +166,14 @@ impl Driver {
         self.act(&[Event::Mouse(mouse::Event::ButtonReleased(button))]);
     }
 
+    pub fn right_click(&mut self, x: f32, y: f32) {
+        self.point_at(x, y);
+        let button = mouse::Button::Right;
+        self.act(&[Event::Mouse(mouse::Event::ButtonPressed(button))]);
+        self.act(&[Event::Mouse(mouse::Event::ButtonReleased(button))]);
+        self.wait(0.05);
+    }
+
     pub fn wheel(&mut self, lines: f32) {
         let delta = mouse::ScrollDelta::Lines { x: 0.0, y: lines };
         self.act(&[Event::Mouse(mouse::Event::WheelScrolled { delta })]);
@@ -215,6 +223,28 @@ impl Driver {
                 }
             }
         });
+    }
+
+    /// Puts the keyboard on this control.
+    pub fn focus(&mut self, id: &'static str) {
+        let mut operation = focusable::focus::<()>(Id::new(id));
+        self.interface(|interface, renderer| interface.operate(renderer, &mut operation));
+    }
+
+    /// Draws the part of the picture that is seen from close, as the thread does
+    /// that no test runs.
+    pub fn draw_picture(&mut self) {
+        let Some(card) = self.app.close_up.as_ref().map(|open| open.card.id) else {
+            return;
+        };
+        while let Some(zoom) = self.app.picture() {
+            zoom.is_busy = false;
+            let Some(wish) = zoom.wish() else {
+                return;
+            };
+            let part = zoom.whole.draw(&wish);
+            let _ = self.app.update(Message::Drawn(card, part));
+        }
     }
 
     /// Every control the keyboard can reach, with its place, and whether it has

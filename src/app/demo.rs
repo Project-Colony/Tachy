@@ -1,21 +1,28 @@
 //! Invented cards for the tests: the hand of the design, and what does not fit
 //! in it.
 
+use super::close_up::Content;
 use super::deck::{Detail, Small};
 use super::{App, Message, Setup, SharedEnding, Surface};
 use crate::desktop::shortcuts::Desktop;
 use crate::engine::card::Source;
+use crate::engine::change::Change;
 use crate::engine::control::{Became, LastCopy, NotKept, Status};
-use crate::engine::search::Index;
+use crate::engine::files::{Seen, State};
+use crate::engine::page::Page;
+use crate::engine::search::{Index, Words};
 use crate::engine::service::State as Service;
 use crate::engine::{Card, CardId, Face, Places, history, recognise};
 use crate::i18n::{Locale, set_locale};
 use crate::preferences::Prefs;
+use crate::ui::paper::Paper;
+use crate::ui::zoom::Whole;
 use iced::Size;
 use iced::advanced::graphics::text::font_system;
 use iced::widget::image::Handle;
+use image::RgbaImage;
 use std::borrow::Cow;
-use std::sync::{Mutex, Once, PoisonError};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 
 /// Over the screen of the design.
 pub const OVERLAY: Surface = Surface::Overlay(Size::new(1160.0, 560.0));
@@ -83,7 +90,37 @@ pub fn picture(number: i64, name: Option<&str>) -> Card {
 pub fn index(texts: &[&str]) -> Index {
     let mut index = Index::default();
     for (number, text) in texts.iter().enumerate() {
-        index.add(id(number as i64), text);
+        let words = Words {
+            content: text,
+            ..Words::default()
+        };
+        index.add(id(number as i64), &words);
+    }
+    index
+}
+
+/// What the engine reads of these cards.
+pub fn index_of(cards: &[Card]) -> Index {
+    let mut index = Index::default();
+    for card in cards {
+        let content = match &card.face {
+            Face::Text { start, .. } => start.clone(),
+            Face::Link { host, path } => format!("https://{host}/{path}?ref=accueil"),
+            Face::Colour { text, .. } => text.clone(),
+            Face::Picture { name, .. } => name.clone().unwrap_or_default(),
+            Face::Files { count, first } => std::iter::once(first.clone())
+                .chain((2..=*count).map(|number| format!("photo-{number:02}.jpg")))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        let page = card.page.clone().unwrap_or_default();
+        let words = Words {
+            content: &content,
+            title: page.title.as_deref().unwrap_or_default(),
+            address: page.address.as_deref().unwrap_or_default(),
+            source: card.source.as_ref().map_or("", |source| &source.name),
+        };
+        index.add(card.id, &words);
     }
     index
 }
@@ -185,6 +222,14 @@ pub fn full_hand() -> Vec<Card> {
     ]);
     cards[1].pinned = true;
     cards[6].pinned = true;
+    cards[8].page = Some(Page {
+        address: Some("https://example.org/sommaire".into()),
+        title: Some("Les pages très longues, chapitre premier".into()),
+    });
+    cards[11].page = Some(Page {
+        address: Some("https://project-colony.example.org/galerie/2026".into()),
+        title: None,
+    });
     cards
 }
 
@@ -248,6 +293,51 @@ pub fn details(cards: &[Card]) -> Vec<(CardId, Detail)> {
         .iter()
         .filter_map(|card| Some((card.id, detail(card)?)));
     found.collect()
+}
+
+/// What the engine reads of a card that is seen from close.
+pub fn whole(card: &Card) -> Content {
+    let text = match &card.face {
+        Face::Picture { size: None, .. } => return Content::NoPicture,
+        Face::Picture {
+            size: Some((width, height)),
+            ..
+        } => {
+            let small = mountains(*width, *height);
+            let Handle::Rgba { pixels, .. } = small.picture else {
+                unreachable!("made of pixels");
+            };
+            let pixels = RgbaImage::from_raw(*width, *height, pixels.to_vec()).unwrap();
+            return Content::Picture(Whole::WithOpacity(Arc::new(pixels)));
+        }
+        Face::Files { count, first } => {
+            let names = (2..=*count).map(|number| format!("photo-{number:02}.jpg"));
+            let file = |(number, name): (usize, String)| Seen {
+                name,
+                folder: "~/Images/Voyages".into(),
+                state: match number {
+                    2 | 5 => State::Gone,
+                    4 => State::Folder,
+                    number => State::File(1_234_567 * number as u64 + 900),
+                },
+            };
+            let names = std::iter::once(first.clone()).chain(names);
+            return Content::Files(names.enumerate().map(file).collect());
+        }
+        Face::Text { start, lines, .. } if *lines > 100 => POEM.repeat(40) + start,
+        Face::Text { start, .. } => start.clone(),
+        Face::Link { host, path } => format!("https://{host}/{path}?id=4&utm_source=lettre"),
+        Face::Colour { text, .. } => text.clone(),
+    };
+    Content::Text {
+        paper: Arc::new(Paper::new(&text)),
+        first: 0,
+        changes: Change::ALL
+            .into_iter()
+            .filter(|change| change.of(&text).is_some())
+            .collect(),
+        text: text.into(),
+    }
 }
 
 /// The hand before anything was read.

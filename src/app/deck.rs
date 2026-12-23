@@ -1,6 +1,6 @@
 //! The cards that the hand holds, the search among them, and the raised one.
 
-use crate::engine::search::Index;
+use crate::engine::search::{Index, Query};
 use crate::engine::{Card, CardId, Face};
 use iced::Size;
 use iced::widget::image::Handle;
@@ -27,7 +27,7 @@ pub struct Small {
 
 /// How many cards on each side of the raised one have their pictures ready, and
 /// how many keep them. The widest screens show about fifteen cards.
-const READY: usize = 16;
+pub const READY: usize = 16;
 const KEPT: usize = 48;
 
 /// What the search looks in.
@@ -44,9 +44,13 @@ enum Texts {
 pub struct Deck {
     cards: Vec<Card>,
     texts: Texts,
-    query: String,
+    /// What was typed, and what it means.
+    typed: String,
+    query: Query,
     /// The cards that the search finds, by their place in `cards`.
     found: Vec<usize>,
+    /// Of the texts whose start does not show what was searched for.
+    extracts: HashMap<CardId, String>,
     /// The raised card, by its place in `found`.
     chosen: usize,
     details: HashMap<CardId, Option<Detail>>,
@@ -69,11 +73,11 @@ impl Deck {
     /// Whether something was typed that nobody has looked for yet: the raised
     /// card is not the one that was searched for.
     pub fn is_waiting(&self) -> bool {
-        !self.query.is_empty() && matches!(self.texts, Texts::Coming)
+        !self.query.words().is_empty() && matches!(self.texts, Texts::Coming)
     }
 
     pub fn cannot_search(&self) -> bool {
-        matches!(self.texts, Texts::Unread)
+        !self.query.words().is_empty() && matches!(self.texts, Texts::Unread)
     }
 
     pub fn holds_files(&self, id: CardId) -> bool {
@@ -81,8 +85,31 @@ impl Deck {
         self.cards.iter().any(is_it)
     }
 
-    pub fn query(&self) -> &str {
+    /// What was typed.
+    pub fn typed(&self) -> &str {
+        &self.typed
+    }
+
+    pub fn query(&self) -> &Query {
         &self.query
+    }
+
+    pub fn extract(&self, id: CardId) -> Option<&str> {
+        self.extracts.get(&id).map(String::as_str)
+    }
+
+    /// What is known of a card and has a word that `shown` has not: the reason
+    /// why the search finds it.
+    pub fn hidden_reason<'a>(
+        &self,
+        id: CardId,
+        shown: impl Iterator<Item = &'a str>,
+    ) -> Option<&str> {
+        let Texts::Here(index) = &self.texts else {
+            return None;
+        };
+        let missing = self.query.missing_in(shown)?;
+        index.line_with(id, missing)
     }
 
     pub fn chosen(&self) -> usize {
@@ -119,7 +146,7 @@ impl Deck {
 
     pub fn set_index(&mut self, index: Index) {
         let raised = self.chosen_card().map(|card| card.id);
-        let waited = !self.query.is_empty() && !matches!(self.texts, Texts::Here(_));
+        let waited = self.is_waiting();
         self.texts = Texts::Here(index);
         self.filter();
         if waited {
@@ -140,11 +167,12 @@ impl Deck {
 
     /// Searches. The last copied card that is found rises; without a search, the
     /// raised one stays, so that its neighbours in time come around it.
-    pub fn search(&mut self, query: String) {
+    pub fn search(&mut self, typed: String) {
         let raised = self.chosen_card().map(|card| card.id);
-        self.query = query;
+        self.query = Query::read(&typed);
+        self.typed = typed;
         self.filter();
-        if self.query.is_empty() {
+        if self.typed.is_empty() {
             self.raise(raised);
         } else {
             self.chosen = 0;
@@ -152,17 +180,28 @@ impl Deck {
     }
 
     fn filter(&mut self) {
-        let all = 0..self.cards.len();
-        self.found = match &self.texts {
-            _ if self.query.is_empty() => all.collect(),
-            Texts::Coming => all.collect(),
-            Texts::Here(index) => {
-                let found = index.find(&self.query);
-                all.filter(|place| found.contains(&self.cards[*place].id))
-                    .collect()
-            }
-            Texts::Unread => Vec::new(),
+        let has_words = !self.query.words().is_empty();
+        let is_found = |card: &Card| {
+            self.query.keeps(card)
+                && match &self.texts {
+                    Texts::Coming => true,
+                    Texts::Here(index) => index.has(card.id, &self.query),
+                    Texts::Unread => !has_words,
+                }
         };
+        let cards = self.cards.iter().enumerate();
+        self.found = cards
+            .filter(|(_, card)| is_found(card))
+            .map(|(place, _)| place)
+            .collect();
+        self.extracts.clear();
+        if let (Texts::Here(index), true) = (&self.texts, has_words) {
+            let found = self.found.iter().map(|place| &self.cards[*place]);
+            let texts = found.filter(|card| matches!(card.face, Face::Text { .. }));
+            self.extracts = texts
+                .filter_map(|card| Some((card.id, index.extract(card.id, &self.query)?)))
+                .collect();
+        }
         self.chosen = self.chosen.min(self.found.len().saturating_sub(1));
     }
 
@@ -174,6 +213,12 @@ impl Deck {
         if let Some(place) = place {
             self.chosen = place;
         }
+    }
+
+    /// `false` when it is not among the cards.
+    pub fn raise_card(&mut self, id: CardId) -> bool {
+        self.raise(Some(id));
+        self.chosen_card().is_some_and(|card| card.id == id)
     }
 
     pub fn choose(&mut self, place: usize) {

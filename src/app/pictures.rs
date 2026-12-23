@@ -6,11 +6,13 @@
 use super::demo::{self, OVERLAY, app, opening, refused_copy, with, with_globals};
 use super::driver::Driver;
 use super::{App, Edit, HISTORY, Message, PRIVACY, SHORTCUTS, Surface};
+use crate::engine::Card;
 use crate::engine::StorageProblem;
 use crate::engine::control::{NotKept, Refusal, Request, Status, TakenBack};
 use crate::engine::history::{self, Space};
 use crate::engine::service::State as Service;
 use crate::i18n::{Locale, set_locale};
+use crate::ui::zoom::Move;
 use colony_ui::preferences::Change;
 use colony_ui::{FontSize, TextSize, set_reduced_motion};
 use iced::keyboard::Modifiers;
@@ -253,6 +255,202 @@ fn pictures_of_the_states() {
         driver.write(" introuvable");
         driver.wait(0.5);
         save(&mut driver, "search-nothing");
+    });
+}
+
+/// The hand with this card seen from close, and what the engine reads of it.
+fn close(cards: Vec<Card>, raised: usize, width: f32, height: f32) -> Driver {
+    let content = demo::whole(&cards[raised]);
+    let id = cards[raised].id;
+    let mut driver = Driver::new(app(cards), width, height);
+    let _ = driver.app.go_to(raised);
+    driver.named(Named::ArrowUp, Code::ArrowUp);
+    let _ = driver.app.update(Message::Opened(id, Ok(Some(content))));
+    driver.wait(0.6);
+    driver.draw_picture();
+    driver.wait(0.1);
+    driver
+}
+
+#[test]
+fn pictures_of_a_card_seen_from_close() {
+    with_globals(|| {
+        let hand = demo::full_hand;
+        for (raised, name) in [
+            (0, "close-line"),
+            (1, "close-picture"),
+            (3, "close-colour"),
+            (6, "close-text"),
+            (5, "close-code"),
+            (8, "close-link"),
+            (11, "close-strip"),
+            (15, "close-files"),
+        ] {
+            save(&mut close(hand(), raised, WIDTH, HEIGHT), name);
+        }
+        let mut full = close(hand(), 1, WIDTH, HEIGHT);
+        let _ = full.app.update(Message::Zoom(Move::ShowFull));
+        full.draw_picture();
+        full.point_at(560.0, 300.0);
+        full.wait(0.3);
+        save(&mut full, "close-picture-full");
+        let mut lost = close(hand(), 13, WIDTH, HEIGHT);
+        save(&mut lost, "close-no-picture");
+        save(
+            &mut close(hand(), 6, 1920.0, 1080.0),
+            "close-text-1920x1080",
+        );
+        save(
+            &mut close(hand(), 1, 3440.0, 1440.0),
+            "close-picture-3440x1440",
+        );
+        save(&mut close(hand(), 6, 640.0, 400.0), "close-text-640x400");
+        save(&mut close(hand(), 3, 380.0, 300.0), "close-colour-380x300");
+        for (family, variant, name) in [
+            ("stellar_blade", "enya", "close-light"),
+            ("gruvbox", "dark", "close-gruvbox"),
+        ] {
+            colony_ui::set_active_theme(family, variant);
+            save(&mut close(hand(), 6, WIDTH, HEIGHT), name);
+            save(
+                &mut close(hand(), 3, WIDTH, HEIGHT),
+                &format!("{name}-colour"),
+            );
+        }
+        crate::preferences::Prefs::default().apply();
+        set_locale(Locale::En);
+        save(&mut close(hand(), 8, WIDTH, HEIGHT), "close-link-en");
+        save(&mut close(hand(), 15, WIDTH, HEIGHT), "close-files-en");
+        set_locale(Locale::Fr);
+        let changes = [
+            Change::FontSize(FontSize::Large),
+            Change::TextSize(TextSize::XLarge),
+        ];
+        let large = with(
+            design(),
+            changes.map(|it| Message::Edit(Edit::Standard(it))),
+        );
+        drop(large);
+        save(&mut close(hand(), 6, WIDTH, HEIGHT), "close-large-text");
+        save(&mut close(hand(), 3, 1920.0, 1080.0), "close-large-colour");
+        crate::preferences::Prefs::default().apply();
+        set_locale(Locale::Fr);
+
+        let mut window = opening(Surface::Window);
+        window.desktop = crate::desktop::shortcuts::Desktop::Other;
+        let details = demo::details(&hand());
+        let read = [Message::Read(Ok(Some(hand()))), Message::Detailed(details)];
+        let mut driver = Driver::new(with(window, read), 1160.0, 600.0);
+        driver.wait(0.6);
+        save(&mut driver, "window-high");
+        driver.named(Named::ArrowUp, Code::ArrowUp);
+        let content = demo::whole(&hand()[0]);
+        let _ = driver
+            .app
+            .update(Message::Opened(demo::id(1), Ok(Some(content))));
+        driver.wait(0.6);
+        save(&mut driver, "window-close");
+    });
+}
+
+#[test]
+fn pictures_of_the_way_up_and_down() {
+    with_globals(|| {
+        let cards = demo::full_hand();
+        let content = demo::whole(&cards[6]);
+        let mut driver = Driver::new(app(cards), WIDTH, HEIGHT);
+        let _ = driver.app.go_to(6);
+        driver.wait(0.6);
+        save(&mut driver, "way-up-0");
+        driver.named(Named::ArrowUp, Code::ArrowUp);
+        let _ = driver
+            .app
+            .update(Message::Opened(demo::id(7), Ok(Some(content))));
+        for frame in 1..7 {
+            driver.wait(0.03);
+            save(&mut driver, &format!("way-up-{frame}"));
+        }
+        driver.wait(0.5);
+        driver.named(Named::ArrowRight, Code::ArrowRight);
+        for frame in 0..3 {
+            driver.wait(0.04);
+            save(&mut driver, &format!("way-right-{frame}"));
+        }
+        driver.wait(0.5);
+        driver.named(Named::ArrowDown, Code::ArrowDown);
+        for frame in 0..4 {
+            driver.wait(0.04);
+            save(&mut driver, &format!("way-down-{frame}"));
+        }
+        driver.wait(0.5);
+        save(&mut driver, "way-down-last");
+    });
+}
+
+#[test]
+fn pictures_of_the_editor() {
+    with_globals(|| {
+        let mut driver = close(demo::full_hand(), 5, WIDTH, HEIGHT);
+        let _ = driver.app.update(Message::EditText);
+        driver.focus(super::close_up::EDITOR);
+        driver.wait(0.2);
+        save(&mut driver, "edit");
+        driver.write("// été\u{a0}");
+        driver.wait(0.1);
+        save(&mut driver, "edit-changed");
+        driver.named(Named::Escape, Code::Escape);
+        driver.wait(0.1);
+        save(&mut driver, "edit-asks");
+        let made = Status {
+            version: env!("CARGO_PKG_VERSION").into(),
+            on_clipboard: Some(demo::id(1)),
+            ..Status::default()
+        };
+        let request = Request::Make(String::new());
+        let _ = driver.app.update(Message::Answered(request, Ok(made)));
+        let content = demo::whole(&demo::hand()[0]);
+        let _ = driver.app.go_to(0);
+        let _ = driver
+            .app
+            .update(Message::Opened(demo::id(1), Ok(Some(content))));
+        let _ = driver.app.update(Message::Answered(
+            Request::Make(String::new()),
+            Ok(Status::default()),
+        ));
+        driver.wait(0.5);
+        save(&mut driver, "edit-made");
+    });
+}
+
+#[test]
+fn pictures_of_the_search() {
+    with_globals(|| {
+        let indexed = || {
+            let cards = demo::full_hand();
+            let index = demo::index_of(&cards);
+            with(app(cards), [Message::Indexed(Ok(index))])
+        };
+        let search = |typed: &str, name: &str| {
+            let mut driver = Driver::new(indexed(), WIDTH, HEIGHT);
+            driver.write(typed);
+            // The pictures are read again when the cards change.
+            let _ = driver.app.deck.wanted();
+            let details = demo::details(&demo::full_hand());
+            let _ = driver.app.update(Message::Detailed(details));
+            driver.wait(0.5);
+            save(&mut driver, name);
+        };
+        search("ch", "search-marks");
+        search("fourmi", "search-extract");
+        search("photo", "search-files");
+        search("firefox", "search-source");
+        search("colony org", "search-page");
+        search("/", "search-filters");
+        search("/image", "search-kind");
+        search("/épinglée", "search-pinned");
+        search("/lien /épinglée", "search-kind-nothing");
+        colony_ui::set_active_theme("stellar_blade", "enya");
+        search("ch", "search-marks-light");
     });
 }
 

@@ -10,7 +10,7 @@ mod tests;
 
 use super::card::{Card, CardId, Content, Draft, Face, TEXT};
 use super::places::{Places, create_private_file, create_private_folder_of};
-use super::search::Index;
+use super::search::{Index, Words};
 use super::settings::Limits;
 use serde::{Deserialize, Serialize};
 pub use shelf::HIDDEN;
@@ -300,15 +300,15 @@ impl History {
         self.find(|shelf| shelf.thumbnail(card))
     }
 
-    /// What the search looks at: the texts, the names of the files and of the
-    /// programs.
+    /// What the search looks at: the texts, the names of the files, the pages and
+    /// the programs.
     ///
     /// shortcut: the first 100 000 bytes of each text, a real index when people
     /// keep thousands of cards.
     pub fn index(&self) -> Result<Index> {
         let mut index = Index::default();
         for card in self.cards()? {
-            let mut words = match &card.face {
+            let content = match &card.face {
                 Face::Picture { name, .. } => name.clone().unwrap_or_default(),
                 Face::Files { .. } => match self.content(card.id)? {
                     Some(Content::Files(files)) => files.names().collect::<Vec<_>>().join("\n"),
@@ -319,10 +319,13 @@ impl History {
                     String::from_utf8_lossy(&start.unwrap_or_default()).into_owned()
                 }
             };
-            if let Some(source) = &card.source {
-                words.push('\n');
-                words.push_str(&source.name);
-            }
+            let page = card.page.unwrap_or_default();
+            let words = Words {
+                content: &content,
+                title: page.title.as_deref().unwrap_or_default(),
+                address: page.address.as_deref().unwrap_or_default(),
+                source: card.source.as_ref().map_or("", |source| &source.name),
+            };
             index.add(card.id, &words);
         }
         Ok(index)

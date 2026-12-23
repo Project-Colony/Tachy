@@ -71,6 +71,17 @@ picture sway-hand
 # The picture is the first card. The next one is the text.
 wtype -k Right
 sleep 0.5
+band() {
+  swaymsg -t get_outputs | jq '[.[0].layer_shell_surfaces[] | select(.namespace == "tachy") | .extent.height] | first'
+}
+low=$(band)
+wtype -k Up
+until_true "the band is higher" '[ "$(band)" -gt "$low" ]'
+sleep 1
+picture sway-close-up
+wtype -k Down
+until_true "the band is low again" '[ "$(band)" = "$low" ]'
+picture sway-hand-again
 wtype -k Return
 closed
 [ "$(wl-paste --no-newline)" = "$(printf 'the first text\n')" ] || fail "the card is not on the clipboard"

@@ -8,7 +8,7 @@ use crate::{NAME, background, cli, logging};
 #[cfg(target_os = "linux")]
 use crate::{
     desktop::backdrop::{Backdrop, Veil},
-    desktop::{notification, overlay},
+    desktop::{browser, notification, overlay},
     engine::{clipboard, daemon::Stop, paste::Target},
     wording,
 };
@@ -221,6 +221,12 @@ impl Around {
         {
             tracing::warn!("nothing was pasted: {error:?}");
             notification::show(t("paste_failed").to_string());
+        }
+        if let Some(address) = ending.page
+            && let Err(error) = browser::open(&address)
+        {
+            tracing::warn!("the page is not opened: {error}");
+            notification::show(t("open_failed").to_string());
         }
         // This line went with the window. The daemon does not give it back: it
         // cannot tell this from a program that takes its copy back. So the

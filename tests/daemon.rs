@@ -8,6 +8,7 @@ use desktop::screen::{self, Picture};
 use desktop::{Copy, DISPLAY, Desktop, Hyprland, INSTANCE, Protocol, Reply};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -37,6 +38,16 @@ impl World {
         let folder = tempfile::tempdir().unwrap();
         let runtime = folder.path().join("run");
         fs::create_dir(&runtime).unwrap();
+        // No browser opens because of a test: this one writes what it was given.
+        let programs = folder.path().join("bin");
+        fs::create_dir(&programs).unwrap();
+        let opener = programs.join("xdg-open");
+        fs::write(
+            &opener,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/opened\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
         Self {
             desktop: Desktop::start(&runtime, protocol),
             hyprland: Hyprland::start(&runtime),
@@ -72,6 +83,10 @@ impl World {
             .env_clear()
             .env("LANG", "en_US.UTF-8")
             .env("HOME", self.folder.path())
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+            )
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("XDG_DATA_HOME", self.path("data"))
             .env("XDG_DATA_DIRS", self.path("share"))
@@ -856,6 +871,39 @@ fn a_card_is_taken_and_goes_to_the_front() {
 }
 
 #[test]
+fn a_changed_text_is_a_new_card_and_the_first_one_stays() {
+    let world = World::new();
+    let first = world.copy(text("two\nlines"));
+    let made = world.ask(Request::Make("two lines".into()));
+    let card = made.on_clipboard.unwrap();
+    assert_ne!(card, first.id);
+    assert_eq!(world.texts(), ["two lines", "two\nlines"]);
+    assert_eq!(world.desktop.paste(TEXT), b"two lines");
+    let cards = world.cards();
+    assert_eq!((cards[0].id, &cards[0].source), (card, &None));
+
+    // Nothing changed: the card that has this text comes to the front.
+    world.ask(Request::Make("two\nlines".into()));
+    assert_eq!(world.texts(), ["two\nlines", "two lines"]);
+
+    // The user asks for it, so a pause does not stop it.
+    world.ask(Request::Pause);
+    world.ask(Request::Make("during the pause".into()));
+    assert_eq!(world.desktop.paste(TEXT), b"during the pause");
+    world.ask(Request::Resume);
+
+    // A long one goes through, with signs that take six bytes on the way.
+    let long = "\u{1}\"é\n".repeat(400_000);
+    world.ask(Request::Make(long.clone()));
+    assert_eq!(world.desktop.paste(TEXT), long.as_bytes());
+
+    world.preferences(r#"{"item_megabytes": 1}"#);
+    world.ask(Request::Reload);
+    let refused = control::ask(&world.places, Request::Make(long));
+    assert_eq!(refused, Err(Refusal::TooLarge(1_000_000)));
+}
+
+#[test]
 fn a_pause_reads_nothing_and_outlives_the_daemon() {
     let mut world = World::new();
     world.copy(vec![("image/png", bytes(png(9, 9)))]);
@@ -1417,7 +1465,9 @@ fn a_daemon_of_an_older_version_is_named() {
         for stream in server.incoming() {
             let mut stream = stream.unwrap();
             let mut request = String::new();
-            BufReader::new(&stream).read_line(&mut request).unwrap();
+            // It reads no more of a request than this.
+            let start = BufReader::new((&stream).take(1024));
+            { start }.read_line(&mut request).unwrap();
             if request == "\"status\"\n" {
                 stream.write_all(b"{\"Ok\":{\"paused\":false}}\n").unwrap();
             }
@@ -1426,6 +1476,9 @@ fn a_daemon_of_an_older_version_is_named() {
     let (status, message) = run_to_its_end(world.command("skip"));
     assert_eq!(status.code(), Some(1));
     assert!(message.contains("version 0.1.0. Restart it"), "{message}");
+    let long = Request::Make("a".repeat(1_000_000));
+    let refused = control::ask(&world.places, long);
+    assert_eq!(refused, Err(Refusal::OtherVersion(String::new())));
 }
 
 #[test]
@@ -1730,8 +1783,13 @@ impl World {
     }
 
     fn press(&self, key: u32, with_shift: bool) {
-        self.desktop
-            .on_screen(|screen| screen.press(key, with_shift));
+        let held = with_shift.then_some(screen::SHIFT);
+        self.desktop.on_screen(|screen| screen.press(key, held));
+    }
+
+    fn press_with_control(&self, key: u32) {
+        let held = Some(screen::CONTROL);
+        self.desktop.on_screen(|screen| screen.press(key, held));
     }
 }
 
@@ -2001,4 +2059,178 @@ fn enter_takes_the_card_that_was_searched_for() {
     world.press(screen::ENTER, false);
     ends_well(hand);
     assert_eq!(world.desktop.paste(TEXT), b"needle");
+}
+
+#[test]
+fn a_card_comes_closer_in_a_higher_band_that_does_not_jump() {
+    let world = World::new();
+    world.copy(text("a text\nof two lines"));
+    world.copy(text("second"));
+    let hand = world.open_hand();
+    thread::sleep(LATER);
+    world.press(screen::UP, false);
+    let height = |height: u32| world.hand().filter(|picture| picture.height == height);
+    until("the band is higher", || height(485));
+    thread::sleep(LATER * 2);
+    save(&world.hand().unwrap(), "real-close-up.png");
+    world.press(screen::DOWN, false);
+    let low = until("the band is low again", || height(315));
+    // What was at the bottom stays where it was. Letters can be drawn with other
+    // greys, and the first rows have the edge of the band.
+    let before = world
+        .desktop
+        .on_screen(|screen| screen.picture_before("tachy"));
+    let before = before.unwrap();
+    assert_eq!(before.height, 485);
+    let pairs = before.bottom(310).iter().zip(low.bottom(310));
+    let apart: u64 = pairs.map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+    let apart = apart as f64 / f64::from(310 * before.width);
+    assert!(apart < 0.3, "the hand has moved: {apart}");
+    world.press(screen::ESCAPE, false);
+    ends_well(hand);
+}
+
+#[test]
+fn a_text_is_edited_with_a_french_keyboard() {
+    let world = World::new();
+    world.copy(text("fin"));
+    world.copy(text("second"));
+    let hand = world.open_hand();
+    world.press_with_control(screen::E);
+    until("the band is higher", || {
+        world.hand().filter(|picture| picture.height > 400)
+    });
+    thread::sleep(LATER * 2);
+    world.press(screen::CIRCUMFLEX, false);
+    world.press(screen::E, false);
+    world.press(screen::CIRCUMFLEX, true);
+    world.press(screen::E, false);
+    thread::sleep(LATER);
+    save(&world.hand().unwrap(), "real-editor.png");
+    world.press_with_control(screen::ENTER);
+    until("the new card is there", || {
+        (world.texts()[0] == "êëfin").then_some(())
+    });
+    until("it is on the clipboard", || world.desktop.offered());
+    assert_eq!(world.desktop.paste(TEXT), "êëfin".as_bytes());
+    assert_eq!(world.texts(), ["êëfin", "second", "fin"]);
+    // It is put back, then the hand closes.
+    thread::sleep(LATER);
+    world.press(screen::ESCAPE, false);
+    thread::sleep(LATER);
+    world.press(screen::ESCAPE, false);
+    ends_well(hand);
+}
+
+#[test]
+fn a_card_is_saved_in_the_folder_of_the_user() {
+    let world = World::new();
+    fs::create_dir_all(world.path("config")).unwrap();
+    let named = "XDG_DOCUMENTS_DIR=\"$HOME/Mes documents\"\n";
+    fs::write(world.path("config/user-dirs.dirs"), named).unwrap();
+    world.copy(text("some notes\nand more"));
+    world.copy(text("second"));
+    let hand = world.open_hand();
+    for name in ["some notes.txt", "some notes (2).txt"] {
+        world.press_with_control(screen::S);
+        let file = world.path("Mes documents/Tachy").join(name);
+        until("the file is there", || {
+            let saved = fs::read(&file).ok()?;
+            (saved == b"some notes\nand more").then_some(())
+        });
+    }
+    world.press(screen::ESCAPE, false);
+    ends_well(hand);
+}
+
+#[test]
+fn a_link_opens_in_the_browser_once_the_hand_is_gone() {
+    let world = World::new();
+    let link = "https://example.org/a?b=1&c=$(id);d#e";
+    world.copy(text(link));
+    world.copy(vec![
+        ("text/plain", bytes("a word")),
+        ("chromium/x-source-url", bytes("https://example.org/page")),
+    ]);
+    world.copy(text("last"));
+    let opened = || fs::read_to_string(world.path("opened")).ok();
+    let hand = world.open_hand();
+    world.press_with_control(screen::O);
+    ends_well(hand);
+    assert_eq!(opened().as_deref(), Some("https://example.org/page\n"));
+
+    let hand = world.open_hand();
+    world.press(screen::RIGHT, false);
+    world.press_with_control(screen::O);
+    ends_well(hand);
+    assert_eq!(
+        opened(),
+        Some(format!("{link}\n")),
+        "whole, and in one piece"
+    );
+}
+
+/// A page of a comic is one long picture, and a log is one long text.
+#[test]
+fn large_cards_are_seen_from_close_within_some_memory() {
+    let world = World::new();
+    let line = "2026-12-23 12:00:00 a line of a long log, with an é\n";
+    world.copy(text(&line.repeat(1_000_000 / line.len())));
+    world.copy(vec![("image/png", bytes(png(1440, 60_000)))]);
+    world.copy(text("last"));
+    let hand = world.open_hand();
+    let peak = || {
+        let status = fs::read_to_string(format!("/proc/{}/status", hand.id())).unwrap();
+        let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+        let kilobytes = line.unwrap().trim().trim_end_matches(" kB");
+        kilobytes.parse::<u64>().unwrap() / 1024
+    };
+    let start = peak();
+    world.press(screen::UP, false);
+    until("the picture shows", || {
+        let picture = world.hand()?;
+        let is_there = picture.count([10, 200, 30]) > 200_000;
+        (picture.height > 400 && is_there).then_some(())
+    });
+    let picture = peak();
+    println!("memory: {start} MiB, then {picture} MiB with the picture");
+    assert!(picture < start + 650, "{start} then {picture} MiB");
+    save(&world.hand().unwrap(), "real-strip.png");
+    world.press(screen::ESCAPE, false);
+    thread::sleep(LATER);
+    world.press(screen::ESCAPE, false);
+    ends_well(hand);
+}
+
+#[test]
+fn the_longest_text_that_can_be_edited_still_answers() {
+    let world = World::new();
+    let line = "2026-12-23 12:00:00 a line of a long log, with an é\n";
+    let log = line.repeat(1_000_000 / line.len());
+    let one_line = "word ".repeat(199_000);
+    for long in [log, one_line] {
+        world.copy(text(&long));
+        world.copy(text("last"));
+        let hand = world.open_hand();
+        world.press_with_control(screen::E);
+        until("the band is higher", || {
+            world.hand().filter(|picture| picture.height > 400)
+        });
+        let start = Instant::now();
+        // The first letters can come before the editor.
+        until("the new card is there", || {
+            world.press(screen::E, false);
+            thread::sleep(LATER);
+            world.press_with_control(screen::ENTER);
+            thread::sleep(LATER);
+            let texts = world.texts();
+            (texts[0].ends_with(&long) && texts[0].len() > long.len()).then_some(())
+        });
+        println!("editing {} bytes: {:?}", long.len(), start.elapsed());
+        world.press(screen::ESCAPE, false);
+        thread::sleep(LATER);
+        world.press(screen::ESCAPE, false);
+        ends_well(hand);
+        world.ask(Request::Clear);
+    }
 }

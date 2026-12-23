@@ -152,7 +152,10 @@ impl Header {
     fn search<'a>(&self, app: &'a App, look: &Look) -> Element<'a, Message> {
         let ink = look.on(look.ground);
         let is_listening = app.status().is_some_and(|status| !status.paused);
-        let color = if is_listening || app.daemon.is_none() {
+        let color = if app.is_editing() {
+            // The letters go to the text.
+            look.line
+        } else if is_listening || app.daemon.is_none() {
             look.accent
         } else {
             ink.faint
@@ -164,7 +167,7 @@ impl Header {
                 background: Some(color.into()),
                 ..container::Style::default()
             });
-        let query = app.deck.query();
+        let query = app.deck.typed();
         let gap = look.px(GAP);
         let content: Row<'a, Message> = if app.shows_steps() {
             // Letters do nothing here, so there is no mark for them.

@@ -353,3 +353,45 @@ pub fn sample<'a, Message: Clone + 'a>(
         ..container::Style::default()
     })
 }
+
+/// A way to write a colour: its name, what it gives, and that it is the one of
+/// the card. All of it is the control.
+pub fn notation<'a, Message: Clone + 'a>(
+    look: &Look,
+    name: &str,
+    code: &str,
+    note: Option<&str>,
+    message: Option<Message>,
+) -> Press<'a, Message> {
+    let look = *look;
+    let ink = look.on(look.ground);
+    let one_line = text::Wrapping::None;
+    let content = row![
+        words(&look, name, 11.0, ink.muted)
+            .wrapping(one_line)
+            .width(look.px(44.0)),
+        bold(&look, code, 13.0, ink.text)
+            .wrapping(one_line)
+            .width(Length::Fill),
+    ]
+    .push(note.map(|note| words(&look, note, 11.0, ink.muted).wrapping(one_line)))
+    .spacing(look.px(8.0))
+    .align_y(Vertical::Center);
+    Press::new(
+        container(content).clip(true),
+        move |frame: &mut Frame, status: Status| {
+            let strength = strength(status);
+            if strength > 0.0 {
+                fill_rounded(frame, 0.0, 6.0, mix(look.ground, look.accent, strength));
+            }
+            if status.focused {
+                draw_ring(frame, &look, 6.0);
+            }
+        },
+    )
+    .on_press_maybe(message)
+    .width(Length::Fill)
+    .height(look.px(28.0))
+    .align(Horizontal::Left, Vertical::Center)
+    .padding(Padding::from([0.0, look.px(10.0)]))
+}

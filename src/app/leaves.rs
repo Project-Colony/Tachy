@@ -1,7 +1,7 @@
 //! What the hand shows: the cards, or what there is to do before there are
 //! cards, or why there are none.
 
-use super::deck::Detail;
+use super::deck::{self, Detail};
 use super::{App, Reading};
 use crate::desktop::shortcuts::Shortcut;
 use crate::engine::control::Refusal;
@@ -29,7 +29,12 @@ impl App {
     /// What the hand shows, and the place of what is raised. `now` is in seconds
     /// since 1970.
     pub fn leaves(&self, now: i64) -> (Vec<Leaf<'_>>, usize) {
-        let leaves = self.present(now);
+        let mut leaves = self.present(now);
+        if let Some(card) = self.close_up.as_ref().map(|open| &open.card)
+            && let Some(leaf) = leaves.get_mut(self.chosen())
+        {
+            leaf.long_note = whence(card, now);
+        }
         let Some(absent) = self.absent(now) else {
             return (leaves, self.chosen());
         };
@@ -70,9 +75,14 @@ impl App {
             Reading::Here if self.deck.found().len() == 0 && self.deck.cannot_search() => {
                 ghosts(Some(t("hand_cannot_search").to_string()))
             }
+            Reading::Here
+                if self.deck.found().len() == 0 && self.deck.query().is_only_a_filter() =>
+            {
+                ghosts(Some(t("hand_nothing_of_kind").to_string()))
+            }
             Reading::Here if self.deck.found().len() == 0 => ghosts(Some(t_with(
                 "hand_nothing_found",
-                &[("words", self.deck.query())],
+                &[("words", self.deck.typed())],
             ))),
             Reading::Here => self.cards(now).collect(),
         }
@@ -81,7 +91,37 @@ impl App {
     fn cards(&self, now: i64) -> impl Iterator<Item = Leaf<'_>> {
         let first = self.steps().len();
         let cards = self.deck.found().enumerate();
-        cards.map(move |(place, card)| self.leaf(first + place, card, now))
+        cards.map(move |(place, card)| {
+            let mut leaf = self.leaf(first + place, card, now);
+            if place.abs_diff(self.deck.chosen()) <= deck::READY {
+                self.explain(&mut leaf, card);
+            }
+            leaf
+        })
+    }
+
+    /// The last line of a card says why the search finds it, when nothing else
+    /// on it does.
+    fn explain(&self, leaf: &mut Leaf<'_>, card: &Card) {
+        let of_face: [&str; 3] = match &leaf.face {
+            faces::Face::Text(text) => [text, "", ""],
+            faces::Face::Link { host, path, title } => [host, path, title],
+            faces::Face::Colour { code, .. } => [code, "", ""],
+            faces::Face::Picture { title, .. } if leaf.has_own_title => [title, "", ""],
+            faces::Face::Files { title, .. } if leaf.has_own_title => [title, "", ""],
+            _ => [""; 3],
+        };
+        let source = card.source.as_ref().map_or("", |source| &source.name);
+        let is_named = !self.deck.query().marks(source).is_empty();
+        let reason = |note: &str| {
+            let source = if note.contains(source) { source } else { "" };
+            let shown = of_face.into_iter().chain([source]);
+            self.deck.hidden_reason(card.id, shown).map(str::to_string)
+        };
+        let (note, long_note) = (reason(&leaf.note), reason(&leaf.long_note));
+        leaf.has_own_note = is_named || note.is_some() || long_note.is_some();
+        leaf.note = note.unwrap_or(std::mem::take(&mut leaf.note));
+        leaf.long_note = long_note.unwrap_or(std::mem::take(&mut leaf.long_note));
     }
 
     fn leaf<'a>(&'a self, place: usize, card: &'a Card, now: i64) -> Leaf<'a> {
@@ -104,11 +144,14 @@ impl App {
                 } else {
                     note.clone()
                 };
-                (faces::Face::Text(start), note, long_note)
+                let shown = self.deck.extract(card.id).unwrap_or(start);
+                (faces::Face::Text(shown), note, long_note)
             }
             Face::Link { host, path } => {
                 let kind = t("kind_link");
-                let face = faces::Face::Link { host, path };
+                let title = card.page.as_ref().and_then(|page| page.title.as_deref());
+                let title = title.unwrap_or_default();
+                let face = faces::Face::Link { host, path, title };
                 (face, format!("{kind}, {age}"), about(kind))
             }
             Face::Colour { text, rgba } => {
@@ -179,6 +222,12 @@ impl App {
             face,
             note,
             long_note,
+            has_own_title: match &card.face {
+                Face::Picture { name, .. } => name.is_some(),
+                Face::Files { count, .. } => *count == 1,
+                _ => true,
+            },
+            has_own_note: false,
         }
     }
 
@@ -243,6 +292,8 @@ impl App {
             },
             note: String::new(),
             long_note: String::new(),
+            has_own_title: false,
+            has_own_note: false,
         }
     }
 
@@ -311,6 +362,19 @@ impl App {
     }
 }
 
+/// The last line of a card that is seen from close.
+fn whence(card: &Card, now: i64) -> String {
+    let mut words = vec![
+        wording::age(now - card.copied_at),
+        wording::size(card.bytes),
+    ];
+    if let Some(source) = &card.source {
+        // The window that had the keyboard: a good guess.
+        words.insert(0, t_with("close_from", &[("source", &source.name)]));
+    }
+    words.join(", ")
+}
+
 /// With the names of the keys on the user's keyboard.
 pub fn keys_label(shortcut: Shortcut) -> String {
     shortcut.keys().replace("Shift", t("key_shift"))
@@ -333,6 +397,8 @@ fn ghosts(words: Option<String>) -> Vec<Leaf<'static>> {
             face: faces::Face::Ghost(words),
             note: String::new(),
             long_note: String::new(),
+            has_own_title: false,
+            has_own_note: false,
         })
         .collect()
 }

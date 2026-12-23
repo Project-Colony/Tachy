@@ -1,17 +1,24 @@
 //! What the hand asks of the engine. Each one runs on a thread of its own and
 //! comes back as a message, so that nothing holds the window.
 
-use super::Message;
 use super::deck::{Detail, Small};
+use super::{Message, close_up};
+use crate::engine::change::Change;
 use crate::engine::control::{self, Refusal, Request};
+use crate::engine::page::web_address;
+use crate::engine::save::{self, Folders};
+use crate::engine::search::Query;
 use crate::engine::service::{Service, State};
 use crate::engine::{CardId, Content, History, Places, StorageProblem, openings};
 use crate::i18n::{t, t_with};
 use crate::logging::{self, Log};
-use crate::{background, cli};
+use crate::ui::paper::Paper;
+use crate::ui::zoom::{Whole, Wish};
+use crate::{background, cli, wording};
 use iced::widget::image::Handle;
 use iced::{Size, Task};
 use std::io;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -36,7 +43,10 @@ pub fn read_cards(places: &Places) -> Task<Message> {
 
 pub fn ask(places: &Places, request: Request) -> Task<Message> {
     let places = places.clone();
-    background::run(move || Message::Answered(request, control::ask(&places, request)))
+    background::run(move || {
+        let answer = control::ask(&places, request.clone());
+        Message::Answered(request, answer)
+    })
 }
 
 /// Asks the daemon how it is, now, then again in a moment for as long as the
@@ -107,6 +117,81 @@ fn small(file: &[u8]) -> Option<Small> {
     Some(Small {
         size: Size::new(width as f32, height as f32),
         picture: Handle::from_rgba(width, height, picture.into_raw()),
+    })
+}
+
+/// All that a card holds, with the first place of what was searched for.
+pub fn read_whole(places: &Places, card: CardId, query: Query) -> Task<Message> {
+    let places = places.clone();
+    background::run(move || {
+        let content = History::look(&places, |history| history.content(card));
+        // Out of the history: a list of files can wait for a network folder.
+        let content = content.map(|content| content.flatten().map(|it| opened(it, &query)));
+        Message::Opened(card, content)
+    })
+}
+
+fn opened(content: Content, query: &Query) -> close_up::Content {
+    match content {
+        Content::Text(bytes) => {
+            let text: Arc<str> = String::from_utf8_lossy(&bytes).into();
+            let paper = Paper::new(&text);
+            close_up::Content::Text {
+                first: paper.first_with(query),
+                paper: Arc::new(paper),
+                changes: Change::ALL
+                    .into_iter()
+                    .filter(|change| change.of(&text).is_some())
+                    .collect(),
+                text,
+            }
+        }
+        Content::Picture { bytes, .. } => {
+            Whole::decode(&bytes).map_or(close_up::Content::NoPicture, close_up::Content::Picture)
+        }
+        Content::Files(files) => close_up::Content::Files(files.seen()),
+    }
+}
+
+/// The pixels of a part of a picture.
+pub fn draw_part(card: CardId, whole: Whole, wish: Wish) -> Task<Message> {
+    background::run(move || Message::Drawn(card, whole.draw(&wish)))
+}
+
+/// Writes a card in a new file of the user.
+pub fn save(places: &Places, card: CardId, name: String) -> Task<Message> {
+    let places = places.clone();
+    background::run(move || {
+        let content = match History::look(&places, |history| history.content(card)) {
+            Ok(content) => content.flatten(),
+            Err(problem) => return Message::Saved(Err(wording::storage(&problem))),
+        };
+        let folders = Folders::of_user();
+        let saved = match (content, folders) {
+            (Some(content), Some(folders)) => save::save(&content, &name, &folders),
+            (None, _) => return Message::Saved(Err(t("refusal_no_card").to_string())),
+            (_, None) => None,
+        };
+        let saved = saved.unwrap_or_else(|| Err(io::ErrorKind::NotFound.into()));
+        Message::Saved(match saved {
+            Ok(path) => Ok(save::shown(&path)),
+            Err(error) => {
+                tracing::error!("a card is not saved: {error}");
+                Err(error.to_string())
+            }
+        })
+    })
+}
+
+/// The address of a link, whole.
+pub fn read_address(places: &Places, card: CardId) -> Task<Message> {
+    let places = places.clone();
+    background::run(move || {
+        let content = History::look(&places, |history| history.content(card));
+        Message::Address(match content.ok().flatten().flatten() {
+            Some(Content::Text(text)) => web_address(&String::from_utf8_lossy(&text)),
+            _ => None,
+        })
     })
 }
 

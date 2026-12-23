@@ -117,11 +117,25 @@ impl Look {
                 [1.3, 1.7, 2.2].map(|light| scaled(palette.border_subtle, light))
             },
         };
-        let shown = |color, on, floor| readable(color, on, contrast_on(on), floor);
-        look.link = shown(look.link, card, 3.0);
-        look.error = shown(look.error, ground, look.floor());
-        look.warning = shown(look.warning, ground, look.floor());
-        look
+        look.link = readable(look.link, card, contrast_on(card), 3.0);
+        look.standing_on(ground)
+    }
+
+    /// The same, for what stands on `ground`.
+    fn standing_on(self, ground: Color) -> Self {
+        let palette = active_palette();
+        let shown = |color| readable(color, ground, contrast_on(ground), self.floor());
+        Self {
+            ground,
+            error: shown(palette.error),
+            warning: shown(palette.warning),
+            ..self
+        }
+    }
+
+    /// For the words and the buttons on the raised card.
+    pub fn on_raised(&self) -> Self {
+        self.standing_on(self.raised)
     }
 
     /// The contrast that small words need.
@@ -145,6 +159,23 @@ impl Look {
             muted: shown(palette.text_muted),
             faint: shown(palette.text_dim),
         }
+    }
+
+    /// Behind the letters that a search found, on `fill`: as strong as the main
+    /// words allow. A line under them says it too.
+    pub fn mark_on(&self, fill: Color) -> Color {
+        let ink = self.on(fill);
+        let floor = self.floor();
+        (0u8..=10)
+            .rev()
+            .map(|part| mix(fill, self.accent, f32::from(part) / 20.0))
+            .find(|mark| {
+                let words = [ink.text, ink.heading];
+                words
+                    .iter()
+                    .all(|word| contrast_ratio(*word, *mark) >= floor)
+            })
+            .unwrap_or(fill)
     }
 
     /// A length of the design. Everything holds words, so all of it follows
@@ -238,6 +269,18 @@ mod tests {
                                 "{family} {variant}, {place}: {what} at {contrast}"
                             );
                         }
+                        let mark = look.mark_on(fill);
+                        for ink in [ink.heading, ink.text] {
+                            assert!(
+                                contrast_ratio(ink, mark) >= floor,
+                                "{family} {variant}: marks"
+                            );
+                        }
+                        let under = contrast_ratio(look.accent_on(fill), fill);
+                        assert!(
+                            under >= 3.0,
+                            "{family} {variant}, {place}: marks at {under}"
+                        );
                     }
                     let seen = |a, b, what| {
                         assert!(contrast_ratio(a, b) >= 1.05, "{family} {variant}: {what}");
@@ -246,8 +289,17 @@ mod tests {
                     seen(look.raised, look.card, "the raised card");
                     seen(look.line, look.card, "the edge of a card");
                     seen(look.sheets[2], look.card, "the files");
-                    let edge = contrast_ratio(look.edge(), look.ground);
-                    assert!(edge >= 3.0, "{family} {variant}: buttons at {edge}");
+                    for look in [look, look.on_raised()] {
+                        let edge = contrast_ratio(look.edge(), look.ground);
+                        assert!(edge >= 3.0, "{family} {variant}: buttons at {edge}");
+                        for color in [look.warning, look.error] {
+                            let contrast = contrast_ratio(color, look.ground);
+                            assert!(
+                                contrast >= floor,
+                                "{family} {variant}: alarms at {contrast}"
+                            );
+                        }
+                    }
                 }
             }
         });

@@ -2,6 +2,7 @@
 //! windows, gives a card back and closes; Preferences open in its place.
 
 mod absent;
+pub mod close_up;
 mod deck;
 #[cfg(test)]
 pub mod demo;
@@ -20,19 +21,24 @@ pub use leaves::keys_label;
 pub use page::{Edit, HISTORY, PRIVACY, Page, SHORTCUTS};
 
 use crate::desktop::shortcuts::Desktop;
+use crate::engine::change::Change;
 use crate::engine::control::{Answer, Refusal, Request, Status};
 use crate::engine::history::Space;
-use crate::engine::search::Index;
+use crate::engine::search::{self, Index};
 use crate::engine::service::State as Service;
 use crate::engine::{Card, CardId, Face, Places, StorageProblem, history};
 use crate::i18n::{t, t_with};
 use crate::preferences::{self, Prefs};
 use crate::ui::hand::Touch;
+use crate::ui::zoom::{Move, Part};
 use crate::{screens, wording};
 use absent::erased_in;
+use close_up::CloseUp;
+pub use close_up::draft;
 use colony_ui::theme::{Palette, active_palette, effective_accent};
 use deck::{Deck, Detail};
 use iced::time::Instant;
+use iced::widget::text_editor;
 use iced::{Element, Size, Subscription, Task, Theme, keyboard, theme};
 use leaves::Step;
 use std::path::PathBuf;
@@ -55,6 +61,9 @@ pub struct Ending {
     pub paste: Option<Face>,
     /// A line that the user copied here. It has to outlive the window.
     pub copied: Option<String>,
+    /// The address of a page for the browser, which could not come before the
+    /// hand otherwise.
+    pub page: Option<String>,
 }
 
 pub type SharedEnding = Arc<Mutex<Ending>>;
@@ -68,12 +77,12 @@ enum Reading {
 }
 
 /// What Enter asked for and has to wait for something else.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Wanted {
     /// The first card of a search, once the texts are read.
     Found { paste: bool },
-    /// This card, once the daemon runs.
-    Card(CardId),
+    /// This, once the daemon runs.
+    Request(Request),
 }
 
 /// The service is on its way to another state.
@@ -157,6 +166,15 @@ pub struct App {
     wanted: Option<Wanted>,
     /// The card that was asked for goes into the window below.
     pastes: bool,
+    /// The raised card, when it is seen from close.
+    pub(crate) close_up: Option<CloseUp>,
+    /// The band has the height that such a card needs. It keeps it until the card
+    /// is back among the others.
+    pub(crate) is_high: bool,
+    /// A card made here, to raise as soon as it is read.
+    awaited: Option<CardId>,
+    /// The hand closes once the text that was written has its card.
+    leaves_after: bool,
     pub(crate) copied: Option<String>,
     /// The keyboard is on a button, and Enter presses it.
     is_on_button: bool,
@@ -199,6 +217,36 @@ pub enum Message {
     Measured(Option<Space>),
     /// Whether the keyboard is on a button.
     Focused(bool),
+
+    /// Puts the raised card on the clipboard.
+    Take,
+    /// All that a card holds. `None` when it is gone.
+    Opened(CardId, Result<Option<close_up::Content>, StorageProblem>),
+    /// The card that was seen from close is back among the others.
+    Lowered,
+    Zoom(Move),
+    /// A part of the picture that is seen from close.
+    Drawn(CardId, Part),
+    EditText,
+    Write(text_editor::Action),
+    Undo,
+    Redo,
+    /// The selected part of the text goes on the clipboard.
+    CopyPart {
+        cuts: bool,
+    },
+    KeepDraft,
+    LeaveDraft,
+    Change(Change),
+    /// A card of this text.
+    Make(String),
+    Save,
+    /// Where a card was saved, or a sentence that says why it is not.
+    Saved(Result<String, String>),
+    /// The link of a card, or the page that it comes from.
+    Open,
+    /// The address of a link. `None` when it cannot be read.
+    Address(Option<String>),
 
     ClearSearch,
     /// Reads the cards once more.
@@ -296,6 +344,10 @@ impl App {
             about_to_delete: None,
             wanted: None,
             pastes: false,
+            close_up: None,
+            is_high: false,
+            awaited: None,
+            leaves_after: false,
             copied: None,
             is_on_button: false,
             page: Page::default(),
@@ -333,7 +385,16 @@ impl App {
         // The button that sent it can be gone after that.
         if matches!(
             message,
-            Message::Start | Message::Restart | Message::Ask(_) | Message::Copy(_) | Message::Retry
+            Message::Start
+                | Message::Restart
+                | Message::Ask(_)
+                | Message::Copy(_)
+                | Message::Retry
+                | Message::EditText
+                | Message::KeepDraft
+                | Message::LeaveDraft
+                | Message::Change(_)
+                | Message::Make(_)
         ) {
             self.is_on_button = false;
         }
@@ -341,7 +402,7 @@ impl App {
             Message::Resize(_) => {}
             Message::Key(event) => return self.key(event),
             Message::Touch(touch) => return self.touch(touch),
-            Message::Leave => return self.leave(),
+            Message::Leave => return self.leave_with_the_draft(),
 
             Message::Read(Ok(cards)) => return self.take_in(cards),
             Message::Read(Err(problem)) => {
@@ -351,12 +412,12 @@ impl App {
             }
             Message::Indexed(Ok(index)) => {
                 self.deck.set_index(index);
-                let details = self.read_details();
+                let mut next = vec![self.read_details(), self.follow()];
                 if let Some(Wanted::Found { paste }) = self.wanted {
                     self.wanted = None;
-                    return Task::batch([details, self.take(paste)]);
+                    next.push(self.take(paste));
                 }
-                return details;
+                return Task::batch(next);
             }
             Message::Indexed(Err(problem)) => {
                 tracing::error!("cannot read the texts: {problem:?}");
@@ -393,6 +454,38 @@ impl App {
             }
             Message::Measured(space) => self.page.space = space,
             Message::Focused(is_on_button) => self.is_on_button = is_on_button,
+
+            Message::Take => return self.take(false),
+            Message::Opened(card, Ok(content)) => return self.opened(card, content),
+            Message::Opened(_, Err(problem)) => {
+                self.lower();
+                self.say(Tone::Error, wording::storage(&problem));
+            }
+            // Not if another one was brought closer since.
+            Message::Lowered => self.is_high = self.close_up.is_some(),
+            Message::Zoom(change) => return self.zoom(change),
+            Message::Drawn(card, part) => return self.drawn(card, part),
+            Message::EditText => return self.edit_text(),
+            Message::Write(action) => self.write(action),
+            Message::Undo => self.undo(),
+            Message::Redo => self.redo(),
+            Message::CopyPart { cuts } => return self.copy_selection(cuts),
+            Message::KeepDraft => return self.keep_draft(),
+            Message::LeaveDraft => self.leave_draft(),
+            Message::Change(change) => return self.change(change),
+            Message::Make(text) => return self.ask_or_wait(Request::Make(text)),
+            Message::Save => return self.save_card(),
+            Message::Saved(Ok(path)) => {
+                self.say(Tone::Quiet, t_with("saved", &[("path", &path)]));
+            }
+            Message::Saved(Err(reason)) => {
+                self.say(Tone::Error, t_with("save_failed", &[("reason", &reason)]));
+            }
+            Message::Open => return self.open_page(),
+            Message::Address(Some(address)) => return self.leave_for(address),
+            Message::Address(None) => {
+                self.say(Tone::Error, t("refusal_no_card").to_string());
+            }
 
             Message::ClearSearch => return self.search(String::new()),
             Message::Retry => {
@@ -470,8 +563,11 @@ impl App {
         let was_never_used = is_first && cards.is_none();
         self.deck.replace(cards.unwrap_or_default());
         self.greet(was_never_used);
+        if self.awaited.is_some_and(|card| self.deck.raise_card(card)) {
+            self.awaited = None;
+        }
         self.raise_the_second();
-        self.read_details()
+        Task::batch([self.read_details(), self.follow()])
     }
 
     /// The first steps come on the first day, and when Tachy does not follow the
@@ -488,7 +584,7 @@ impl App {
     /// The hand opens on the second card when the first one is what a paste
     /// gives already, as Alt+Tab opens on the second window.
     fn raise_the_second(&mut self) {
-        if self.has_moved || self.shows_steps() || !self.deck.query().is_empty() {
+        if self.has_moved || self.shows_steps() || !self.deck.typed().is_empty() {
             return;
         }
         let Some(Ok(status)) = &self.daemon else {
@@ -519,14 +615,18 @@ impl App {
                 self.daemon = Some(answer);
                 return self.taken(*card);
             }
+            (Request::Make(_), Ok(status)) => {
+                next.push(self.made(status.on_clipboard));
+            }
             // Asked by itself, so nobody waits for the answer.
             (Request::Status, _) => {}
-            (Request::Take(card), Err(Refusal::NotRunning)) if self.can_start() => {
+            (Request::Take(_) | Request::Make(_), Err(Refusal::NotRunning)) if self.can_start() => {
                 next.push(self.start());
-                self.wanted = Some(Wanted::Card(*card));
+                self.wanted = Some(Wanted::Request(request.clone()));
             }
             (_, Err(refusal)) => {
                 self.pastes = false;
+                self.leaves_after = false;
                 let action = match refusal {
                     Refusal::NotRunning if self.can_start() => Some(("start", Message::Start)),
                     Refusal::OtherVersion(_) if self.has_service() => {
@@ -564,6 +664,7 @@ impl App {
         self.greet(false);
         self.raise_the_second();
         next.push(self.read_details());
+        next.push(self.follow());
         Task::batch(next)
     }
 
@@ -589,6 +690,7 @@ impl App {
             Ok(state) => self.service = Some(state),
             Err(reason) => {
                 self.pastes = false;
+                self.leaves_after = false;
                 self.say(Tone::Error, reason);
                 return Task::none();
             }
@@ -603,8 +705,8 @@ impl App {
         }
         // A daemon that has just started has something new to say.
         let mut next = vec![self.ask(Request::Status), self.read_again()];
-        if let Some(Wanted::Card(card)) = wanted {
-            next.push(self.ask(Request::Take(card)));
+        if let Some(Wanted::Request(request)) = wanted {
+            next.push(self.ask(request));
         }
         Task::batch(next)
     }
@@ -683,22 +785,37 @@ impl App {
     }
 
     fn touch(&mut self, touch: Touch) -> Task<Message> {
+        // A click beside the text that is being written asks what Escape asks.
+        self.leave_draft();
+        if self.is_editing() {
+            return Task::none();
+        }
         self.clear_notice();
         let key = match touch {
             Touch::Step(steps) => return self.step_by(steps),
-            Touch::Take { card, .. } | Touch::Pin(card) | Touch::Delete(card) => card,
+            Touch::Take { card, .. }
+            | Touch::Pin(card)
+            | Touch::Delete(card)
+            | Touch::Look(card) => card,
         };
         // It can be gone since the click.
         let Some(place) = self.place_of(key) else {
             return Task::none();
         };
+        let was_raised = self.chosen() == place;
         self.raise(place);
-        match touch {
+        let done = match touch {
             Touch::Step(_) => Task::none(),
             Touch::Take { paste, .. } => self.take(paste),
             Touch::Pin(_) => self.pin(),
             Touch::Delete(_) => self.delete(),
-        }
+            Touch::Look(_) if was_raised && self.close_up.is_some() => {
+                self.lower();
+                Task::none()
+            }
+            Touch::Look(_) => self.look_closer(),
+        };
+        Task::batch([done, self.follow()])
     }
 
     /// Something else is done now.
@@ -719,8 +836,7 @@ impl App {
 
     fn step_by(&mut self, steps: i32) -> Task<Message> {
         let chosen = self.chosen();
-        self.raise(chosen.saturating_add_signed(steps as isize));
-        self.read_details()
+        self.go_to(chosen.saturating_add_signed(steps as isize))
     }
 
     fn raise(&mut self, place: usize) {
@@ -771,13 +887,7 @@ impl App {
             return Task::none();
         };
         self.pastes = paste && self.can_paste;
-        // A daemon that ends would take the card off the clipboard with it.
-        if self.turn.is_some() {
-            self.wanted = Some(Wanted::Card(card));
-            return Task::none();
-        }
-        self.is_renewed = true;
-        self.ask(Request::Take(card))
+        self.ask_or_wait(Request::Take(card))
     }
 
     /// Enter: the raised card, or the first one of a search that is not over.
@@ -831,7 +941,57 @@ impl App {
     fn search(&mut self, query: String) -> Task<Message> {
         self.has_moved = true;
         self.deck.search(query);
-        self.read_details()
+        Task::batch([self.read_details(), self.follow()])
+    }
+
+    /// Writes the raised card in a file.
+    fn save_card(&mut self) -> Task<Message> {
+        let Some(card) = self.raised_card() else {
+            return Task::none();
+        };
+        if matches!(card.face, Face::Files { .. }) {
+            self.say(Tone::Warning, t("save_files").to_string());
+            return Task::none();
+        }
+        let (card, name) = (card.id, name_of(card));
+        let places = self.places.as_ref();
+        places.map_or(Task::none(), |places| errands::save(places, card, name))
+    }
+
+    /// Opens the link of the raised card, or the page that it comes from.
+    fn open_page(&mut self) -> Task<Message> {
+        let Some(card) = self.raised_card() else {
+            return Task::none();
+        };
+        if let Face::Link { .. } = card.face {
+            let (places, card) = (self.places.as_ref(), card.id);
+            return places.map_or(Task::none(), |places| errands::read_address(places, card));
+        }
+        let page = card.page.as_ref().and_then(|page| page.address.clone());
+        match page {
+            Some(address) => self.leave_for(address),
+            None => {
+                self.say(Tone::Warning, t("open_nothing").to_string());
+                Task::none()
+            }
+        }
+    }
+
+    /// The browser opens once the hand is gone: it would come behind it, without
+    /// the keyboard.
+    fn leave_for(&mut self, address: String) -> Task<Message> {
+        self.ending().page = Some(address);
+        self.leave()
+    }
+
+    /// A click beside the hand, or its shortcut. Nobody can be asked any more, so
+    /// a text that was written becomes a card instead of being lost.
+    fn leave_with_the_draft(&mut self) -> Task<Message> {
+        if self.has_unsaved_text() {
+            self.leaves_after = true;
+            return self.keep_draft();
+        }
+        self.leave()
     }
 
     fn leave(&mut self) -> Task<Message> {
@@ -946,6 +1106,9 @@ impl App {
         if self.is_on_button {
             return quiet("hint_button", None);
         }
+        if self.is_editing() && !self.page.open {
+            return quiet("hint_edit", None);
+        }
         if self.page.open {
             // The page has a button that says it.
             return Notice {
@@ -964,10 +1127,14 @@ impl App {
             "hint_steps"
         } else if self.deck.is_empty() {
             "hint_close"
+        } else if search::starts_a_filter(self.deck.typed()) {
+            "hint_filters"
         } else if self.deck.found().len() == 0 {
             "hint_search_end"
-        } else if !self.deck.query().is_empty() {
+        } else if !self.deck.typed().is_empty() {
             "hint_search"
+        } else if self.close_up.is_some() {
+            "hint_close_up"
         } else if self.can_paste {
             "hint_paste"
         } else {
@@ -1002,6 +1169,26 @@ impl App {
             background_color: Palette::BG_PRIMARY(),
             text_color: Palette::TEXT_PRIMARY(),
         }
+    }
+}
+
+/// What the file of a card is called: its own name, or its first words.
+fn name_of(card: &Card) -> String {
+    match &card.face {
+        Face::Picture {
+            name: Some(name), ..
+        } => name.clone(),
+        Face::Picture {
+            size: Some((width, height)),
+            ..
+        } => {
+            format!("{} {width}x{height}", t("picture_without_name"))
+        }
+        Face::Picture { .. } => t("picture_without_name").to_string(),
+        Face::Text { start, .. } => start.clone(),
+        Face::Link { host, path } => format!("{host} {path}"),
+        Face::Colour { text, .. } => text.clone(),
+        Face::Files { first, .. } => first.clone(),
     }
 }
 

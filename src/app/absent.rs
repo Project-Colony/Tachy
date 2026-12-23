@@ -17,7 +17,7 @@ impl App {
     /// `now` is in seconds since 1970. `None` when the last copy has its card,
     /// and when the cards of a search are shown.
     pub(super) fn absent(&self, now: i64) -> Option<Leaf<'static>> {
-        if self.reading != Reading::Here || self.shows_steps() || !self.deck.query().is_empty() {
+        if self.reading != Reading::Here || self.shows_steps() || !self.deck.typed().is_empty() {
             return None;
         }
         let say = |icon, title: &str, words: String, at: Option<i64>| {
@@ -33,6 +33,8 @@ impl App {
                 },
                 note: age.clone(),
                 long_note: age,
+                has_own_title: false,
+                has_own_note: false,
             })
         };
         let status = match self.daemon.as_ref()? {

@@ -6,12 +6,16 @@ use super::history::StorageProblem;
 use super::places::Places;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
     Status,
     /// Puts a card on the clipboard. Answered once the desktop shows it.
     Take(CardId),
+    /// Makes a card of this text and puts it on the clipboard, for a text that
+    /// was changed in the hand. A pause does not stop it: the user asks for it.
+    /// Answered as [`Request::Take`], and [`Status::on_clipboard`] is the card.
+    Make(String),
     Pin(CardId),
     Unpin(CardId),
     Delete(CardId),
@@ -146,6 +150,8 @@ pub enum Refusal {
     OtherVersion(String),
     /// The card is gone.
     NoCard,
+    /// Larger than one card can be. The limit, in bytes.
+    TooLarge(u64),
     /// Nothing is recorded already, so there is no copy to leave out.
     Paused,
     Storage(StorageProblem),
@@ -185,15 +191,22 @@ mod linux {
     use std::time::Duration;
 
     const PATIENCE: Duration = Duration::from_secs(8);
-    /// A request is short. Nothing longer is read.
-    const LONGEST: u64 = 1024;
+    /// Nothing longer is read. [`Request::Make`] can hold a text of some megabytes,
+    /// of which each letter can take six bytes here.
+    const LONGEST: u64 = 32 * 1024 * 1024;
 
     pub fn ask(places: &Places, request: Request) -> Answer {
         let socket = places.socket().ok_or(Refusal::NotRunning)?;
         let stream = UnixStream::connect(socket).map_err(|_| Refusal::NotRunning)?;
-        exchange(&stream, request).unwrap_or_else(|error| {
+        exchange(&stream, &request).unwrap_or_else(|error| {
             tracing::warn!("the daemon does not answer: {error}");
-            let has_hung_up = error.kind() == io::ErrorKind::UnexpectedEof;
+            // It can do so before it has read a long request to its end.
+            let has_hung_up = matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+            );
             if has_hung_up
                 && request != Request::Status
                 && let Ok(status) = ask(places, Request::Status)
@@ -205,10 +218,10 @@ mod linux {
         })
     }
 
-    fn exchange(mut stream: &UnixStream, request: Request) -> io::Result<Answer> {
+    fn exchange(mut stream: &UnixStream, request: &Request) -> io::Result<Answer> {
         stream.set_read_timeout(Some(PATIENCE))?;
         stream.set_write_timeout(Some(PATIENCE))?;
-        stream.write_all(&line(&request)?)?;
+        stream.write_all(&line(request)?)?;
         let mut answer = String::new();
         if BufReader::new(stream).read_line(&mut answer)? == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());

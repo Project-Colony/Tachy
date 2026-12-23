@@ -33,10 +33,21 @@ pub const ESCAPE: u32 = 1;
 pub const SECOND_DIGIT: u32 = 3;
 pub const TAB: u32 = 15;
 pub const E: u32 = 18;
+pub const O: u32 = 24;
+/// "^", which writes nothing before the next letter. With Shift, "¨".
+pub const CIRCUMFLEX: u32 = 26;
 pub const ENTER: u32 = 28;
+pub const S: u32 = 31;
 pub const D: u32 = 32;
 pub const N: u32 = 49;
-const LEFT_SHIFT: u32 = 42;
+pub const UP: u32 = 103;
+pub const RIGHT: u32 = 106;
+pub const DOWN: u32 = 108;
+
+/// A key that is held: its place, and what the others are told of it.
+type Held = (u32, u32);
+pub const SHIFT: Held = (42, 1);
+pub const CONTROL: Held = (29, 4);
 
 const KEYMAP: &str = r#"xkb_keymap {
     xkb_keycodes { include "evdev+aliases(azerty)" };
@@ -69,6 +80,8 @@ struct Shown {
     attached: Option<wl_buffer::WlBuffer>,
     frames: Vec<wl_callback::WlCallback>,
     picture: Option<Picture>,
+    /// The last one of the size before.
+    before: Option<Picture>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +93,12 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// The rows along the bottom.
+    pub fn bottom(&self, rows: u32) -> &[u8] {
+        let length = (rows * self.width * 4) as usize;
+        &self.pixels[self.pixels.len() - length..]
+    }
+
     pub fn count(&self, color: [u8; 3]) -> usize {
         let pixels = self.pixels.as_chunks::<4>().0.iter();
         pixels.filter(|pixel| pixel[..3] == color).count()
@@ -158,6 +177,11 @@ impl Screen {
         self.named(name)?.picture.clone()
     }
 
+    /// The last picture before the size changed.
+    pub fn picture_before(&self, name: &str) -> Option<Picture> {
+        self.named(name)?.before.clone()
+    }
+
     /// Whether it is held by these sides of the screen, and by no other.
     pub fn is_anchored(&self, name: &str, sides: &[Anchor]) -> bool {
         let sides = sides.iter().fold(Anchor::empty(), |all, side| all | *side);
@@ -165,7 +189,7 @@ impl Screen {
     }
 
     /// Presses a key of the surface that has the keyboard.
-    pub fn press(&mut self, key: u32, with_shift: bool) {
+    pub fn press(&mut self, key: u32, held: Option<Held>) {
         let owner = self
             .surfaces
             .values()
@@ -180,14 +204,14 @@ impl Screen {
         for keyboard in keyboards {
             use wl_keyboard::KeyState::{Pressed, Released};
             let mut say = |key, state| keyboard.key(self.serial(), 0, key, state);
-            if with_shift {
-                say(LEFT_SHIFT, Pressed);
-                keyboard.modifiers(0, 1, 0, 0, 0);
+            if let Some((key, mask)) = held {
+                say(key, Pressed);
+                keyboard.modifiers(0, mask, 0, 0, 0);
             }
             say(key, Pressed);
             say(key, Released);
-            if with_shift {
-                say(LEFT_SHIFT, Released);
+            if let Some((key, _)) = held {
+                say(key, Released);
                 keyboard.modifiers(0, 0, 0, 0, 0);
             }
         }
@@ -233,7 +257,12 @@ impl Screen {
             shown.given = Some(size);
         }
         if let Some(buffer) = shown.attached.take() {
-            shown.picture = Some(buffer.data::<Content>().unwrap().read());
+            let picture = buffer.data::<Content>().unwrap().read();
+            let height = picture.height;
+            let last = shown.picture.replace(picture);
+            if last.as_ref().is_some_and(|last| last.height != height) {
+                shown.before = last;
+            }
             buffer.release();
             if shown.is_exclusive && shown.typist.is_none() {
                 let owner = surface.client().map(|client| client.id());

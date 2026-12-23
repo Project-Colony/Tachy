@@ -3,6 +3,7 @@ use crate::engine::card::Source;
 use crate::engine::files::FileList;
 use crate::engine::page::Page;
 use crate::engine::picture::tests::png;
+use crate::engine::search::Query;
 use crate::engine::settings::Settings;
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -496,6 +497,10 @@ fn the_search_looks_at_everything_that_names_a_card() {
             name: "Firefox".into(),
             class: "firefox".into(),
         }),
+        page: Some(Page {
+            address: Some("https://ada.example/".into()),
+            title: Some("Gallery".into()),
+        }),
         ..Draft::of_picture(
             "image/png".into(),
             png(2, 2, [0; 4]),
@@ -505,13 +510,22 @@ fn the_search_looks_at_everything_that_names_a_card() {
     bench.history.pin(text).unwrap();
 
     let index = bench.history.index().unwrap();
-    assert_eq!(index.find("bouleaux foret"), [text]);
-    assert_eq!(index.find("needle"), [link]);
-    assert_eq!(index.find("ete"), [files]);
-    assert_eq!(index.find("home"), [], "the folders are not searched");
-    assert_eq!(index.find("firefox capt"), [picture]);
-    assert_eq!(index.find(".png"), [picture, files]);
-    assert_eq!(index.find("").len(), 4);
+    let find = |typed| {
+        let query = Query::read(typed);
+        let cards = [picture, files, link, text].into_iter();
+        cards
+            .filter(|card| index.has(*card, &query))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(find("bouleaux foret"), [text]);
+    assert_eq!(find("needle"), [link]);
+    assert_eq!(find("ete"), [files]);
+    assert_eq!(find("home"), [], "the folders are not searched");
+    assert_eq!(find("firefox capt"), [picture]);
+    assert_eq!(find("gallery"), [picture], "the words of the page");
+    assert_eq!(find("ada.example"), [picture], "and its address");
+    assert_eq!(find(".png"), [picture, files]);
+    assert_eq!(find("").len(), 4);
 }
 
 #[test]
@@ -609,7 +623,9 @@ fn a_user_of_0_1_0_keeps_every_card() {
     let read = History::read(&places).unwrap().unwrap();
     let before = read.cards().unwrap();
     assert_eq!(before.len(), 3);
-    assert_eq!(read.index().unwrap().find("older").len(), 1);
+    let (index, older) = (read.index().unwrap(), Query::read("older"));
+    let found = before.iter().filter(|card| index.has(card.id, &older));
+    assert_eq!(found.count(), 1);
     assert_eq!(version(&history), 1);
 
     for _ in 0..2 {

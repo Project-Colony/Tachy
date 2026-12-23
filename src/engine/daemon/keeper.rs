@@ -444,6 +444,13 @@ impl Keeper {
                 Ok(()) => return,
                 refused => refused,
             },
+            Request::Make(text) => {
+                let made = self.make(text);
+                match made.and_then(|card| self.offer(card, Some(asker.clone()))) {
+                    Ok(()) => return,
+                    refused => refused,
+                }
+            }
             Request::Pin(card) => found(self.with_history(|history| history.pin(card))),
             Request::Unpin(card) => found(self.with_history(|history| history.unpin(card))),
             Request::Delete(card) => {
@@ -473,6 +480,17 @@ impl Keeper {
             }
         };
         let _ = asker.send(done.map(|()| self.status()));
+    }
+
+    /// A card of a text that the user changed. The one it comes from stays.
+    fn make(&mut self, text: String) -> Result<CardId, Refusal> {
+        let limits = self.limits;
+        if text.len() as u64 > limits.item_bytes {
+            return Err(Refusal::TooLarge(limits.item_bytes));
+        }
+        let draft = Draft::of_text(text.into_bytes());
+        let arrival = self.history.arrival();
+        Ok(self.with_history(|history| history.add(&draft, arrival, &limits))?)
     }
 
     /// The card was taken. It is on the clipboard whatever the disk says.

@@ -11,6 +11,12 @@ pub const MARGIN: f32 = 30.0;
 const GAP: f32 = 15.0;
 /// On both sides of the raised card.
 const WIDE_GAP: f32 = 20.0;
+/// The width of the card that is seen from close, or this many times its height
+/// if that is more: a picture needs it on a large screen.
+const WIDEST: f32 = 880.0;
+const SHAPE: f32 = 1.5;
+/// How much of its neighbours it leaves on each side.
+const SIDES: f32 = 56.0;
 /// Two cards and a part of the next one do not fit on less than this.
 pub const NARROW: f32 = 640.0;
 /// How much of the next card shows beside the raised one, so that the hand
@@ -22,11 +28,28 @@ pub fn height(look: &Look) -> f32 {
     look.px(RAISED.height)
 }
 
+fn margin(look: &Look, width: f32) -> f32 {
+    look.px(MARGIN).min(width * 0.05)
+}
+
+/// The size of a card that is seen from close, on a screen of this width.
+pub fn closest(look: &Look, width: f32, height: f32) -> Size {
+    let sides = if width < look.px(NARROW) {
+        margin(look, width)
+    } else {
+        margin(look, width) + look.px(SIDES)
+    };
+    let widest = look.px(WIDEST).max(height * SHAPE);
+    Size::new(widest.min(width - 2.0 * sides).max(1.0), height)
+}
+
 /// A row of cards, of which one is raised.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plan {
     card: Size,
     raised: Size,
+    /// The size of the raised card when it is seen from close.
+    close: Option<Size>,
     margin: f32,
     gap: f32,
     wide_gap: f32,
@@ -38,7 +61,7 @@ pub struct Plan {
 
 impl Plan {
     pub fn new(look: &Look, area: Size, count: usize, chosen: usize) -> Self {
-        let margin = look.px(MARGIN).min(area.width * 0.05);
+        let margin = margin(look, area.width);
         let widest = (area.width - 2.0 * margin).max(1.0);
         let taken_from_height = (look.px(RAISED.height) - area.height).max(0.0);
         let fitted = |size: Size| {
@@ -50,6 +73,7 @@ impl Plan {
         Self {
             card: fitted(CARD),
             raised: fitted(RAISED),
+            close: None,
             margin,
             gap: look.px(GAP),
             wide_gap: look.px(WIDE_GAP),
@@ -65,6 +89,17 @@ impl Plan {
         self
     }
 
+    /// The raised card is as large as this, and the others make room.
+    pub fn with_close_card(mut self, size: Size) -> Self {
+        self.close = Some(size);
+        self
+    }
+
+    /// The width of the raised card once it has its place.
+    fn raised_width(&self) -> f32 {
+        self.close.unwrap_or(self.raised).width
+    }
+
     pub fn chosen(&self) -> usize {
         self.chosen
     }
@@ -77,7 +112,9 @@ impl Plan {
         let extra = match card.cmp(&self.chosen) {
             std::cmp::Ordering::Less => 0.0,
             std::cmp::Ordering::Equal => before,
-            std::cmp::Ordering::Greater => before + self.raised.width - self.card.width + more_gap,
+            std::cmp::Ordering::Greater => {
+                before + self.raised_width() - self.card.width + more_gap
+            }
         };
         card as f32 * step + extra
     }
@@ -99,7 +136,7 @@ impl Plan {
         let whole = self.left(last) + self.width_of(last);
         let peek = |is_end: bool| if is_end { 0.0 } else { self.card.width * PEEK };
         let left = self.left(self.chosen);
-        let right = left + self.raised.width;
+        let right = left + self.raised_width();
         // The first card is shown whole as soon as it can.
         let furthest = if self.chosen <= 1 {
             0.0
@@ -117,7 +154,11 @@ impl Plan {
     }
 
     fn width_of(&self, card: usize) -> f32 {
-        self.size(f32::from(u8::from(card == self.chosen))).width
+        if card == self.chosen {
+            self.raised_width()
+        } else {
+            self.card.width
+        }
     }
 
     /// The place of a card in the area.
@@ -178,6 +219,37 @@ mod tests {
                     }
                 }
                 assert_eq!(slide, 0.0, "back at the start");
+            }
+        });
+    }
+
+    #[test]
+    fn a_card_seen_from_close_pushes_its_neighbours_and_stays_whole() {
+        with_globals(|| {
+            let look = Look::current(560.0);
+            for width in [240.0, 700.0, 1160.0, 3440.0] {
+                let close = closest(&look, width, 400.0);
+                assert!(close.width <= width && close.width <= 880.0);
+                let mut slide = 0.0;
+                for chosen in 0..20 {
+                    let plan = plan(width, 20, chosen).with_close_card(close);
+                    slide = plan.slide(slide);
+                    let left = plan.place(plan.left(chosen), slide, 1.0).x;
+                    assert!(
+                        left >= -0.5 && left + close.width <= width + 0.5,
+                        "{chosen} on {width}: {left}"
+                    );
+                    if chosen > 0 {
+                        let before = plan.place(plan.left(chosen - 1), slide, 0.0);
+                        assert!(before.x + before.width < left);
+                        let is_seen = before.x + before.width > 0.0;
+                        assert!(is_seen || width < NARROW, "{chosen} on {width}");
+                    }
+                    if chosen < 19 {
+                        let after = plan.place(plan.left(chosen + 1), slide, 0.0);
+                        assert!(after.x > left + close.width);
+                    }
+                }
             }
         });
     }

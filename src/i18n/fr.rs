@@ -100,6 +100,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Cette carte n’est plus dans l’historique.",
     ),
     (
+        "refusal_too_large",
+        "Ce texte dépasse {limit}, la limite d’une carte. Les préférences permettent de l’augmenter.",
+    ),
+    (
         "refusal_paused",
         "L’enregistrement est déjà en pause\u{a0}: aucune prochaine copie à laisser de côté.",
     ),
@@ -170,10 +174,18 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_close", "Échap ferme"),
     ("hint_search_end", "Échap finit la recherche"),
     ("hint_search", "Entrée copie, Alt+chiffre prend une carte"),
+    (
+        "hint_filters",
+        "/image  /lien  /fichier  /couleur  /épinglée",
+    ),
     ("hand_empty", "Copiez quelque chose, sa carte apparaît ici."),
     (
         "hand_nothing_found",
         "Aucune carte ne contient «\u{a0}{words}\u{a0}». Échap les montre toutes.",
+    ),
+    (
+        "hand_nothing_of_kind",
+        "Il n’y a aucune carte de ce genre. Échap les montre toutes.",
     ),
     (
         "hand_cannot_search",
@@ -208,6 +220,77 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "delete_pinned",
         "Cette carte est épinglée. Appuyez encore sur Maj+Suppr, ou sur la corbeille, pour la supprimer.",
+    ),
+    ("sign_look", "Agrandir"),
+    ("sign_look_keys", "Agrandir (Haut)"),
+    ("sign_back_keys", "Reposer (Bas)"),
+    (
+        "hint_close_up",
+        "Gauche et Droite changent de carte, Bas la repose",
+    ),
+    (
+        "hint_edit",
+        "Ctrl+Entrée en fait une nouvelle carte, Échap quitte",
+    ),
+    ("close_text", "Texte"),
+    ("close_letters", "{count} caractères"),
+    ("close_from", "probablement depuis {source}"),
+    ("close_page", "Page\u{a0}: {address}"),
+    ("close_changes", "Nouvelle carte\u{a0}:"),
+    (
+        "picture_not_shown",
+        "Cette image est abîmée, ou trop grande pour être montrée. Vous pouvez toujours la copier et l’enregistrer.",
+    ),
+    ("zoom_whole", "Entière"),
+    ("zoom_full", "100\u{a0}%"),
+    ("files_in", "dans {folder}"),
+    ("file_folder", "dossier"),
+    ("file_unknown", "taille inconnue"),
+    ("notation_this", "cette carte"),
+    ("change_one_line", "Sur une ligne"),
+    ("change_trimmed", "Sans blancs aux bouts"),
+    ("change_untracked", "Sans pistage"),
+    ("change_quoted", "Protégé pour un terminal"),
+    ("act_copy", "Copier (Entrée)"),
+    ("act_edit", "Modifier (Ctrl+E)"),
+    ("act_save", "Enregistrer (Ctrl+S)"),
+    ("act_open_link", "Ouvrir le lien (Ctrl+O)"),
+    ("act_open_page", "Ouvrir sa page (Ctrl+O)"),
+    ("edit_title", "Modifier le texte"),
+    ("edit_keep", "En faire une carte (Ctrl+Entrée)"),
+    ("edit_undo", "Annuler (Ctrl+Z)"),
+    ("edit_redo", "Rétablir (Ctrl+Y)"),
+    ("edit_cancel", "Quitter (Échap)"),
+    (
+        "edit_leaves",
+        "Vos changements ne sont encore dans aucune carte. Échap encore une fois les abandonne.",
+    ),
+    (
+        "edit_blank",
+        "Il ne reste aucun texte pour en faire une carte.",
+    ),
+    ("edit_only_text", "Seul un texte peut être modifié."),
+    (
+        "edit_too_large",
+        "Ce texte dépasse {limit}\u{a0}: il peut être lu ici, pas modifié.",
+    ),
+    (
+        "made_card",
+        "Une nouvelle carte est faite. Elle est dans le presse-papiers.",
+    ),
+    ("saved", "Enregistré\u{a0}: {path}"),
+    (
+        "save_failed",
+        "La carte n’est pas enregistrée\u{a0}: {reason}",
+    ),
+    ("save_files", "Ces fichiers sont déjà sur le disque."),
+    (
+        "open_nothing",
+        "Cette carte ne vient d’aucune page connue de Tachy.",
+    ),
+    (
+        "open_failed",
+        "La page n’a pas pu s’ouvrir\u{a0}: aucun navigateur n’a répondu. Copiez plutôt son adresse.",
     ),
     ("sign_delete_keys", "Supprimer (Maj+Suppr)"),
     ("sign_pin", "Épingler"),
@@ -523,7 +606,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("privacy_page", "Copies faites dans un navigateur"),
     (
         "privacy_page_desc",
-        "Firefox et les navigateurs issus de Chromium donnent l’adresse complète de la page avec une copie. {name} la garde avec la carte, et l’efface avec elle. Pour la lire\u{a0}: tachy list --json --content.",
+        "Firefox et les navigateurs issus de Chromium donnent l’adresse complète de la page avec une copie. {name} la garde avec la carte, et l’efface avec elle. La carte agrandie la montre, et Ctrl+O l’ouvre dans votre navigateur.",
     ),
     ("privacy_disk", "Sur le disque"),
     (
@@ -585,6 +668,36 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "keys_verbatim_do",
         "Écrire la touche suivante dans la recherche, même un chiffre",
+    ),
+    ("keys_filters", "/image, /lien"),
+    (
+        "keys_filters_do",
+        "Montrer un seul genre de cartes. Il y a aussi /fichier, /couleur et /épinglée",
+    ),
+    ("keys_closer", "Haut, Bas, clic droit"),
+    (
+        "keys_closer_do",
+        "Agrandir la carte levée pour tout voir, et la reposer",
+    ),
+    ("keys_edit", "Ctrl+E"),
+    (
+        "keys_edit_do",
+        "Modifier un texte. Cela fait une nouvelle carte, la première reste",
+    ),
+    ("keys_save", "Ctrl+S"),
+    (
+        "keys_save_do",
+        "Enregistrer la carte dans le dossier Tachy de vos images ou de vos documents",
+    ),
+    ("keys_open", "Ctrl+O"),
+    (
+        "keys_open_do",
+        "Ouvrir le lien, ou la page d’où vient la copie",
+    ),
+    ("keys_zoom", "Ctrl++, Ctrl+-, Ctrl+0"),
+    (
+        "keys_zoom_do",
+        "Dans une image agrandie\u{a0}: plus grand, plus petit, entière ou 100\u{a0}%. La molette aussi, et Ctrl+flèches la déplacent",
     ),
     ("keys_pin", "Ctrl+P"),
     ("keys_pin_do", "Épingler la carte levée, ou la détacher"),

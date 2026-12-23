@@ -16,6 +16,9 @@ pub fn refusal(refusal: &Refusal) -> String {
         Refusal::Paused => "refusal_paused",
         Refusal::NotOnThisSystem => "refusal_not_on_this_system",
         Refusal::Storage(problem) => return storage(problem),
+        Refusal::TooLarge(limit) => {
+            return t_with("refusal_too_large", &[("limit", &size(*limit))]);
+        }
         Refusal::OtherVersion(version) => return other_version(version),
     };
     t_with(key, &[("name", NAME)])
@@ -160,6 +163,23 @@ pub fn size(bytes: u64) -> String {
         format!("{}{mark}{}", tenths / 10, tenths % 10)
     };
     t_with(key, &[("number", &number)])
+}
+
+/// A number with a space or a comma between the thousands.
+pub fn number(number: usize) -> String {
+    let digits = number.to_string();
+    let separator = match locale() {
+        Locale::Fr => '\u{202f}',
+        Locale::En => ',',
+    };
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3 * 3);
+    for (place, digit) in digits.chars().enumerate() {
+        if place > 0 && (digits.len() - place).is_multiple_of(3) {
+            grouped.push(separator);
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
 
 #[cfg(test)]
