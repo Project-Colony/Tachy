@@ -5,7 +5,7 @@ use super::BINARY;
 use crate::app::paused;
 use crate::engine::control::{self, Became, LastCopy, Refusal, Request, Status};
 use crate::engine::history::{self, MOST_PINS, Space};
-use crate::engine::{Card, CardId, Content, Face, History, Places, StorageProblem, openings};
+use crate::engine::{Card, CardId, Content, Face, History, Places, openings};
 use crate::i18n::{t, t_with};
 use crate::wording;
 use serde_json::{Map, Value, json};
@@ -38,23 +38,23 @@ impl Said {
 
 type Report = Result<Said, String>;
 
-fn read(places: &Places) -> Result<Option<History>, String> {
-    History::read(places).map_err(|problem| wording::storage(&problem))
-}
-
-fn cards_of(history: Option<&History>) -> Result<Vec<Card>, String> {
-    let cards = history.map_or(Ok(Vec::new()), History::cards);
-    cards.map_err(|problem| wording::storage(&problem))
+/// Something of the history, or nothing when nothing was ever kept.
+fn look<T: Default>(
+    places: &Places,
+    work: impl Fn(&History) -> history::Result<T>,
+) -> Result<T, String> {
+    let found = History::look(places, work).map_err(|problem| wording::storage(&problem))?;
+    Ok(found.unwrap_or_default())
 }
 
 /// It goes well when the clipboard is followed.
 pub fn status(places: &Places, as_json: bool) -> Report {
     let answer = control::ask(places, Request::Status);
-    let history = read(places)?;
-    let loose = cards_of(history.as_ref())?;
-    let loose = loose.iter().filter(|card| !card.pinned).count();
-    let space = history.map_or(Ok(Space::default()), |history| history.space());
-    let space = space.map_err(|problem| wording::storage(&problem))?;
+    let (loose, space) = look(places, |history| {
+        let cards = history.cards()?;
+        let loose = cards.iter().filter(|card| !card.pinned).count();
+        Ok((loose, history.space()?))
+    })?;
     let openings: Vec<_> = openings::read(places)
         .iter()
         .map(|time| time.as_millis() as u64)
@@ -206,20 +206,16 @@ fn status_json(
 
 /// Nothing of what the cards hold, unless `with_content`.
 pub fn list(places: &Places, as_json: bool, with_content: bool) -> Report {
-    let history = read(places)?;
-    let cards = cards_of(history.as_ref())?;
-    let content = |card: &Card| -> Option<Content> {
-        history
-            .as_ref()?
-            .content(card.id)
-            .ok()?
-            .filter(|_| with_content)
+    let cards = look(places, History::cards)?;
+    let content = |card: &Card| match with_content {
+        true => look(places, |history| history.content(card.id)),
+        false => Ok(None),
     };
     if as_json {
         let list: Vec<_> = cards
             .iter()
-            .map(|card| card_json(card, with_content, content(card)))
-            .collect();
+            .map(|card| Ok(card_json(card, with_content, content(card)?)))
+            .collect::<Result<_, String>>()?;
         return Ok(Said::well(format!("{:#}\n", Value::Array(list))));
     }
     if cards.is_empty() {
@@ -346,12 +342,7 @@ fn card_json(card: &Card, with_content: bool, content: Option<Content>) -> Value
 
 /// The content of a card, byte for byte, unless a terminal shows it.
 pub fn show(places: &Places, card: CardId) -> Report {
-    let content = match read(places)? {
-        Some(history) => history.content(card),
-        None => Ok(None),
-    };
-    let content = content
-        .map_err(|problem: StorageProblem| wording::storage(&problem))?
+    let content = look(places, |history| history.content(card))?
         .ok_or_else(|| wording::refusal(&Refusal::NoCard))?;
     let on_a_terminal = io::stdout().is_terminal();
     let bytes = match content {

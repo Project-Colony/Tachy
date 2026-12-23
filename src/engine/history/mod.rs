@@ -30,6 +30,9 @@ const CACHEDIR_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
 /// How much of each text the search looks at, in bytes.
 const SEARCHED: usize = 100_000;
 
+/// For the daemon to start a file.
+const STARTING: Duration = Duration::from_millis(500);
+
 /// Pinned cards have no limit of age, and these two, so that a few large ones do
 /// not fill the disk in silence.
 pub const MOST_PINS: usize = 100;
@@ -232,10 +235,26 @@ impl History {
             }
             // The daemon starts a file, or clears it: it takes a few
             // milliseconds, unless the disk is full.
-            if start.elapsed() > Duration::from_millis(500) {
+            if start.elapsed() > STARTING {
                 return Ok(None);
             }
             thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Reads something of the history, once more when the daemon started the file
+    /// again in between: it does to clear it.
+    pub fn look<T>(places: &Places, work: impl Fn(&Self) -> Result<T>) -> Result<Option<T>> {
+        let start = Instant::now();
+        loop {
+            let found = Self::read(places)
+                .and_then(|history| history.map(|history| work(&history)).transpose());
+            match found {
+                Err(StorageProblem::Lost) if start.elapsed() < STARTING => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                found => return found,
+            }
         }
     }
 

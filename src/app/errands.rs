@@ -26,18 +26,10 @@ const START: Duration = Duration::from_secs(4);
 /// The cards, then the texts to search in.
 pub fn read_cards(places: &Places) -> Task<Message> {
     let (cards, texts) = (places.clone(), places.clone());
-    let cards = background::run(move || {
-        Message::Read(
-            History::read(&cards)
-                .and_then(|history| history.map(|history| history.cards()).transpose()),
-        )
-    });
+    let cards = background::run(move || Message::Read(History::look(&cards, History::cards)));
     let texts = background::run(move || {
-        let index = History::read(&texts).and_then(|history| match history {
-            Some(history) => history.index(),
-            None => Ok(Default::default()),
-        });
-        Message::Indexed(index)
+        let index = History::look(&texts, History::index);
+        Message::Indexed(index.map(Option::unwrap_or_default))
     });
     cards.chain(texts)
 }
@@ -84,14 +76,11 @@ pub fn read_details(places: &Places, cards: Vec<CardId>) -> Task<Message> {
     }
     let places = places.clone();
     background::run(move || {
-        let details = History::read(&places).map(|history| {
-            let Some(history) = history else {
-                return Vec::new();
-            };
-            let read = |id| Some((id, detail(&history, id)?));
-            cards.into_iter().filter_map(read).collect()
+        let details = History::look(&places, |history| {
+            let read = |id: &CardId| Some((*id, detail(history, *id)?));
+            Ok(cards.iter().filter_map(read).collect())
         });
-        Message::Detailed(details.unwrap_or_default())
+        Message::Detailed(details.ok().flatten().unwrap_or_default())
     })
 }
 
@@ -234,11 +223,7 @@ pub fn look_at_desktop() -> Task<Message> {
 pub fn measure(places: &Places) -> Task<Message> {
     let places = places.clone();
     background::run(move || {
-        let space = History::read(&places)
-            .ok()
-            .flatten()
-            .and_then(|history| history.space().ok());
-        Message::Measured(space)
+        Message::Measured(History::look(&places, History::space).ok().flatten())
     })
 }
 

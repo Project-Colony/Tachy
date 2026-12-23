@@ -438,7 +438,7 @@ fn a_damaged_file_does_not_stop_the_program() {
 fn a_history_of_a_later_version_is_left_alone() {
     let mut bench = Bench::new();
     bench.copy("later");
-    bench.history.recent.pretend("user_version = 99");
+    bench.history.recent.pretend("PRAGMA user_version = 99");
     let before = fs::read(bench.places.history()).unwrap();
 
     assert!(matches!(
@@ -456,7 +456,7 @@ fn a_history_of_a_later_version_is_left_alone() {
 fn a_full_disk_refuses_the_copy_and_keeps_the_others() {
     let mut bench = Bench::new();
     bench.copy("before");
-    bench.history.recent.pretend("max_page_count = 20");
+    bench.history.recent.pretend("PRAGMA max_page_count = 20");
     let arrival = bench.history.arrival();
     let large = Draft::of_text(vec![b'x'; 200_000]);
     assert_eq!(
@@ -700,10 +700,8 @@ fn one_unreadable_card_hides_no_other() {
     let mut bench = Bench::new();
     bench.copy("good");
     let bad = bench.copy("bad");
-    rusqlite::Connection::open(bench.places.history())
-        .unwrap()
-        .execute("UPDATE cards SET face = '{' WHERE id = ?1", [bad.0])
-        .unwrap();
+    let odd = format!("UPDATE cards SET face = '{{' WHERE id = {}", bad.0);
+    bench.history.recent.pretend(&odd);
     assert_eq!(bench.texts(), ["good"]);
 }
 
@@ -721,7 +719,7 @@ fn in_a_session() -> Bench {
 fn a_copy_that_the_disk_refuses_stays_in_memory_until_there_is_room() {
     let mut bench = in_a_session();
     bench.copy("before");
-    let full = "max_page_count = 20";
+    let full = "PRAGMA max_page_count = 20";
     bench.history.recent.pretend(full);
     let large = Draft::of_text(vec![b'x'; 200_000]);
     let card = bench.add(&large);
@@ -734,13 +732,18 @@ fn a_copy_that_the_disk_refuses_stays_in_memory_until_there_is_room() {
     let cards = read.cards().unwrap();
     assert_eq!((cards.len(), cards[0].id), (2, card));
     assert!(read.content(card).unwrap().is_some());
+    // Windows deletes no file that someone reads.
+    drop(read);
     assert_eq!(bench.add(&large), card, "the same copy is the same card");
     bench.history.renew(card).unwrap();
 
     // Still no room, then some.
     bench.history.save();
     assert!(bench.history.refused().is_some());
-    bench.history.recent.pretend("max_page_count = 100000");
+    bench
+        .history
+        .recent
+        .pretend("PRAGMA max_page_count = 100000");
     bench.history.save();
     assert_eq!(bench.history.refused(), None);
     assert!(!unsaved.exists());
@@ -758,7 +761,7 @@ fn a_copy_that_the_disk_refuses_stays_in_memory_until_there_is_room() {
 #[test]
 fn what_is_in_memory_can_be_deleted_and_cleared() {
     let mut bench = in_a_session();
-    bench.history.recent.pretend("max_page_count = 20");
+    bench.history.recent.pretend("PRAGMA max_page_count = 20");
     let large = |letter: u8| Draft::of_text(vec![letter; 200_000]);
     let card = bench.add(&large(b'x'));
     assert!(bench.history.delete(card).unwrap());
@@ -842,10 +845,10 @@ fn pinned_cards_have_a_limit_of_their_own() {
 
     // The room they take counts too.
     bench.history.unpin(card).unwrap();
-    let database = rusqlite::Connection::open(bench.places.pins()).unwrap();
-    let all_the_room = "UPDATE cards SET bytes = ?1 WHERE id = (SELECT MIN(id) FROM cards)";
-    let most = MOST_PINNED_BYTES as i64 - 10;
-    database.execute(all_the_room, [most]).unwrap();
+    bench.history.pins.pretend(&format!(
+        "UPDATE cards SET bytes = {} WHERE id = (SELECT MIN(id) FROM cards)",
+        MOST_PINNED_BYTES - 10
+    ));
     assert_eq!(bench.history.pin(card), Err(StorageProblem::PinsFull));
 }
 

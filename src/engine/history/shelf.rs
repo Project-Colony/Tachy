@@ -452,12 +452,11 @@ impl Shelf {
         Ok(())
     }
 
-    /// For the tests that need a full disk or a file of another version.
+    /// For the tests that need a full disk, a file of another version or an odd
+    /// card. Windows does not let a second connection change the file.
     #[cfg(test)]
-    pub fn pretend(&self, pragma: &str) {
-        self.database
-            .execute_batch(&format!("PRAGMA {pragma}"))
-            .unwrap();
+    pub fn pretend(&self, sql: &str) {
+        self.database.execute_batch(sql).unwrap();
     }
 }
 

@@ -455,6 +455,7 @@ fn a_daemon_that_does_not_follow_any_more_is_found_out() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_daemon_of_an_older_version_gives_way_when_it_holds_nothing() {
     with_globals(|| {

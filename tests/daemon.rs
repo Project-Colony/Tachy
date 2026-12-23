@@ -14,7 +14,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use tachy::engine::control::{self, NotKept, Refusal, Request, Status};
-use tachy::engine::{Card, CardId, Content, Face, History, Places};
+use tachy::engine::{Card, CardId, Content, Face, History, Places, history};
 use tempfile::TempDir;
 use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::Anchor;
 
@@ -117,24 +117,25 @@ impl World {
         self.ask(Request::Status).last_refused().cloned()
     }
 
-    fn history(&self) -> History {
-        History::read(&self.places).unwrap().unwrap()
+    fn look<T>(&self, work: impl Fn(&History) -> history::Result<T>) -> T {
+        History::look(&self.places, work).unwrap().unwrap()
     }
 
     fn cards(&self) -> Vec<Card> {
-        self.history().cards().unwrap()
+        self.look(History::cards)
     }
 
     fn texts(&self) -> Vec<String> {
-        let history = self.history();
-        let cards = history.cards().unwrap();
-        cards
-            .iter()
-            .map(|card| match history.content(card.id).unwrap().unwrap() {
-                Content::Text(text) => String::from_utf8(text).unwrap(),
-                other => format!("{other:?}"),
-            })
-            .collect()
+        self.look(|history| {
+            let cards = history.cards()?;
+            let text = |card: &Card| {
+                Ok(match history.content(card.id)? {
+                    Some(Content::Text(text)) => String::from_utf8(text).unwrap(),
+                    other => format!("{other:?}"),
+                })
+            };
+            cards.iter().map(text).collect()
+        })
     }
 
     /// Copies, and waits for the card.
@@ -848,7 +849,7 @@ fn a_pause_with_an_end_ends_by_itself_even_after_a_restart() {
     let mut world = World::new();
     let status = world.ask(Request::PauseFor(2));
     let end = status.paused_until.unwrap();
-    assert!(status.paused && end > tachy::engine::history::now());
+    assert!(status.paused && end > history::now());
     assert_eq!(world.copy_in_vain(text("private")), NotKept::Paused);
     assert_eq!(
         control::ask(&world.places, Request::Skip),
