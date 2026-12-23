@@ -46,11 +46,16 @@ impl Bench {
         self.add(&Draft::of_text(text.into()))
     }
 
-    /// The daemon stops and starts again.
-    fn restart(&mut self) {
-        // Closed first: two daemons never have the files at once.
+    /// The daemon ends: two of them never have the files at once, and Windows
+    /// deletes none that is open.
+    fn close(&mut self) {
         let elsewhere = Places::new(self.folder.path().join("elsewhere"), None);
         self.history = History::open(&elsewhere, Home::Disk).unwrap();
+    }
+
+    /// The daemon stops and starts again.
+    fn restart(&mut self) {
+        self.close();
         self.history = History::open(&self.places, Home::Disk).unwrap();
     }
 
@@ -954,9 +959,7 @@ fn a_closed_history_is_cleared_to_its_last_file() {
         let unsaved = bench.places.unsaved().unwrap();
         fs::write(unsaved.with_extension("damaged"), marker).unwrap();
         let history = bench.places.history();
-        // Closed, as when the daemon has ended.
-        let elsewhere = Places::new(bench.folder.path().join("elsewhere"), None);
-        bench.history = History::open(&elsewhere, Home::Disk).unwrap();
+        bench.close();
         fs::write(history.with_extension("db.damaged"), marker).unwrap();
         if !has_history {
             fs::remove_file(&history).unwrap();

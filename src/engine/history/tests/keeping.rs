@@ -102,21 +102,13 @@ fn a_card_can_be_deleted_from_a_full_disk() {
 
 #[test]
 fn each_kind_of_card_has_its_own_life() {
-    let kinds = || {
-        [
-            ("text", Draft::of_text("a text".into())),
-            ("link", Draft::of_text("https://example.org".into())),
-            ("colour", Draft::of_text("#ff7c1e".into())),
-            (
-                "picture",
-                Draft::of_picture("image/png".into(), png(4, 4, [9; 4]), None),
-            ),
-            (
-                "files",
-                Draft::of_files(FileList::from_uri_list(b"file:///a")),
-            ),
-        ]
-    };
+    let kinds = [
+        Draft::of_text("a text".into()),
+        Draft::of_text("https://example.org".into()),
+        Draft::of_text("#ff7c1e".into()),
+        Draft::of_picture("image/png".into(), png(4, 4, [9; 4]), None),
+        Draft::of_files(FileList::from_uri_list(b"file:///a")),
+    ];
     let lives = Lives {
         texts: 100,
         pictures: 200,
@@ -127,10 +119,15 @@ fn each_kind_of_card_has_its_own_life() {
         lives,
         ..bench.limits
     };
-    for (_, draft) in kinds() {
-        bench.copied(&draft, 0);
+    let start = now();
+    for draft in kinds {
+        // All at the same second.
+        let arrival = Arrival {
+            at: start,
+            ..bench.history.arrival()
+        };
+        bench.history.add(&draft, arrival, &bench.limits).unwrap();
     }
-    let start = bench.history.cards().unwrap()[0].copied_at;
     for (after, left) in [(99, 5), (100, 2), (199, 2), (200, 1), (299, 1), (300, 0)] {
         let cards = bench.history.cards().unwrap();
         let all: Vec<&Card> = cards.iter().collect();
@@ -168,8 +165,7 @@ fn nothing_but_the_user_takes_a_pinned_card() {
     bench.restart();
     assert_eq!(bench.history.cards().unwrap(), [card]);
     let places = bench.places.clone();
-    let elsewhere = Places::new(bench.folder.path().join("elsewhere"), None);
-    bench.history = History::open(&elsewhere, Home::Disk).unwrap();
+    bench.close();
     assert_eq!(History::forget_closed(&places, Some(0), false).unwrap(), 0);
     let read = History::read(&places).unwrap().unwrap();
     assert_eq!(ids(&read), [pinned]);
@@ -355,6 +351,7 @@ fn a_history_goes_to_memory_and_comes_back_whole() {
 
     // Everything works there, and after a restart in the same session.
     let new = bench.copy("new");
+    bench.close();
     bench.history = History::open(&places, Home::Memory).unwrap();
     assert_eq!(bench.history.home(), Home::Memory);
     assert_eq!(ids(&bench.history)[0], new);
@@ -394,6 +391,7 @@ fn a_move_that_was_stopped_leaves_one_history_with_every_card() {
             assert_eq!(read(&places), before, "for the interface: {what}");
             // The user can have changed their mind before the next start.
             let wanted = if step == 1 { from } else { to };
+            bench.close();
             bench.history = History::open(&places, wanted).unwrap();
             assert_eq!(everything(&bench.history), before, "{what}");
             bench.history.move_to(&places, to).unwrap();
@@ -464,8 +462,7 @@ fn a_new_session_starts_without_the_history_and_with_the_pinned_cards() {
     let mut bench = full();
     let places = bench.places.clone();
     bench.history.move_to(&places, Home::Memory).unwrap();
-    let elsewhere = Places::new(bench.folder.path().join("elsewhere"), None);
-    bench.history = History::open(&elsewhere, Home::Disk).unwrap();
+    bench.close();
     fs::remove_file(places.history_in_memory().unwrap()).unwrap();
     // Before the daemon has started, and after.
     let texts = |history: &History| {

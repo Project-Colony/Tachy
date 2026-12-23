@@ -427,7 +427,8 @@ impl Shelf {
             ));
         }
         drop(copy);
-        fs::File::open(file)?.sync_all()?;
+        // Windows wants a file that can be written.
+        fs::File::options().write(true).open(file)?.sync_all()?;
         Ok(())
     }
 
