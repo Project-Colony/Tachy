@@ -205,19 +205,21 @@ mod tests {
     #[test]
     fn a_file_that_is_not_written_has_a_reason_that_can_be_read() {
         with_globals(|| {
-            let of_system = |code| unwritten(&io::Error::from_raw_os_error(code));
-            #[cfg(target_os = "linux")]
-            for (code, reason) in [
-                (28, "le disque est plein."),
-                (122, "le disque est plein."),
-                (13, "vous n’avez pas le droit d’écrire dans son dossier."),
-                (30, "le disque est en lecture seule."),
-                (2, "son dossier est introuvable."),
-                (20, "son dossier est introuvable."),
+            use io::ErrorKind as Kind;
+            for (kind, reason) in [
+                (Kind::StorageFull, "le disque est plein."),
+                (Kind::QuotaExceeded, "le disque est plein."),
+                (
+                    Kind::PermissionDenied,
+                    "vous n’avez pas le droit d’écrire dans son dossier.",
+                ),
+                (Kind::ReadOnlyFilesystem, "le disque est en lecture seule."),
+                (Kind::NotFound, "son dossier est introuvable."),
+                (Kind::NotADirectory, "son dossier est introuvable."),
             ] {
-                assert_eq!(of_system(code), reason, "{code}");
+                assert_eq!(unwritten(&kind.into()), reason);
             }
-            assert!(of_system(5).contains("os error 5"));
+            assert!(unwritten(&io::Error::other("a reason")).contains("a reason"));
         });
     }
 
