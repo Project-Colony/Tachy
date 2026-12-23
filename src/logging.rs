@@ -3,9 +3,10 @@
 
 use crate::NAME;
 use colony_ui::paths;
-use std::fs::File;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 
@@ -32,6 +33,17 @@ impl Log {
     }
 }
 
+/// Before the reason for which the daemon ends.
+pub const STOPPED: &str = "stopped: ";
+
+/// Why a daemon that was started at this time has ended, from its log.
+pub fn reason_to_stop(log: &Path, started: SystemTime) -> Option<String> {
+    let written = fs::metadata(log).and_then(|log| log.modified()).ok()?;
+    let log = fs::read_to_string(log).ok()?;
+    let (_, reason) = log.lines().last()?.split_once(STOPPED)?;
+    (written >= started).then(|| reason.to_string())
+}
+
 /// Starts logging, in a file that holds one run and starts empty at each
 /// launch. A desktop launch has no terminal, and a Windows build no console,
 /// so stderr alone would reach nobody. `RUST_LOG` replaces the default filter.
@@ -51,5 +63,30 @@ pub fn init(log: Log) {
             builder.with_writer(std::io::stderr).init();
             tracing::warn!("no log file, stderr only: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn the_reason_is_the_last_line_of_a_log_of_this_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let log = folder.path().join("daemon.log");
+        let start = SystemTime::now() - Duration::from_secs(5);
+        assert_eq!(reason_to_stop(&log, start), None);
+        fs::write(
+            &log,
+            "INFO a\nERROR tachy::cli: stopped: Le disque est plein.\n",
+        )
+        .unwrap();
+        let reason = Some("Le disque est plein.".to_string());
+        assert_eq!(reason_to_stop(&log, start), reason);
+        let later = SystemTime::now() + Duration::from_secs(5);
+        assert_eq!(reason_to_stop(&log, later), None, "of an older daemon");
+        fs::write(&log, "INFO following the clipboard\n").unwrap();
+        assert_eq!(reason_to_stop(&log, start), None);
     }
 }

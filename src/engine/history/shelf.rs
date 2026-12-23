@@ -11,8 +11,8 @@ use crate::engine::places::create_private_file;
 use crate::engine::settings::Limits;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params};
 use std::fs;
-use std::io;
-use std::path::Path;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// `PRAGMA user_version` of the schema below. A later one needs a migration.
@@ -44,6 +44,16 @@ PRAGMA user_version = 1;
 
 impl From<rusqlite::Error> for StorageProblem {
     fn from(error: rusqlite::Error) -> Self {
+        // The file was moved or deleted while it was open.
+        const MOVED: i32 = rusqlite::ffi::SQLITE_READONLY_DBMOVED;
+        let is_moved = error
+            .sqlite_error()
+            .is_some_and(|error| error.extended_code.get() == MOVED);
+        // Emptied, and the disk had no room for new tables.
+        let is_bare = error.to_string().contains("no such table");
+        if is_damaged(&error) || is_moved || is_bare {
+            return Self::Lost;
+        }
         match error.sqlite_error_code() {
             Some(ErrorCode::DiskFull) => Self::DiskFull,
             Some(ErrorCode::ReadOnly | ErrorCode::CannotOpen | ErrorCode::PermissionDenied) => {
@@ -61,7 +71,10 @@ fn is_damaged(error: &rusqlite::Error) -> bool {
     )
 }
 
-pub struct Shelf(Connection);
+pub struct Shelf {
+    database: Connection,
+    file: PathBuf,
+}
 
 impl Shelf {
     /// Opens the file to write, and creates it if needed. When it is damaged,
@@ -85,38 +98,51 @@ impl Shelf {
             create_private_file(file)?;
         }
 
-        let shelf = Self(connect(file)?);
-        if shelf.version()? == 0 {
+        Self::started(file)
+    }
+
+    /// Opens a file that exists, and prepares it if it is empty.
+    fn started(file: &Path) -> Result<Self> {
+        let shelf = Self::of(file)?;
+        if !shelf.is_ready()? {
             // Has to come before the first table, or a deletion gives no room
             // back to the disk.
-            shelf.0.execute_batch("PRAGMA auto_vacuum = INCREMENTAL")?;
             shelf
-                .0
+                .database
+                .execute_batch("PRAGMA auto_vacuum = INCREMENTAL")?;
+            shelf
+                .database
                 .execute_batch(&format!("BEGIN IMMEDIATE; {SCHEMA} COMMIT"))?;
         }
-        shelf.known()
+        Ok(shelf)
     }
 
     /// Opens a file that exists, to read it. The connection can write all the
-    /// same: SQLite may have to undo what a sudden stop left half done.
-    pub fn open(file: &Path) -> Result<Self> {
-        Self(connect(file)?).known()
+    /// same: SQLite may have to undo what a sudden stop left half done. `None`
+    /// when the daemon has not prepared it yet.
+    pub fn open(file: &Path) -> Result<Option<Self>> {
+        let shelf = Self::of(file)?;
+        Ok(shelf.is_ready()?.then_some(shelf))
     }
 
-    fn known(self) -> Result<Self> {
-        if self.version()? == VERSION {
-            Ok(self)
-        } else {
-            Err(StorageProblem::TooRecent)
+    fn of(file: &Path) -> Result<Self> {
+        Ok(Self {
+            database: connect(file)?,
+            file: file.to_path_buf(),
+        })
+    }
+
+    /// `false` for a file that holds nothing yet.
+    fn is_ready(&self) -> Result<bool> {
+        match self.number("PRAGMA user_version")? {
+            0 => Ok(false),
+            VERSION => Ok(true),
+            _ => Err(StorageProblem::TooRecent),
         }
     }
 
-    fn version(&self) -> Result<i64> {
-        self.number("PRAGMA user_version")
-    }
-
     fn number(&self, query: &str) -> Result<i64> {
-        Ok(self.0.query_row(query, [], |row| row.get(0))?)
+        Ok(self.database.query_row(query, [], |row| row.get(0))?)
     }
 
     /// The highest identifier or rank in use.
@@ -130,7 +156,7 @@ impl Shelf {
 
     pub fn oldest(&self) -> Result<Option<i64>> {
         let oldest = "SELECT MIN(copied_at) FROM cards";
-        Ok(self.0.query_row(oldest, [], |row| row.get(0))?)
+        Ok(self.database.query_row(oldest, [], |row| row.get(0))?)
     }
 
     pub fn cards(&self, pinned: bool) -> Result<Vec<Card>> {
@@ -140,7 +166,7 @@ impl Shelf {
 
     pub fn ranked_cards(&self, pinned: bool) -> Result<Vec<(i64, Card)>> {
         let mut query = self
-            .0
+            .database
             .prepare("SELECT rank, id, copied_at, bytes, source, face FROM cards")?;
         let cards = query.query_map([], |row| card(row, pinned))?;
         Ok(cards.collect::<rusqlite::Result<_>>()?)
@@ -148,7 +174,7 @@ impl Shelf {
 
     pub fn content(&self, card: CardId) -> Result<Option<Content>> {
         let found = self
-            .0
+            .database
             .query_row(
                 "SELECT mime_type, bytes FROM contents WHERE card = ?1",
                 [card.0],
@@ -161,7 +187,7 @@ impl Shelf {
     /// The first bytes of a content. The rest is not read from the disk.
     pub fn start(&self, card: CardId, mime_type: &str, length: usize) -> Result<Vec<u8>> {
         let start = self
-            .0
+            .database
             .query_row(
                 "SELECT substr(bytes, 1, ?3) FROM contents WHERE card = ?1 AND mime_type = ?2",
                 params![card.0, mime_type, length as i64],
@@ -173,19 +199,19 @@ impl Shelf {
 
     pub fn thumbnail(&self, card: CardId) -> Result<Option<Vec<u8>>> {
         let query = "SELECT bytes FROM thumbnails WHERE card = ?1";
-        let found = self.0.query_row(query, [card.0], |row| row.get(0));
+        let found = self.database.query_row(query, [card.0], |row| row.get(0));
         Ok(found.optional()?)
     }
 
     pub fn has(&self, card: CardId) -> Result<bool> {
         let query = "SELECT EXISTS (SELECT 1 FROM cards WHERE id = ?1)";
-        Ok(self.0.query_row(query, [card.0], |row| row.get(0))?)
+        Ok(self.database.query_row(query, [card.0], |row| row.get(0))?)
     }
 
     /// The card with the same content. SQLite knows the length of each content
     /// without reading it, so few are compared.
     pub fn same(&self, mime_type: &str, bytes: &[u8]) -> Result<Option<CardId>> {
-        let found = self.0.query_row(
+        let found = self.database.query_row(
             "SELECT card FROM contents WHERE length(bytes) = ?1 AND mime_type = ?2 AND bytes = ?3",
             params![bytes.len() as i64, mime_type, bytes],
             |row| row.get(0).map(CardId),
@@ -204,7 +230,7 @@ impl Shelf {
         let small = draft.thumbnail.as_deref();
         let bytes = content.len() + small.map_or(0, <[u8]>::len);
 
-        let change = self.0.transaction()?;
+        let change = self.database.transaction()?;
         change.execute(
             "INSERT INTO cards (id, rank, copied_at, bytes, source, face)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -229,12 +255,12 @@ impl Shelf {
         }
         delete_over(&change, limits, arrival.at)?;
         change.commit()?;
-        self.give_room_back()
+        give_room_back(&self.database)
     }
 
     /// Moves a card to its new place. Nothing happens if it is not here.
     pub fn renew(&mut self, card: CardId, arrival: Arrival, source: Option<&Source>) -> Result<()> {
-        self.0.execute(
+        self.database.execute(
             "UPDATE cards SET rank = MAX(rank, ?2), copied_at = MAX(copied_at, ?3),
              source = COALESCE(?4, source) WHERE id = ?1",
             params![
@@ -255,7 +281,7 @@ impl Shelf {
         card: CardId,
         copied_at: Option<i64>,
     ) -> Result<()> {
-        let change = other.0.transaction()?;
+        let change = other.database.transaction()?;
         for (table, columns) in [
             ("cards", "id, rank, copied_at, bytes, source, face"),
             ("contents", "card, mime_type, bytes"),
@@ -264,9 +290,10 @@ impl Shelf {
             let key = if table == "cards" { "id" } else { "card" };
             let count = columns.split(',').count();
             let marks = vec!["?"; count].join(", ");
-            let write = format!("INSERT INTO {table} ({columns}) VALUES ({marks})");
+            // Or a card that an earlier try left there would stop this one.
+            let write = format!("INSERT OR REPLACE INTO {table} ({columns}) VALUES ({marks})");
             let mut read = self
-                .0
+                .database
                 .prepare(&format!("SELECT {columns} FROM {table} WHERE {key} = ?1"))?;
             let mut rows = read.query([card.0])?;
             while let Some(row) = rows.next()? {
@@ -283,61 +310,112 @@ impl Shelf {
             )?;
         }
         change.commit()?;
-        self.delete(card)?;
+        self.delete(card).inspect_err(|_| {
+            // One card, where it was.
+            let _ = other.delete(card);
+        })?;
         Ok(())
     }
 
     /// `false` when the card is not here.
-    pub fn delete(&self, card: CardId) -> Result<bool> {
-        let count = self
-            .0
-            .execute("DELETE FROM cards WHERE id = ?1", [card.0])?;
-        if count > 0 {
-            self.give_room_back()?;
-        }
-        Ok(count > 0)
-    }
-
-    pub fn clear(&mut self) -> Result<()> {
-        self.0.execute("DELETE FROM cards", [])?;
-        self.give_room_back()
+    pub fn delete(&mut self, card: CardId) -> Result<bool> {
+        self.deleting(|cards| Ok(cards.execute("DELETE FROM cards WHERE id = ?1", [card.0])?))
     }
 
     pub fn clean(&mut self, limits: &Limits, now: i64) -> Result<()> {
-        let change = self.0.transaction()?;
-        let count = delete_over(&change, limits, now)?;
-        change.commit()?;
-        if count > 0 {
-            self.give_room_back()?;
+        self.deleting(|cards| {
+            let change = cards.transaction()?;
+            let count = delete_over(&change, limits, now)?;
+            change.commit()?;
+            Ok(count)
+        })?;
+        Ok(())
+    }
+
+    /// Runs what deletes cards and counts them. SQLite copies them to its
+    /// journal first. On a full disk, where room is most wanted, the journal
+    /// stays in memory instead.
+    fn deleting(
+        &mut self,
+        mut delete: impl FnMut(&mut Connection) -> Result<usize>,
+    ) -> Result<bool> {
+        let mut attempt = |database: &mut Connection| {
+            let count = delete(database)?;
+            if count > 0 {
+                give_room_back(database)?;
+            }
+            Ok(count > 0)
+        };
+        match attempt(&mut self.database) {
+            Err(StorageProblem::DiskFull) => {
+                self.database
+                    .execute_batch("PRAGMA journal_mode = MEMORY")?;
+                let done = attempt(&mut self.database);
+                self.database.execute_batch(JOURNAL)?;
+                done
+            }
+            done => done,
         }
+    }
+
+    /// Deletes every card. The file starts again, because SQLite would need as
+    /// much free room for its journal as the cards take.
+    pub fn clear(&mut self) -> Result<()> {
+        // Waits for whoever reads. One that never ends is no reason to keep the
+        // cards.
+        let _ = self.database.execute_batch("BEGIN EXCLUSIVE");
+        let emptied = empty(&self.file);
+        let _ = self.database.execute_batch("ROLLBACK");
+        emptied?;
+        *self = Self::started(&self.file)?;
         Ok(())
     }
 
     /// For the tests that need a full disk or a file of another version.
     #[cfg(test)]
     pub fn pretend(&self, pragma: &str) {
-        self.0.execute_batch(&format!("PRAGMA {pragma}")).unwrap();
+        self.database
+            .execute_batch(&format!("PRAGMA {pragma}"))
+            .unwrap();
     }
+}
 
-    fn give_room_back(&self) -> Result<()> {
-        let mut pages = self.0.prepare("PRAGMA incremental_vacuum")?;
-        let mut pages = pages.query([])?;
-        // Each step gives back one page.
-        while pages.next()?.is_some() {}
-        Ok(())
+const JOURNAL: &str = "PRAGMA journal_mode = TRUNCATE";
+
+fn give_room_back(database: &Connection) -> Result<()> {
+    let mut pages = database.prepare("PRAGMA incremental_vacuum")?;
+    let mut pages = pages.query([])?;
+    // Each step gives back one page.
+    while pages.next()?.is_some() {}
+    Ok(())
+}
+
+/// Writes zeros over the file, then leaves nothing of it.
+fn empty(file: &Path) -> io::Result<()> {
+    let mut file = fs::File::options().write(true).open(file)?;
+    let length = file.metadata()?.len();
+    let written = io::copy(&mut io::repeat(0).take(length), &mut file)
+        .and_then(|_| file.flush())
+        .and_then(|()| file.sync_data());
+    if let Err(error) = written {
+        // A file system that never writes in place has no room for the zeros,
+        // which would not cover the cards there either.
+        tracing::warn!("the cards are deleted and not written over: {error}");
     }
+    file.set_len(0)?;
+    file.sync_all()
 }
 
 fn connect(file: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(file, flags)?;
     connection.busy_timeout(Duration::from_secs(5))?;
-    connection.execute_batch(
-        "PRAGMA journal_mode = TRUNCATE;
+    connection.execute_batch(&format!(
+        "{JOURNAL};
          PRAGMA secure_delete = ON;
          PRAGMA temp_store = MEMORY;
-         PRAGMA foreign_keys = ON;",
-    )?;
+         PRAGMA foreign_keys = ON;"
+    ))?;
     Ok(connection)
 }
 

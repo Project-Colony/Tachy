@@ -2,7 +2,7 @@
 
 use crate::engine::control::{self, Refusal, Request};
 use crate::engine::service::NO_NEW_TRY;
-use crate::engine::{Places, Settings};
+use crate::engine::{Places, Settings, program};
 use crate::i18n::{self, t, t_with};
 use crate::preferences;
 use crate::{NAME, wording};
@@ -90,20 +90,38 @@ fn ask(request: Request, done: &str) -> ExitCode {
     let answer = Places::of_user()
         .map_err(|_| Refusal::NotRunning)
         .and_then(|places| control::ask(&places, request));
-    say(answer.map_err(|refusal| wording::refusal(&refusal)), done)
+    say(answer.map_err(|refusal| told(&refusal)), done)
+}
+
+/// Why the daemon did not do it, for someone in a terminal.
+fn told(refusal: &Refusal) -> String {
+    match (refusal, program::path()) {
+        (Refusal::NotRunning, Ok(program)) => t_with(
+            "cli_not_running",
+            &[("name", NAME), ("program", &program.to_string_lossy())],
+        ),
+        _ => wording::refusal(refusal),
+    }
+}
+
+fn clear() -> ExitCode {
+    speak_the_chosen_language();
+    let cleared = Places::of_user()
+        .map_err(|error| error.to_string())
+        .and_then(|places| clear_history(&places));
+    say(cleared, "cli_cleared")
 }
 
 /// Works without the daemon too: the history is still on the disk then.
-fn clear() -> ExitCode {
-    #[cfg(target_os = "linux")]
-    if let Ok(places) = Places::of_user()
-        && control::ask(&places, Request::Status) == Err(Refusal::NotRunning)
-    {
-        speak_the_chosen_language();
-        let cleared = crate::engine::daemon::clear_without_daemon(&places);
-        return say(cleared.map_err(|stop| wording::stop(&stop)), "cli_cleared");
+pub fn clear_history(places: &Places) -> Result<(), String> {
+    match control::ask(places, Request::Clear) {
+        #[cfg(target_os = "linux")]
+        Err(Refusal::NotRunning) => {
+            crate::engine::daemon::clear_without_daemon(places).map_err(|stop| wording::stop(&stop))
+        }
+        Ok(_) => Ok(()),
+        Err(refusal) => Err(told(&refusal)),
     }
-    ask(Request::Clear, "cli_cleared")
 }
 
 fn say<T>(result: Result<T, String>, done: &str) -> ExitCode {
@@ -148,8 +166,10 @@ fn daemon() -> ExitCode {
     };
     logging::init(logging::Log::Daemon);
     let stop = engine::daemon::run(&places, Box::new(settings));
-    tracing::error!("stopped: {stop:?}");
-    eprintln!("{}", wording::stop(&stop));
+    tracing::info!("{stop:?}");
+    let reason = wording::stop(&stop);
+    tracing::error!("{}{reason}", logging::STOPPED);
+    eprintln!("{reason}");
     if stop.is_worth_a_new_try() {
         ExitCode::FAILURE
     } else {

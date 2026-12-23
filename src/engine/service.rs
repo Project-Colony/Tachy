@@ -1,8 +1,8 @@
 //! The systemd user service that starts `tachy daemon` with the desktop.
 //!
 //! It holds the full path of this program, since Colony installs programs
-//! outside `PATH` and may move them. [`Service::install`] is called at each
-//! launch and writes the path again when it changed.
+//! outside `PATH` and may move them. Each launch repairs a service whose program
+//! is gone, and leaves every other one as it is.
 
 use super::program;
 use crate::NAME;
@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const UNIT: &str = "tachy.service";
+/// What starts the service. Hyprland reaches it when uwsm or the shell of the
+/// desktop says so, and not by itself.
+const SESSION: &str = "graphical-session.target";
 /// The daemon ends with it when a new try would change nothing.
 pub const NO_NEW_TRY: u8 = 3;
 
@@ -20,9 +23,12 @@ pub const NO_NEW_TRY: u8 = 3;
 pub enum State {
     /// It runs, and will start with the next session.
     Active,
+    /// It runs, but this desktop does not tell systemd when a session starts,
+    /// so nothing will start it next time.
+    ActiveOnce,
     /// Installed, but stopped or disabled by hand, or it cannot run here.
     Stopped,
-    /// Installed for another program file, or by another version.
+    /// Enabled, for a program that is not there any more.
     Outdated,
     Missing,
     /// No systemd: the daemon has to be started by the desktop.
@@ -53,7 +59,7 @@ impl Service {
     /// Writes the unit if it is missing or different, and starts it. A healthy
     /// service is left alone.
     pub fn install(&self) -> io::Result<()> {
-        if self.state() == State::Active {
+        if matches!(self.state(), State::Active | State::ActiveOnce) {
             return Ok(());
         }
         let text = self.text()?;
@@ -84,14 +90,18 @@ impl Service {
         let Ok(found) = fs::read_to_string(self.folder.join(UNIT)) else {
             return State::Missing;
         };
-        if !self.text().is_ok_and(|text| text == found) {
-            return State::Outdated;
-        }
-        let is = |question| self.systemctl(&[question, UNIT]).is_ok();
-        if is("is-active") && is("is-enabled") {
+        let is = |question, unit| self.systemctl(&[question, unit]).is_ok();
+        // Someone who disabled it, or wrote another unit, had a reason.
+        if !is("is-enabled", UNIT) {
+            State::Stopped
+        } else if program_of(&found).is_some_and(|program| !program.exists()) {
+            State::Outdated
+        } else if !is("is-active", UNIT) {
+            State::Stopped
+        } else if is("is-active", SESSION) {
             State::Active
         } else {
-            State::Stopped
+            State::ActiveOnce
         }
     }
 
@@ -120,8 +130,8 @@ impl Service {
             "\
 [Unit]
 Description=Tachy, clipboard history
-PartOf=graphical-session.target
-After=graphical-session.target
+PartOf={SESSION}
+After={SESSION}
 
 [Service]
 ExecStart={} daemon
@@ -130,11 +140,19 @@ RestartSec=3
 RestartPreventExitStatus={NO_NEW_TRY}
 
 [Install]
-WantedBy=graphical-session.target
+WantedBy={SESSION}
 ",
             quoted(&self.program)?
         ))
     }
+}
+
+/// The program that a unit written here starts.
+fn program_of(unit: &str) -> Option<PathBuf> {
+    let program = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart=\"")?.strip_suffix("\" daemon"))?;
+    Some(program.replace("%%", "%").into())
 }
 
 /// Quotes a path for ExecStart. `%` starts a specifier there; `$` is safe, as
@@ -162,23 +180,32 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     /// A systemctl that writes down its arguments. The service is active, or
-    /// enabled, while the file of that name exists.
+    /// enabled, while the file of that name exists, and so is the session.
     fn service(root: &Path) -> Service {
         let systemctl = root.join("systemctl");
         let text = format!(
-            "#!/bin/sh\ncd '{}'\necho \"$*\" >> calls\ncase \"$2\" in\n\
-             is-active) [ -e active ];;\nis-enabled) [ -e enabled ];;\n\
-             reenable) touch enabled;;\nrestart) touch active;;\n\
-             disable) rm -f active enabled;;\nesac\n",
+            "#!/bin/sh\ncd '{}'\necho \"$*\" >> calls\ncase \"$2 $3\" in\n\
+             'is-active tachy.service') [ -e active ];;\n\
+             is-active*) [ -e session ];;\nis-enabled*) [ -e enabled ];;\n\
+             reenable*) touch enabled;;\nrestart*) touch active;;\n\
+             disable*) rm -f active enabled;;\nesac\n",
             root.display()
         );
         fs::write(&systemctl, text).unwrap();
         fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(root.join("session"), "").unwrap();
         Service {
             folder: root.join("units"),
-            program: "/opt/My $Apps/100%/tachy".into(),
+            program: program(root, "My $Apps 100%"),
             systemctl,
         }
+    }
+
+    fn program(root: &Path, folder: &str) -> PathBuf {
+        let program = root.join(folder).join("tachy");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "").unwrap();
+        program
     }
 
     #[test]
@@ -192,7 +219,7 @@ mod tests {
         assert_eq!(service.state(), State::Missing);
         service.install().unwrap();
         assert_eq!(service.state(), State::Active);
-        assert!(unit().contains("ExecStart=\"/opt/My $Apps/100%%/tachy\" daemon\n"));
+        assert!(unit().contains("/My $Apps 100%%/tachy\" daemon\n"));
         assert!(unit().contains("RestartPreventExitStatus=3\n"));
 
         // Installed again at each launch, it does not restart a healthy daemon.
@@ -200,13 +227,22 @@ mod tests {
         service.install().unwrap();
         assert!(!calls().contains("restart"));
 
-        service.program = "/opt/new/tachy".into();
+        // A second copy of the program does not take the service for itself.
+        let old = std::mem::replace(&mut service.program, program(root, "new"));
+        assert_eq!(service.state(), State::Active);
+        fs::remove_file(old).unwrap();
         assert_eq!(service.state(), State::Outdated);
         service.install().unwrap();
-        assert!(unit().contains("\"/opt/new/tachy\" daemon"));
+        assert!(unit().contains("/new/tachy\" daemon"));
         assert!(calls().contains("--user restart tachy.service"));
 
+        fs::remove_file(root.join("session")).unwrap();
+        assert_eq!(service.state(), State::ActiveOnce);
         fs::remove_file(root.join("active")).unwrap();
+        assert_eq!(service.state(), State::Stopped);
+        // Disabled by hand, and moved since: still disabled.
+        fs::remove_file(root.join("enabled")).unwrap();
+        fs::remove_file(&service.program).unwrap();
         assert_eq!(service.state(), State::Stopped);
 
         service.remove().unwrap();

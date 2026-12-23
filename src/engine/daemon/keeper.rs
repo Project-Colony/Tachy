@@ -2,17 +2,17 @@
 //! back on the clipboard.
 
 use super::{Asker, Event, ReadSettings};
-use crate::engine::card::{CardId, Content};
+use crate::engine::card::{CardId, Content, Draft};
 use crate::engine::clipboard::{self, Shared, Watch, Watched};
 use crate::engine::control::{NotKept, Refusal, Request, Status};
 use crate::engine::history::{self, Arrival, History, StorageProblem};
 use crate::engine::lock::Lock;
-use crate::engine::origin::Process;
+use crate::engine::origin::Owner;
+use crate::engine::places::Places;
 use crate::engine::settings::{Limits, Settings};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
@@ -36,13 +36,40 @@ enum Held {
     /// Being read.
     Reading,
     /// In the history, and still offered by the program that made it.
-    Kept {
-        card: CardId,
-        is_text: bool,
-        owner: Option<Process>,
-    },
+    Kept { card: CardId, comes_back: ComesBack },
     /// Offered by Tachy.
     Ours(CardId),
+}
+
+/// Whether Tachy offers a copy again once its program does not.
+enum ComesBack {
+    Always,
+    Never,
+    /// A program that has ended lost its copy. One that still runs took it back,
+    /// as password managers do, and it must stay gone.
+    IfItEnded(Owner),
+}
+
+impl ComesBack {
+    fn of(draft: &Draft, owner: Option<Owner>) -> Self {
+        match &draft.content {
+            // Without an owner nobody can tell, and it could be a password. Its
+            // card is still there.
+            Content::Text(_) => owner.map_or(Self::Never, Self::IfItEnded),
+            // It cannot be decoded: its program ended before it had sent it all.
+            Content::Picture { .. } if draft.thumbnail.is_none() => Self::Never,
+            Content::Picture { .. } | Content::Files(_) => Self::Always,
+        }
+    }
+
+    /// Takes as long as the program needs to end.
+    fn settle(self, emptied: Instant) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::IfItEnded(owner) => owner.took_its_copy_along(emptied, FAREWELL),
+        }
+    }
 }
 
 /// An offer of Tachy that the desktop has not shown yet.
@@ -56,7 +83,7 @@ struct Offered {
 
 pub struct Keeper {
     history: History,
-    paused_file: PathBuf,
+    places: Places,
     shared: Arc<Shared>,
     read_settings: ReadSettings,
     events: Sender<Event>,
@@ -64,9 +91,10 @@ pub struct Keeper {
     settings: Settings,
     limits: Limits,
     held: Held,
-    /// The number of the last copy. The clipboard can have become empty since.
+    /// The number of the last copy.
     ticket: u64,
-    is_empty: bool,
+    /// Since when the clipboard is empty.
+    emptied: Option<Instant>,
     /// The copies being read, with their place in the history.
     reading: BTreeMap<u64, Arrival>,
     offered: Option<Offered>,
@@ -80,18 +108,18 @@ pub struct Keeper {
 impl Keeper {
     pub fn new(
         history: History,
-        paused_file: PathBuf,
+        places: Places,
         shared: Arc<Shared>,
         read_settings: ReadSettings,
         events: Sender<Event>,
     ) -> Self {
         // When nobody can tell, not recording is the safe answer.
-        let paused = paused_file.try_exists().unwrap_or(true);
+        let paused = places.paused().try_exists().unwrap_or(true);
         shared.paused.store(paused, Ordering::Relaxed);
         let settings = Settings::cautious();
         let mut keeper = Self {
             history,
-            paused_file,
+            places,
             shared,
             read_settings,
             events,
@@ -99,7 +127,7 @@ impl Keeper {
             settings,
             held: Held::Nothing,
             ticket: 0,
-            is_empty: true,
+            emptied: Some(Instant::now()),
             reading: BTreeMap::new(),
             offered: None,
             last_offer: 0,
@@ -125,16 +153,15 @@ impl Keeper {
             }) => {
                 // Not there any more: everything was cleared since.
                 if let Some(arrival) = self.reading.remove(&ticket) {
+                    let limits = self.limits;
                     let kept = result.and_then(|draft| {
                         let card = self
-                            .history
-                            .add(&draft, arrival, &self.limits)
+                            .with_history(|history| history.add(&draft, arrival, &limits))
                             .inspect_err(|error| tracing::error!("a copy is not kept: {error:?}"))
                             .map_err(NotKept::Storage)?;
                         Ok(Held::Kept {
                             card,
-                            is_text: matches!(draft.content, Content::Text(_)),
-                            owner,
+                            comes_back: ComesBack::of(&draft, owner),
                         })
                     });
                     if ticket == self.ticket {
@@ -142,17 +169,33 @@ impl Keeper {
                     }
                 }
             }
-            Event::Watched(Watched::Emptied) => self.emptied(),
+            Event::Watched(Watched::Emptied(at)) => self.emptied(at),
             Event::Watched(Watched::Ended(_)) => {}
-            Event::OwnerSeen { ticket, ended } => self.owner_seen(ticket, ended),
+            Event::Settled { ticket, comes_back } => self.settled(ticket, comes_back),
             Event::Lock(lock) => self.lock(lock),
             Event::Asked(request, asker) => self.answer(request, asker),
         }
     }
 
+    /// Does something to the history. A cache cleaner can have deleted its
+    /// folder, or the disk damaged it: it starts again then, and so does this.
+    fn with_history<T>(
+        &mut self,
+        mut work: impl FnMut(&mut History) -> history::Result<T>,
+    ) -> history::Result<T> {
+        match work(&mut self.history) {
+            Err(StorageProblem::Lost) => {
+                tracing::warn!("the history is damaged or gone, it is opened again");
+                self.history.mend(&self.places)?;
+                work(&mut self.history)
+            }
+            done => done,
+        }
+    }
+
     fn copied(&mut self, ticket: u64, watch: Watch) {
         self.ticket = ticket;
-        self.is_empty = false;
+        self.emptied = None;
         match watch {
             Watch::Own(number) => self.offer_shown(number),
             Watch::Reading => {
@@ -169,10 +212,8 @@ impl Keeper {
             Ok(held) => {
                 self.held = held;
                 self.status.last_refused = None;
-                // The program ended while its copy was being read.
-                if self.is_empty {
-                    self.ask_after_owner();
-                }
+                // The program can have ended while its copy was read.
+                self.settle();
             }
             Err(reason) => {
                 self.held = Held::Nothing;
@@ -181,13 +222,13 @@ impl Keeper {
         }
     }
 
-    fn emptied(&mut self) {
-        if self.is_empty {
+    fn emptied(&mut self, at: Instant) {
+        if self.emptied.is_some() {
             return;
         }
-        self.is_empty = true;
+        self.emptied = Some(at);
         match self.held {
-            Held::Kept { .. } => self.ask_after_owner(),
+            Held::Kept { .. } => self.settle(),
             // Another program took it away, and meant it.
             Held::Ours(_) => self.held = Held::Nothing,
             // The end of the reading decides.
@@ -195,33 +236,31 @@ impl Keeper {
         }
     }
 
-    /// The clipboard is empty and its last copy is a card. A program that has
-    /// ended lost it; a program that still runs took it back, as password
-    /// managers do, and it must stay gone. Pictures and files are no passwords.
-    fn ask_after_owner(&mut self) {
-        let Held::Kept { is_text, owner, .. } = &mut self.held else {
+    /// When the clipboard is empty and its last copy is a card, finds out
+    /// whether this copy comes back.
+    fn settle(&mut self) {
+        let (Held::Kept { comes_back, .. }, Some(emptied)) = (&mut self.held, self.emptied) else {
             return;
         };
-        let owner = owner.take().filter(|_| *is_text);
+        let comes_back = std::mem::replace(comes_back, ComesBack::Never);
         let (ticket, events) = (self.ticket, self.events.clone());
         thread::spawn(move || {
             thread::sleep(MOMENT);
-            // Only Hyprland tells which program it was.
-            let ended = owner.is_none_or(|owner| owner.ends_within(FAREWELL));
-            let _ = events.send(Event::OwnerSeen { ticket, ended });
+            let comes_back = comes_back.settle(emptied);
+            let _ = events.send(Event::Settled { ticket, comes_back });
         });
     }
 
-    fn owner_seen(&mut self, ticket: u64, ended: bool) {
+    fn settled(&mut self, ticket: u64, comes_back: bool) {
         let Held::Kept { card, .. } = self.held else {
             return;
         };
         // Something was copied since, or recording is paused.
-        if ticket != self.ticket || !self.is_empty || self.status.paused {
+        if ticket != self.ticket || self.emptied.is_none() || self.status.paused {
             return;
         }
         self.held = Held::Nothing;
-        if ended && let Err(refusal) = self.offer(card, None) {
+        if comes_back && let Err(refusal) = self.offer(card, None) {
             tracing::warn!("the last copy is not given back: {refusal:?}");
         }
     }
@@ -229,7 +268,9 @@ impl Keeper {
     /// Puts a card on the clipboard. The answer comes when the desktop shows
     /// it.
     fn offer(&mut self, card: CardId, asker: Option<Asker>) -> Result<(), Refusal> {
-        let content = self.history.content(card)?.ok_or(Refusal::NoCard)?;
+        let content = self
+            .with_history(|history| history.content(card))?
+            .ok_or(Refusal::NoCard)?;
         self.last_offer += 1;
         let number = self.last_offer;
         clipboard::offer(content, number).map_err(|error| {
@@ -258,7 +299,7 @@ impl Keeper {
         self.held = Held::Ours(offered.card);
         self.status.last_refused = None;
         if let Some(asker) = offered.asker {
-            let answer = self.history.renew(offered.card).map_err(Refusal::from);
+            let answer = self.renew(offered.card);
             let _ = asker.send(answer.map(|()| self.status()));
         }
     }
@@ -267,18 +308,16 @@ impl Keeper {
         let done = match request {
             Request::Status => Ok(()),
             // The program that made the copy offers more types than a card has.
-            Request::Take(card) if self.on_clipboard() == Some(card) => {
-                self.history.renew(card).map_err(Refusal::from)
-            }
+            Request::Take(card) if self.on_clipboard() == Some(card) => self.renew(card),
             Request::Take(card) => match self.offer(card, Some(asker.clone())) {
                 // Answered later, by `offer_shown`.
                 Ok(()) => return,
                 refused => refused,
             },
-            Request::Pin(card) => found(self.history.pin(card)),
-            Request::Unpin(card) => found(self.history.unpin(card)),
+            Request::Pin(card) => found(self.with_history(|history| history.pin(card))),
+            Request::Unpin(card) => found(self.with_history(|history| history.unpin(card))),
             Request::Delete(card) => {
-                let found = found(self.history.delete(card));
+                let found = found(self.with_history(|history| history.delete(card)));
                 self.forget_what_is_gone();
                 found
             }
@@ -293,13 +332,18 @@ impl Keeper {
         let _ = asker.send(done.map(|()| self.status()));
     }
 
+    fn renew(&mut self, card: CardId) -> Result<(), Refusal> {
+        Ok(self.with_history(|history| history.renew(card))?)
+    }
+
     fn clear(&mut self) -> Result<(), Refusal> {
         // A copy from before must not come in after.
         self.reading.clear();
         if matches!(self.held, Held::Reading) {
             self.held = Held::Nothing;
         }
-        self.history.clear()?;
+        self.with_history(History::clear)?;
+        self.status.overdue = None;
         self.forget_what_is_gone();
         Ok(())
     }
@@ -323,9 +367,9 @@ impl Keeper {
 
     fn pause(&mut self, paused: bool) -> Result<(), Refusal> {
         let written = if paused {
-            fs::write(&self.paused_file, "")
+            fs::write(self.places.paused(), "")
         } else {
-            match fs::remove_file(&self.paused_file) {
+            match fs::remove_file(self.places.paused()) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                 removed => removed,
             }
@@ -367,6 +411,9 @@ impl Keeper {
             Lock::Locked if self.settings.clear_on_lock => {
                 if let Err(refusal) = self.clear() {
                     tracing::error!("the history is not cleared at lock: {refusal:?}");
+                    if let Refusal::Storage(problem) = refusal {
+                        self.status.overdue = Some(problem);
+                    }
                 }
             }
             Lock::Locked => {}
@@ -375,14 +422,17 @@ impl Keeper {
 
     fn on_clipboard(&self) -> Option<CardId> {
         match self.held {
-            Held::Ours(card) | Held::Kept { card, .. } if !self.is_empty => Some(card),
+            Held::Ours(card) | Held::Kept { card, .. } if self.emptied.is_none() => Some(card),
             _ => None,
         }
     }
 
     fn status(&self) -> Status {
         Status {
-            on_clipboard: self.on_clipboard(),
+            // It can have reached its limits since.
+            on_clipboard: self
+                .on_clipboard()
+                .filter(|card| self.history.has(*card).unwrap_or(false)),
             lock_unknown: self.settings.clear_on_lock && !self.lock_is_known,
             ..self.status.clone()
         }
@@ -413,12 +463,15 @@ impl Keeper {
     }
 
     fn clean(&mut self, now: i64) {
+        let limits = self.limits;
+        let cleaned = self.with_history(|history| history.clean(&limits, now));
         self.rest_until = 0;
-        if let Err(problem) = self.history.clean(&self.limits, now) {
+        if let Err(problem) = &cleaned {
             tracing::error!("old cards are not deleted: {problem:?}");
-            // Or a full disk would keep the daemon busy without an end.
+            // Or a disk that refuses would keep the daemon busy without an end.
             self.rest_until = now + 60;
         }
+        self.status.overdue = cleaned.err();
     }
 }
 

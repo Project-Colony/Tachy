@@ -24,10 +24,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "cli_cleared",
         "L’historique est vide. Les cartes épinglées sont toujours là.",
     ),
+    (
+        "cli_not_running",
+        "{name} ne suit pas le presse-papiers\u{a0}: son service est arrêté. Démarrez-le dans les préférences, ou avec «\u{a0}{program} daemon\u{a0}».",
+    ),
     // What the engine refuses
     (
         "refusal_not_running",
-        "{name} ne suit pas le presse-papiers\u{a0}: son service est arrêté. Démarrez-le dans les préférences, ou avec «\u{a0}tachy daemon\u{a0}».",
+        "{name} ne peut pas le faire\u{a0}: l’enregistrement est arrêté.",
     ),
     (
         "refusal_no_answer",
@@ -43,7 +47,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "storage_disk_full",
-        "Le disque est plein\u{a0}: les nouvelles copies ne sont pas gardées. Vos cartes ne risquent rien.",
+        "Le disque est plein\u{a0}: rien de nouveau ne peut être gardé. Vos cartes ne risquent rien.",
     ),
     (
         "storage_read_only",
@@ -54,8 +58,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Cet historique vient d’une version plus récente de {name}. Mettez le programme à jour pour le lire.",
     ),
     (
+        "storage_lost",
+        "Le fichier de l’historique est abîmé ou a disparu. {name} en commence un autre quand l’enregistrement démarre.",
+    ),
+    (
         "storage_other",
-        "Impossible de lire ou d’écrire l’historique\u{a0}: {detail}",
+        "L’historique ne fonctionne pas comme prévu. Réessayez dans un instant. Détail\u{a0}: {detail}",
     ),
     // Why the daemon stops
     (
@@ -79,6 +87,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("key_shift", "Maj"),
     ("search_hint", "Tapez pour chercher"),
     ("search_steps", "Trois étapes pour commencer"),
+    ("search_not_here", "Tachy ne fonctionne pas ici"),
     ("search_verbatim", "La prochaine touche s’écrit ici"),
     ("search_none", "aucune carte"),
     ("search_one", "1 carte"),
@@ -86,13 +95,18 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_paste", "Entrée copie, Maj+Entrée colle"),
     ("hint_copy", "Entrée copie"),
     ("hint_steps", "Les flèches déplacent, Entrée valide"),
+    ("hint_button", "Entrée active le bouton"),
     ("hint_close", "Échap ferme"),
     ("hint_search_end", "Échap finit la recherche"),
-    ("hint_page", "Échap revient aux cartes"),
+    ("hint_search", "Entrée copie, Alt+chiffre prend une carte"),
     ("hand_empty", "Copiez quelque chose, sa carte apparaît ici."),
     (
         "hand_nothing_found",
         "Aucune carte ne contient «\u{a0}{words}\u{a0}». Échap les montre toutes.",
+    ),
+    (
+        "hand_cannot_search",
+        "Les textes n’ont pas pu être lus\u{a0}: la recherche ne trouve rien. Échap montre toutes les cartes.",
     ),
     ("hand_no_answer", "Tachy est déjà ouvert et ne répond pas."),
     (
@@ -104,25 +118,31 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("resume", "Reprendre"),
     ("pause", "Mettre en pause"),
     ("copy", "Copier"),
+    ("copy_line", "Copier la ligne"),
+    ("copy_command", "Copier la commande"),
     ("copied", "Copié"),
     ("copied_line", "C’est dans le presse-papiers."),
-    ("apply", "Appliquer"),
     ("cancel", "Annuler"),
+    ("back_to_cards", "Revenir aux cartes (Échap)"),
     ("clear", "Vider"),
     ("delete", "Supprimer"),
+    ("delete_cards", "Supprimer {count} cartes"),
+    ("delete_cards_one", "Supprimer 1 carte"),
     (
         "delete_pinned",
-        "Cette carte est épinglée. Refaites-le pour la supprimer.",
+        "Cette carte est épinglée. Appuyez encore sur Maj+Suppr, ou sur la corbeille, pour la supprimer.",
     ),
+    ("sign_delete_keys", "Supprimer (Maj+Suppr)"),
+    ("sign_pin", "Épingler"),
+    ("sign_pin_keys", "Épingler (Ctrl+P)"),
+    ("sign_unpin", "Détacher"),
+    ("sign_unpin_keys", "Détacher (Ctrl+P)"),
     (
         "paste_failed",
         "La carte est dans le presse-papiers, mais n’a pas été collée\u{a0}: une autre fenêtre a le clavier. Collez-la vous-même.",
     ),
     // What the line on the right says
-    (
-        "state_stopped",
-        "Rien n’est enregistré\u{a0}: Tachy est arrêté.",
-    ),
+    ("state_stopped", "L’enregistrement est arrêté."),
     ("state_unread", "Les cartes n’ont pas pu être lues."),
     ("state_paused", "En pause\u{a0}: rien n’est enregistré."),
     (
@@ -131,12 +151,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "state_preferences_unread",
-        "Les préférences sont illisibles\u{a0}: plus de cartes sont gardées.",
+        "Les préférences sont illisibles\u{a0}: en attendant, Tachy garde davantage de cartes, et plus longtemps.",
     ),
     (
         "state_lock_unknown",
         "Rien n’indique le verrouillage de la session\u{a0}: l’historique ne sera pas vidé.",
     ),
+    (
+        "state_overdue",
+        "Des cartes qui devaient être supprimées sont encore là. {reason}",
+    ),
+    ("state_no_shortcut", "Aucun raccourci n’ouvre encore Tachy."),
     (
         "not_kept_secret",
         "La dernière copie n’est pas gardée\u{a0}: elle est marquée secrète.",
@@ -166,6 +191,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("kind_files", "{count} fichiers"),
     ("files_lost", "introuvable"),
     ("files_some_lost", "{count} introuvables"),
+    ("files_more", "et {count} autres"),
     ("picture_without_name", "Image"),
     ("picture_damaged", "abîmée"),
     ("age_now", "à l’instant"),
@@ -180,37 +206,36 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("step_start", "Suivre le presse-papiers"),
     (
         "step_start_words",
-        "{name} démarre avec la session et garde vos copies un jour, sur cet ordinateur seulement.",
+        "{name} démarre avec la session et garde vos copies {duration}, sur cet ordinateur seulement.",
     ),
     (
         "step_start_line",
-        "systemd ne tourne pas ici. Ajoutez cette ligne à {file} pour démarrer avec la session.",
+        "Sans systemd\u{a0}: ajoutez cette ligne à {file}.",
     ),
     (
         "step_start_command",
-        "systemd ne tourne pas ici. Faites lancer cette commande par le bureau au début de la session.",
+        "Sans systemd\u{a0}: faites lancer cette commande au début de la session.",
     ),
     ("step_starting", "Démarrage…"),
     ("step_started", "Tachy écoute"),
     ("step_not_here", "Pas sur ce bureau"),
+    ("step_not_on_this_system", "Pas sur ce système"),
     (
         "step_shortcut_line",
-        "Cette touche ouvre la main. Sa ligne va dans {file}.",
+        "Ce raccourci ouvre Tachy. Copiez la ligne, puis collez-la dans {file}.",
     ),
     (
         "step_shortcut_command",
-        "Donnez cette commande à un raccourci du bureau\u{a0}: elle ouvre et ferme la main.",
+        "Donnez cette commande à un raccourci du bureau\u{a0}: elle ouvre et ferme Tachy.",
     ),
     ("step_secrets", "Mots de passe"),
     (
         "step_secrets_words",
-        "Un secret marqué par son programme n’est pas lu. Certains ne marquent rien.",
+        "Tachy ne lit pas les mots de passe marqués comme secrets. Certains programmes ne les marquent pas.",
     ),
     ("step_secrets_action", "En savoir plus"),
-    (
-        "start_failed",
-        "Tachy n’a pas démarré. La raison est dans son journal, voir À propos dans les préférences.",
-    ),
+    ("start_failed", "Tachy n’a pas démarré. {reason}"),
+    ("start_see_log", "La raison est peut-être dans {path}."),
     (
         "service_failed",
         "Impossible de changer le service\u{a0}: {error}",
@@ -238,24 +263,32 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "startup_session_desc",
         "{name} suit le presse-papiers par un service systemd. Le désactiver arrête aussi l’enregistrement.",
     ),
-    ("startup_running", "Tachy suit le presse-papiers."),
+    (
+        "startup_once_line",
+        "Tachy tourne pour cette session. Ce bureau ne dit pas à systemd quand une session commence\u{a0}: ajoutez cette ligne à {file} pour les suivantes.",
+    ),
+    (
+        "startup_once_command",
+        "Tachy tourne pour cette session. Ce bureau ne dit pas à systemd quand une session commence\u{a0}: faites-lui lancer cette commande pour les suivantes.",
+    ),
+    ("startup_stopping", "Arrêt…"),
     (
         "history_desc",
         "Ce qui est gardé, et combien de temps. Les cartes épinglées échappent à ces limites.",
     ),
-    ("history_hours", "Durée"),
+    ("history_hours", "Durée de conservation"),
     (
         "history_hours_desc",
         "Une carte plus ancienne est supprimée. La reprendre lui redonne tout ce temps.",
     ),
     ("history_items", "Nombre de cartes"),
     ("history_items_desc", "Les plus anciennes partent d’abord."),
-    ("history_item_size", "Plus grande copie"),
+    ("history_item_size", "Taille maximale d’une copie"),
     (
         "history_item_size_desc",
-        "Une copie plus grande n’est pas gardée, et la main le dit.",
+        "Une copie plus grande n’est pas gardée, et Tachy le dit.",
     ),
-    ("history_total_size", "Place pour toutes"),
+    ("history_total_size", "Taille totale de l’historique"),
     (
         "history_total_size_desc",
         "Les plus anciennes font de la place à une nouvelle.",
@@ -294,6 +327,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "privacy_paused",
         "En pause\u{a0}: rien n’est enregistré jusqu’à la reprise.",
     ),
+    (
+        "privacy_stopped",
+        "L’enregistrement est arrêté\u{a0}: il n’y a rien à mettre en pause.",
+    ),
     ("privacy_clear", "Vider l’historique"),
     (
         "privacy_clear_desc",
@@ -311,6 +348,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "privacy_secrets",
         "{name} ne lit pas une copie que son programme marque secrète. KeePassXC et les fenêtres privées de Firefox posent cette marque. {name} ne peut pas reconnaître un mot de passe sans marque et le garde comme un texte\u{a0}: mettez l’enregistrement en pause avant, ou supprimez sa carte.",
     ),
+    ("privacy_return", "Quand un programme se ferme"),
+    (
+        "privacy_return_desc",
+        "Ce qu’un programme a copié quitte le presse-papiers quand il se ferme. {name} y remet les images et les fichiers. Il y remet un texte seulement s’il voit que son programme s’est fermé, ce que seul Hyprland lui indique. Un texte qu’un programme ouvert retire, comme le font les gestionnaires de mots de passe, ne revient pas. Dans tous les cas, la carte reste dans l’historique.",
+    ),
     ("privacy_disk", "Sur le disque"),
     (
         "privacy_disk_desc",
@@ -318,9 +360,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "shortcuts_desc",
-        "La touche qui ouvre la main, et celles qui y servent.",
+        "Le raccourci qui ouvre Tachy, et les touches qui y servent.",
     ),
-    ("shortcut_open", "Ouvrir et fermer la main"),
+    ("shortcut_open", "Ouvrir et fermer Tachy"),
     (
         "shortcut_line",
         "{keys}\u{a0}: cette ligne va dans {file}. Tachy ne modifie jamais ce fichier.",
@@ -329,12 +371,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "shortcut_command",
         "Donnez cette commande à un raccourci dans les réglages du bureau, {keys} par exemple.",
     ),
-    ("shortcut_sharing", "Cacher la main d’un écran partagé"),
+    ("shortcut_sharing", "Cacher Tachy d’un écran partagé"),
     (
         "shortcut_sharing_desc",
         "Avec cette ligne, ceux qui regardent votre écran ne voient pas les cartes.",
     ),
-    ("shortcut_keys", "Dans la main"),
+    ("shortcut_keys", "Dans Tachy"),
     ("keys_letters", "Lettres"),
     ("keys_letters_do", "Chercher, sans majuscules ni accents"),
     ("keys_move", "Gauche, Droite, molette"),
@@ -354,7 +396,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_digit", "1 à 9"),
     (
         "keys_digit_do",
-        "Prendre cette carte, selon la place de la touche, tant que rien n’est tapé",
+        "Prendre cette carte, selon la place de la touche, tant que rien n’est tapé. Sur un clavier français, é, è et ç prennent donc une carte\u{a0}: tapez sans accent, ou Ctrl+F avant",
     ),
     ("keys_alt_digit", "Alt+1 à Alt+9"),
     (
@@ -373,7 +415,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_word", "Ctrl+Retour arrière"),
     ("keys_word_do", "Effacer le dernier mot de la recherche"),
     ("keys_tab", "Tab"),
-    ("keys_tab_do", "Aller aux boutons, qu’Entrée presse"),
+    ("keys_tab_do", "Aller aux boutons. Entrée les active"),
     ("keys_preferences", "Ctrl+,"),
     ("keys_preferences_do", "Ouvrir les préférences"),
     ("keys_escape", "Échap"),

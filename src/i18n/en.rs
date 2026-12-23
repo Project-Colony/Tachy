@@ -22,10 +22,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "cli_cleared",
         "The history is empty. The pinned cards are still there.",
     ),
+    (
+        "cli_not_running",
+        "{name} is not following the clipboard: its service is stopped. Start it in Preferences, or with \"{program} daemon\".",
+    ),
     // What the engine refuses
     (
         "refusal_not_running",
-        "{name} is not following the clipboard: its service is stopped. Start it in Preferences, or with \"tachy daemon\".",
+        "{name} cannot do it: recording is stopped.",
     ),
     (
         "refusal_no_answer",
@@ -41,7 +45,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "storage_disk_full",
-        "The disk is full, so new copies are not kept. The cards you have are safe.",
+        "The disk is full: nothing new can be kept. The cards you have are safe.",
     ),
     (
         "storage_read_only",
@@ -52,8 +56,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "This history was made by a more recent version of {name}. Update the program to read it.",
     ),
     (
+        "storage_lost",
+        "The history file is damaged or gone. {name} begins a new one when recording starts.",
+    ),
+    (
         "storage_other",
-        "The history cannot be read or written: {detail}",
+        "The history does not work as it should. Try again in a moment. Detail: {detail}",
     ),
     // Why the daemon stops
     (
@@ -80,6 +88,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("key_shift", "Shift"),
     ("search_hint", "Type to search"),
     ("search_steps", "Three steps to begin"),
+    ("search_not_here", "Tachy does not work here"),
     ("search_verbatim", "The next key is written here"),
     ("search_none", "no card"),
     ("search_one", "1 card"),
@@ -87,13 +96,18 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_paste", "Enter copies, Shift+Enter pastes"),
     ("hint_copy", "Enter copies"),
     ("hint_steps", "Arrows move, Enter does it"),
+    ("hint_button", "Enter presses the button"),
     ("hint_close", "Escape closes"),
     ("hint_search_end", "Escape ends the search"),
-    ("hint_page", "Escape goes back to the cards"),
+    ("hint_search", "Enter copies, Alt+digit takes a card"),
     ("hand_empty", "Copy something and its card appears here."),
     (
         "hand_nothing_found",
         "No card holds “{words}”. Escape shows them all.",
+    ),
+    (
+        "hand_cannot_search",
+        "The texts could not be read, so the search finds nothing. Escape shows all the cards.",
     ),
     (
         "hand_no_answer",
@@ -108,22 +122,31 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("resume", "Resume"),
     ("pause", "Pause"),
     ("copy", "Copy"),
+    ("copy_line", "Copy the line"),
+    ("copy_command", "Copy the command"),
     ("copied", "Copied"),
     ("copied_line", "It is on the clipboard."),
-    ("apply", "Apply"),
     ("cancel", "Cancel"),
+    ("back_to_cards", "Back to the cards (Escape)"),
     ("clear", "Clear"),
     ("delete", "Delete"),
+    ("delete_cards", "Delete {count} cards"),
+    ("delete_cards_one", "Delete 1 card"),
     (
         "delete_pinned",
-        "This card is pinned. Do it once more to delete it.",
+        "This card is pinned. Press Shift+Delete again, or click the bin again, to delete it.",
     ),
+    ("sign_delete_keys", "Delete (Shift+Delete)"),
+    ("sign_pin", "Pin"),
+    ("sign_pin_keys", "Pin (Ctrl+P)"),
+    ("sign_unpin", "Unpin"),
+    ("sign_unpin_keys", "Unpin (Ctrl+P)"),
     (
         "paste_failed",
         "The card is on the clipboard, but it was not pasted: another window has the keyboard. Paste it yourself.",
     ),
     // What the line on the right says
-    ("state_stopped", "Nothing is recorded: Tachy is stopped."),
+    ("state_stopped", "Recording is stopped."),
     ("state_unread", "The cards could not be read."),
     ("state_paused", "Paused: nothing is recorded."),
     (
@@ -132,12 +155,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "state_preferences_unread",
-        "The preferences cannot be read, so more cards are kept.",
+        "The preferences cannot be read. In the meantime Tachy keeps more cards, and for longer.",
     ),
     (
         "state_lock_unknown",
         "Nothing says when the session is locked, so the history will not be cleared then.",
     ),
+    (
+        "state_overdue",
+        "Cards that had to be deleted are still there. {reason}",
+    ),
+    ("state_no_shortcut", "No shortcut opens Tachy yet."),
     (
         "not_kept_secret",
         "The last copy was not kept: it is marked secret.",
@@ -167,6 +195,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("kind_files", "{count} files"),
     ("files_lost", "not there any more"),
     ("files_some_lost", "{count} not there any more"),
+    ("files_more", "and {count} more"),
     ("picture_without_name", "Picture"),
     ("picture_damaged", "damaged"),
     ("age_now", "now"),
@@ -181,37 +210,36 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("step_start", "Follow the clipboard"),
     (
         "step_start_words",
-        "{name} starts with the session and keeps your copies for a day, on this computer only.",
+        "{name} starts with the session and keeps your copies for {duration}, on this computer only.",
     ),
     (
         "step_start_line",
-        "systemd is not running here. Add this line to {file} to start with the session.",
+        "Without systemd: add this line to {file}.",
     ),
     (
         "step_start_command",
-        "systemd is not running here. Have your desktop run this command when the session starts.",
+        "Without systemd: have your desktop run this command when the session starts.",
     ),
     ("step_starting", "Starting…"),
     ("step_started", "Tachy is listening"),
     ("step_not_here", "Not on this desktop"),
+    ("step_not_on_this_system", "Not on this system"),
     (
         "step_shortcut_line",
-        "This key opens the hand. Its line goes into {file}.",
+        "This shortcut opens Tachy. Copy the line, then paste it into {file}.",
     ),
     (
         "step_shortcut_command",
-        "Give this command to a shortcut of your desktop: it opens and closes the hand.",
+        "Give this command to a shortcut of your desktop: it opens and closes Tachy.",
     ),
     ("step_secrets", "Passwords"),
     (
         "step_secrets_words",
-        "A secret that its program marks is not read. Some programs mark nothing.",
+        "Tachy does not read passwords marked as secret. Some programs do not mark them.",
     ),
     ("step_secrets_action", "Learn more"),
-    (
-        "start_failed",
-        "Tachy did not start. The reason is in its log, see About in Preferences.",
-    ),
+    ("start_failed", "Tachy did not start. {reason}"),
+    ("start_see_log", "The reason may be in {path}."),
     ("service_failed", "The service cannot be changed: {error}"),
     // Preferences, beyond the shared Colony labels
     ("preferences_section_language", "Language"),
@@ -236,24 +264,32 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "startup_session_desc",
         "{name} follows the clipboard as a systemd service. Turning this off stops the recording too.",
     ),
-    ("startup_running", "Tachy follows the clipboard."),
+    (
+        "startup_once_line",
+        "Tachy runs for this session. This desktop does not tell systemd when a session starts: add this line to {file} for the next ones.",
+    ),
+    (
+        "startup_once_command",
+        "Tachy runs for this session. This desktop does not tell systemd when a session starts: have it run this command for the next ones.",
+    ),
+    ("startup_stopping", "Stopping…"),
     (
         "history_desc",
         "What is kept, and for how long. Pinned cards are outside these limits.",
     ),
-    ("history_hours", "Duration"),
+    ("history_hours", "Keep for"),
     (
         "history_hours_desc",
-        "A card that is older is deleted. Taking it gives it a new day.",
+        "A card that is older is deleted. Taking it starts the time again.",
     ),
     ("history_items", "Number of cards"),
     ("history_items_desc", "The oldest ones go first."),
-    ("history_item_size", "Largest copy"),
+    ("history_item_size", "Largest size of a copy"),
     (
         "history_item_size_desc",
-        "A larger copy is not kept, and the hand says so.",
+        "A larger copy is not kept, and Tachy says so.",
     ),
-    ("history_total_size", "Room for all of them"),
+    ("history_total_size", "Total size of the history"),
     (
         "history_total_size_desc",
         "The oldest ones make room for a new one.",
@@ -292,6 +328,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "privacy_paused",
         "Paused: nothing is recorded until you resume.",
     ),
+    (
+        "privacy_stopped",
+        "Recording is stopped, so there is nothing to pause.",
+    ),
     ("privacy_clear", "Clear the history"),
     (
         "privacy_clear_desc",
@@ -309,6 +349,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "privacy_secrets",
         "{name} does not read a copy that its program marks as secret. KeePassXC and the private windows of Firefox set this mark. {name} cannot recognise a password that is not marked, and keeps it like any text: pause the recording before, or delete its card.",
     ),
+    ("privacy_return", "When a program closes"),
+    (
+        "privacy_return_desc",
+        "What a program copied leaves the clipboard when it closes. {name} puts pictures and files back. It puts a text back only when it sees that the program behind it has closed, which Hyprland alone tells. A text that an open program takes back, as password managers do, stays gone. In all cases the card stays in the history.",
+    ),
     ("privacy_disk", "On the disk"),
     (
         "privacy_disk_desc",
@@ -316,9 +361,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "shortcuts_desc",
-        "The key that opens the hand, and those that work in it.",
+        "The shortcut that opens Tachy, and the keys that work in it.",
     ),
-    ("shortcut_open", "Open and close the hand"),
+    ("shortcut_open", "Open and close Tachy"),
     (
         "shortcut_line",
         "{keys}: this line goes into {file}. Tachy never changes that file.",
@@ -327,12 +372,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "shortcut_command",
         "Give this command to a shortcut in the settings of your desktop, {keys} for example.",
     ),
-    ("shortcut_sharing", "Hide the hand from a shared screen"),
+    ("shortcut_sharing", "Hide Tachy from a shared screen"),
     (
         "shortcut_sharing_desc",
         "With this line, whoever watches your screen does not see the cards.",
     ),
-    ("shortcut_keys", "In the hand"),
+    ("shortcut_keys", "In Tachy"),
     ("keys_letters", "Letters"),
     ("keys_letters_do", "Search, without capitals or accents"),
     ("keys_move", "Left, Right, wheel"),
@@ -352,7 +397,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_digit", "1 to 9"),
     (
         "keys_digit_do",
-        "Take this card, by the place of the key, while nothing is typed",
+        "Take this card, by the place of the key, while nothing is typed. On a French keyboard é, è and ç are such keys: type without accents, or press Ctrl+F first",
     ),
     ("keys_alt_digit", "Alt+1 to Alt+9"),
     ("keys_alt_digit_do", "Take this card, during a search too"),
@@ -368,7 +413,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_word", "Ctrl+Backspace"),
     ("keys_word_do", "Erase the last word of the search"),
     ("keys_tab", "Tab"),
-    ("keys_tab_do", "Go to the buttons, which Enter presses"),
+    ("keys_tab_do", "Go to the buttons. Enter presses them"),
     ("keys_preferences", "Ctrl+,"),
     ("keys_preferences_do", "Open Preferences"),
     ("keys_escape", "Escape"),

@@ -9,7 +9,7 @@ use super::{Support, read, support_from};
 use crate::engine::card::Draft;
 use crate::engine::control::NotKept;
 use crate::engine::files::FileList;
-use crate::engine::origin::{self, Process};
+use crate::engine::origin::{self, Owner};
 use std::io::Read;
 use std::os::fd::AsFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::thread;
+use std::time::Instant;
 use wl_clipboard_rs::paste::Seat;
 use wl_clipboard_rs::watch::{ClipboardEvent, ClipboardType, Offer, Watcher};
 
@@ -45,11 +46,11 @@ pub enum Watched {
         ticket: Ticket,
         result: Result<Draft, NotKept>,
         /// The program that had the keyboard at that time.
-        owner: Option<Process>,
+        owner: Option<Owner>,
     },
-    /// The clipboard is empty: the program that made the copy has ended, or it
-    /// took its copy back.
-    Emptied,
+    /// The clipboard is empty since then: the program that made the copy has
+    /// ended, or it took its copy back.
+    Emptied(Instant),
     /// Nothing more will come. The desktop is gone, most often.
     Ended(String),
 }
@@ -91,7 +92,7 @@ fn follow(
                 mime_types, offer, ..
             })) => (mime_types, offer),
             Ok(Some(ClipboardEvent::Cleared { .. })) => {
-                report(Watched::Emptied);
+                report(Watched::Emptied(Instant::now()));
                 continue;
             }
             Ok(None) => break,
@@ -131,11 +132,14 @@ fn follow(
         }
         let pipes = ask(&mut offer, &wanted);
 
-        let _ = take_place.send(());
         let limit = shared.item_bytes.load(Ordering::Relaxed);
-        let (report, free_place) = (report.clone(), free_place.clone());
+        let (report, take_place, free_place) =
+            (report.clone(), take_place.clone(), free_place.clone());
         thread::spawn(move || {
             let origin = origin::now();
+            // Waited for here: programs that are stuck must not keep the next
+            // event from being heard.
+            let _ = take_place.send(());
             // A picture can be made to break its decoder. The next copy must
             // still be read.
             let result = catch_unwind(AssertUnwindSafe(|| pipes.read(limit)))
@@ -147,7 +151,7 @@ fn follow(
             report(Watched::Read {
                 ticket,
                 result,
-                owner: origin.process,
+                owner: origin.owner,
             });
             if let Ok(places) = free_place.lock() {
                 let _ = places.recv();

@@ -38,6 +38,8 @@ pub struct Status {
     pub lock_unknown: bool,
     /// The preferences cannot be read. The daemon then keeps more, not less.
     pub preferences_unread: bool,
+    /// Why cards that had to go, old or at a lock, are still there.
+    pub overdue: Option<StorageProblem>,
 }
 
 /// Why a copy is not in the history.

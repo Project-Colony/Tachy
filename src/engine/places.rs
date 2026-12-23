@@ -45,6 +45,22 @@ impl Places {
         self.data.join("paused")
     }
 
+    /// This file exists once the user has the line of the shortcut, or has used
+    /// the shortcut.
+    fn shortcut(&self) -> PathBuf {
+        self.data.join("shortcut")
+    }
+
+    /// When nobody can tell, the user is left in peace.
+    pub fn has_shortcut(&self) -> bool {
+        self.shortcut().try_exists().unwrap_or(true)
+    }
+
+    pub fn remember_shortcut(&self) -> io::Result<()> {
+        create_private_folder_of(&self.shortcut())?;
+        create_private_file(&self.shortcut()).map(drop)
+    }
+
     /// The socket that the daemon answers on.
     pub fn socket(&self) -> Option<PathBuf> {
         Some(self.session.as_ref()?.join("control.sock"))

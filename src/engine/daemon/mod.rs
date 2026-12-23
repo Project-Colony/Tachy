@@ -39,7 +39,10 @@ pub enum Stop {
 impl Stop {
     /// Whether starting again could work: systemd does it for these only.
     pub fn is_worth_a_new_try(&self) -> bool {
-        !matches!(self, Self::AlreadyRunning | Self::NotOffered)
+        !matches!(
+            self,
+            Self::AlreadyRunning | Self::NotOffered | Self::Storage(StorageProblem::TooRecent)
+        )
     }
 }
 
@@ -48,11 +51,11 @@ enum Event {
     Watched(Watched),
     Lock(Lock),
     Asked(Request, Asker),
-    /// The clipboard became empty, and it is known by now why. The number is
-    /// the one of the copy that was there.
-    OwnerSeen {
+    /// The clipboard became empty, and it is known by now whether its copy
+    /// comes back. The number is the one of that copy.
+    Settled {
         ticket: u64,
-        ended: bool,
+        comes_back: bool,
     },
 }
 
@@ -81,7 +84,7 @@ fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
     // Before the watch starts: it has to know the pause and the limits.
     let mut keeper = Keeper::new(
         history,
-        places.paused(),
+        places.clone(),
         shared.clone(),
         read_settings,
         sender.clone(),
@@ -134,7 +137,8 @@ fn be_alone(places: &Places) -> Result<File, Stop> {
 /// What [`Request::Clear`] does, when no daemon is there to do it.
 pub fn clear_without_daemon(places: &Places) -> Result<(), Stop> {
     let _alone = be_alone(places)?;
-    if History::read(places).map_err(Stop::Storage)?.is_none() {
+    // A damaged one is opened below, which mends it.
+    if matches!(History::read(places), Ok(None)) {
         return Ok(());
     }
     let mut history = History::open(places).map_err(Stop::Storage)?;

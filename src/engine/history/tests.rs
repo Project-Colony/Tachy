@@ -268,6 +268,63 @@ fn clearing_leaves_the_pins() {
 }
 
 #[test]
+fn a_reader_goes_on_after_a_clearing() {
+    let mut bench = Bench::new();
+    bench.copy("gone");
+    let reader = History::read(&bench.places).unwrap().unwrap();
+    assert_eq!(reader.cards().unwrap().len(), 1);
+    bench.history.clear().unwrap();
+    assert!(reader.cards().unwrap().is_empty());
+    bench.copy("new");
+    assert_eq!(reader.cards().unwrap().len(), 1);
+}
+
+#[test]
+fn a_pin_that_could_not_end_can_be_done_again() {
+    let mut bench = Bench::new();
+    let card = bench.copy("twice");
+    // The two halves of a pin, without the end of it.
+    fs::copy(bench.places.history(), bench.places.pins()).unwrap();
+    bench.history.pins = Shelf::open(&bench.places.pins()).unwrap().unwrap();
+    assert!(bench.history.pin(card).unwrap());
+    let cards = bench.history.cards().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].pinned);
+    assert_eq!(bench.texts(), ["twice"]);
+}
+
+#[test]
+fn files_that_hold_nothing_yet_are_no_error() {
+    let folder = tempfile::tempdir().unwrap();
+    let places = Places::new(folder.path().join("data"), None);
+    for file in [places.history(), places.pins()] {
+        create_private_folder_of(&file).unwrap();
+        fs::write(file, "").unwrap();
+    }
+    assert!(History::read(&places).unwrap().is_none());
+}
+
+#[test]
+fn a_history_whose_folder_was_deleted_starts_again() {
+    let mut bench = Bench::new();
+    let pinned = bench.copy("pinned");
+    bench.history.pin(pinned).unwrap();
+    bench.copy("before");
+    fs::remove_dir_all(bench.places.history().parent().unwrap()).unwrap();
+
+    let draft = Draft::of_text("after".into());
+    let arrival = bench.history.arrival();
+    let limits = bench.limits;
+    let added = bench.history.add(&draft, arrival, &limits);
+    assert_eq!(added, Err(StorageProblem::Lost));
+    bench.history.mend(&bench.places).unwrap();
+    bench.history.add(&draft, arrival, &limits).unwrap();
+    assert_eq!(bench.texts(), ["after", "pinned"]);
+    let read = History::read(&bench.places).unwrap().unwrap();
+    assert_eq!(read.cards().unwrap().len(), 2);
+}
+
+#[test]
 fn nothing_deleted_can_be_found_in_the_files() {
     let mut bench = Bench::new();
     let sample = b"Xq7-unusual-marker";
@@ -364,6 +421,14 @@ fn a_damaged_file_does_not_stop_the_program() {
         damaged,
         "what can still be saved of the pins is kept"
     );
+    fs::write(&pins, "damaged again").unwrap();
+    bench.restart();
+    assert_eq!(
+        fs::read(pins.with_extension("db.damaged")).unwrap(),
+        damaged,
+        "and the next damage does not replace it"
+    );
+    assert!(pins.with_extension("db.damaged-2").exists());
 }
 
 #[test]

@@ -6,14 +6,17 @@ use super::hyprland;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 use std::fs;
+use std::io::{PipeWriter, pipe};
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
 pub struct Origin {
     pub source: Option<Source>,
-    pub process: Option<Process>,
+    pub owner: Option<Owner>,
 }
 
 pub fn now() -> Origin {
@@ -21,7 +24,7 @@ pub fn now() -> Origin {
         return Origin::default();
     };
     Origin {
-        process: Process::open(window.pid),
+        owner: Process::open(window.pid).and_then(Owner::watch),
         source: (!window.class.is_empty()).then(|| Source {
             name: name_of(&window.class),
             class: window.class,
@@ -48,6 +51,54 @@ impl Process {
             poll(&mut [PollFd::new(&self.0, PollFlags::IN)], Some(&patience)),
             Ok(1..)
         )
+    }
+}
+
+/// The program that seems to own a copy, followed for as long as this lives.
+#[derive(Debug)]
+pub struct Owner {
+    process: Arc<Process>,
+    ended: Arc<OnceLock<Instant>>,
+    /// Closed with this, which ends the thread that waits.
+    _open: PipeWriter,
+}
+
+impl Owner {
+    /// The desktop needs a moment to see that a program has ended, and the
+    /// daemon one more to hear of it.
+    const NEWS: Duration = Duration::from_millis(500);
+
+    pub fn watch(process: Process) -> Option<Self> {
+        let (closed, open) = pipe().ok()?;
+        let process = Arc::new(process);
+        let ended = Arc::new(OnceLock::new());
+        let (watched, end) = (process.clone(), ended.clone());
+        thread::spawn(move || {
+            let mut either = [
+                PollFd::new(&watched.0, PollFlags::IN),
+                PollFd::new(&closed, PollFlags::IN),
+            ];
+            if poll(&mut either, None).is_ok() && !either[0].revents().is_empty() {
+                let _ = end.set(Instant::now());
+            }
+        });
+        Some(Self {
+            process,
+            ended,
+            _open: open,
+        })
+    }
+
+    /// Whether the clipboard became empty, at that time, because this program
+    /// ended. It can take `patience` more to end. One that had ended while the
+    /// copy was still there did not make it: another program did, and took it
+    /// back.
+    pub fn took_its_copy_along(&self, emptied: Instant, patience: Duration) -> bool {
+        self.process.ends_within(patience)
+            && self
+                .ended
+                .get()
+                .is_none_or(|ended| *ended + Self::NEWS >= emptied)
     }
 }
 
@@ -132,5 +183,21 @@ mod tests {
         child.wait().unwrap();
         assert!(process.ends_within(Duration::ZERO), "and it stays ended");
         assert!(Process::open(0).is_none());
+    }
+
+    #[test]
+    fn a_copy_that_stays_after_the_program_was_not_its_own() {
+        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let owner = Owner::watch(Process::open(child.id() as i32).unwrap()).unwrap();
+        let start = Instant::now();
+        assert!(!owner.took_its_copy_along(start, Duration::from_millis(20)));
+        drop(child.stdin.take());
+        assert!(owner.took_its_copy_along(start, Duration::from_secs(5)));
+        child.wait().unwrap();
+        let later = Instant::now() + Owner::NEWS * 2;
+        while owner.ended.get().is_none() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!owner.took_its_copy_along(later, Duration::ZERO));
     }
 }

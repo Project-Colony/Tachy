@@ -23,6 +23,7 @@ pub fn storage(problem: &StorageProblem) -> String {
         StorageProblem::DiskFull => t("storage_disk_full").to_string(),
         StorageProblem::ReadOnly => t_with("storage_read_only", &[("name", NAME)]),
         StorageProblem::TooRecent => t_with("storage_too_recent", &[("name", NAME)]),
+        StorageProblem::Lost => t_with("storage_lost", &[("name", NAME)]),
         StorageProblem::Other(detail) => t_with("storage_other", &[("detail", detail)]),
     }
 }
@@ -59,6 +60,20 @@ pub fn not_kept(reason: &NotKept) -> Option<String> {
         NotKept::NoAnswer => "not_kept_no_answer",
     };
     Some(t(key).to_string())
+}
+
+/// "1 day" or "12 hours".
+pub fn duration(hours: u32) -> String {
+    let (key, count) = if hours.is_multiple_of(24) {
+        ("duration_days", hours / 24)
+    } else {
+        ("duration_hours", hours)
+    };
+    if count == 1 {
+        t(&format!("{key}_one")).to_string()
+    } else {
+        t_with(key, &[("count", &count.to_string())])
+    }
 }
 
 /// How long ago, as short as a card needs it.

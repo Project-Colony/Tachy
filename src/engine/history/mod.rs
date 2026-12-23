@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use shelf::Shelf;
 use std::fs;
 use std::io;
-use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Tells backup programs to leave the folder out: a history of one day must not
 /// live for months in a backup. <https://bford.info/cachedir/>
@@ -34,6 +35,8 @@ pub enum StorageProblem {
     ReadOnly,
     /// A later version of Tachy made this file.
     TooRecent,
+    /// The file is damaged, or it is gone. Opening the history again mends it.
+    Lost,
     Other(String),
 }
 
@@ -42,6 +45,7 @@ impl From<io::Error> for StorageProblem {
         match error.kind() {
             io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Self::DiskFull,
             io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied => Self::ReadOnly,
+            io::ErrorKind::NotFound => Self::Lost,
             _ => Self::Other(error.to_string()),
         }
     }
@@ -76,7 +80,7 @@ pub fn now() -> i64 {
     since_1970().as_secs() as i64
 }
 
-fn since_1970() -> std::time::Duration {
+fn since_1970() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -104,7 +108,11 @@ impl History {
         let (history, pins) = (places.history(), places.pins());
         create_private_folder_of(&pins)?;
         create_private_folder_of(&history)?;
-        fs::write(history.with_file_name("CACHEDIR.TAG"), CACHEDIR_TAG)?;
+        let tag = history.with_file_name("CACHEDIR.TAG");
+        // Written once: on a full disk, writing it again would empty it.
+        if !fs::read(&tag).is_ok_and(|written| written == CACHEDIR_TAG.as_bytes()) {
+            fs::write(tag, CACHEDIR_TAG)?;
+        }
 
         let recent = Shelf::open_or(&history, |file| {
             // It holds one day, and must not outlive it under another name.
@@ -112,17 +120,26 @@ impl History {
             fs::remove_file(file)
         })?;
         let pins = Shelf::open_or(&pins, |file| {
-            tracing::warn!("the pinned cards are damaged: they are kept in pins.db.damaged");
-            fs::rename(file, file.with_extension("db.damaged"))
+            let aside = free_name(file)?;
+            tracing::warn!("the pinned cards are damaged: they are kept in {aside:?}");
+            fs::rename(file, aside)
         })?;
 
         let last = recent.last_number()?.max(pins.last_number()?);
-        let history = Self { recent, pins, last };
+        let mut history = Self { recent, pins, last };
         // Stopped between the two halves of a pin.
         for card in history.pins.cards(true)? {
             history.recent.delete(card.id)?;
         }
         Ok(history)
+    }
+
+    /// Opens the files again: they were deleted or damaged since.
+    pub fn mend(&mut self, places: &Places) -> Result<()> {
+        let last = self.last;
+        *self = Self::open(places)?;
+        self.last = self.last.max(last);
+        Ok(())
     }
 
     /// For the interface. `None` when nothing was ever kept.
@@ -131,11 +148,22 @@ impl History {
         if !(is_there(&history)? && is_there(&pins)?) {
             return Ok(None);
         }
-        Ok(Some(Self {
-            recent: Shelf::open(&history)?,
-            pins: Shelf::open(&pins)?,
-            last: 0,
-        }))
+        let start = Instant::now();
+        loop {
+            if let (Some(recent), Some(pins)) = (Shelf::open(&history)?, Shelf::open(&pins)?) {
+                return Ok(Some(Self {
+                    recent,
+                    pins,
+                    last: 0,
+                }));
+            }
+            // The daemon starts a file, or clears it: it takes a few
+            // milliseconds, unless the disk is full.
+            if start.elapsed() > Duration::from_millis(500) {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// All the cards, the last copied first.
@@ -277,6 +305,17 @@ impl History {
         let oldest = self.recent.oldest()?;
         Ok(oldest.map(|copied_at| copied_at + limits.seconds))
     }
+}
+
+/// Where a damaged file goes, beside those that were damaged before it.
+fn free_name(file: &Path) -> io::Result<PathBuf> {
+    let mut aside = file.with_extension("db.damaged");
+    let mut number = 2;
+    while aside.try_exists()? {
+        aside = file.with_extension(format!("db.damaged-{number}"));
+        number += 1;
+    }
+    Ok(aside)
 }
 
 fn is_there(file: &Path) -> Result<bool> {
