@@ -1,6 +1,7 @@
 //! A card: one copy, and what its face shows.
 
 use super::files::FileList;
+use super::page::Page;
 use super::recognise;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -21,6 +22,15 @@ impl CardId {
     }
 }
 
+/// As [`CardId::number`] writes it.
+impl std::str::FromStr for CardId {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     pub id: CardId,
@@ -33,6 +43,8 @@ pub struct Card {
     /// The program that had the keyboard at that time. Wayland does not say who
     /// copied, so this is a good guess and not a proof.
     pub source: Option<Source>,
+    /// The page of a browser that it comes from.
+    pub page: Option<Page>,
     pub face: Face,
 }
 
@@ -120,6 +132,7 @@ pub struct Draft {
     /// A small picture, as a PNG or JPEG file.
     pub thumbnail: Option<Vec<u8>>,
     pub source: Option<Source>,
+    pub page: Option<Page>,
 }
 
 impl Draft {
@@ -130,6 +143,7 @@ impl Draft {
             face,
             thumbnail: None,
             source: None,
+            page: None,
         }
     }
 
@@ -143,6 +157,7 @@ impl Draft {
             face,
             thumbnail: None,
             source: None,
+            page: None,
         }
     }
 
@@ -156,6 +171,7 @@ impl Draft {
             },
             thumbnail: look.thumbnail,
             source: None,
+            page: None,
         }
     }
 }

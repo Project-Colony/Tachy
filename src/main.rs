@@ -1,9 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use std::process::ExitCode;
+use std::time::Instant;
 use tachy::{cli, i18n, open};
 
 fn main() -> ExitCode {
+    let started = Instant::now();
     // The system's language until the preferences are read: --help uses it.
     i18n::set_locale(i18n::system_locale());
 
@@ -15,7 +17,7 @@ fn main() -> ExitCode {
 
     choose_renderer();
     // What is left is `tachy` alone, or `tachy toggle`.
-    open::hand(std::env::args_os().len() > 1)
+    open::hand(std::env::args_os().len() > 1, started)
 }
 
 /// Called at the start of main, before any other thread, which is what makes the

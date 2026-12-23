@@ -4,6 +4,7 @@
 use crate::app::{self, App, Edit, Message, Turn, keys_label};
 use crate::engine::Settings;
 use crate::engine::control::Request;
+use crate::engine::history::{MOST_PINNED_BYTES, MOST_PINS};
 use crate::engine::service::State as Service;
 use crate::i18n::{t, t_with};
 use crate::logging::Log;
@@ -179,7 +180,17 @@ impl<'a> Page<'a> {
         description: &str,
         control: impl Into<Element<'a, Message>>,
     ) -> Element<'a, Message> {
-        let about = column![self.title(t(title)), self.say(t(description))].spacing(3);
+        self.setting_with(title, t(description).to_string(), control)
+    }
+
+    /// The same, with a sentence that is worked out.
+    fn setting_with(
+        &self,
+        title: &str,
+        description: String,
+        control: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        let about = column![self.title(t(title)), self.say(description)].spacing(3);
         if self.is_narrow {
             column![about, control.into()].spacing(8).into()
         } else {
@@ -328,6 +339,9 @@ impl<'a> Page<'a> {
                 &[
                     ("history", &wording::size(space.history)),
                     ("pins", &wording::size(space.pins)),
+                    ("count", &space.pin_count.to_string()),
+                    ("most", &MOST_PINS.to_string()),
+                    ("room", &wording::size(MOST_PINNED_BYTES)),
                 ],
             )));
         }
@@ -366,12 +380,40 @@ impl<'a> Page<'a> {
         let clears = app.prefs.history.clear_on_lock;
         let lock_unknown = status.is_some_and(|status| status.lock_unknown);
 
-        let (label, words, request) = match status {
-            Some(status) if status.paused => ("resume", "privacy_paused", Request::Resume),
-            Some(_) => ("pause", "privacy_pause_desc", Request::Pause),
-            None => ("pause", "privacy_stopped", Request::Pause),
+        let ask =
+            |label: &str, request| outline(look, t(label), status.map(|_| Message::Ask(request)));
+        let is_paused = status.is_some_and(|status| status.paused);
+        let pause: Element<'a, Message> = if is_paused {
+            ask("resume", Request::Resume).into()
+        } else {
+            row![
+                ask("pause_minutes", Request::PauseFor(600)),
+                ask("pause_hour", Request::PauseFor(3600)),
+                ask("pause_open", Request::Pause),
+            ]
+            .spacing(8)
+            .wrap()
+            .vertical_spacing(8)
+            .into()
         };
-        let pause = outline(look, t(label), status.map(|_| Message::Ask(request)));
+        let pause_words = match status {
+            Some(status) if status.paused => app::paused(status),
+            Some(_) => t("privacy_pause_desc").to_string(),
+            None => t("privacy_stopped").to_string(),
+        };
+        let skips = status.is_some_and(|status| status.skips);
+        let skip: Element<'a, Message> = if skips {
+            ask("cancel", Request::Resume).into()
+        } else {
+            let skip = status.filter(|status| !status.paused);
+            let skip = skip.map(|_| Message::Ask(Request::Skip));
+            outline(look, t("skip"), skip).into()
+        };
+        let skip_words = if skips {
+            "state_skips"
+        } else {
+            "privacy_skip_desc"
+        };
 
         let loose = app.deck.loose();
         let clear: Element<'a, Message> = if app.page.clears {
@@ -404,7 +446,8 @@ impl<'a> Page<'a> {
                 .push(lock_unknown.then(|| self.warn(t("state_lock_unknown"))))
                 .spacing(3),
             )
-            .push(self.setting("privacy_pause", words, pause))
+            .push(self.setting_with("privacy_pause", pause_words, pause))
+            .push(self.setting("privacy_skip", skip_words, skip))
             .push(clear)
             .push(paragraph(
                 "step_secrets",
@@ -413,6 +456,14 @@ impl<'a> Page<'a> {
             .push(paragraph(
                 "privacy_return",
                 t_with("privacy_return_desc", &[("name", NAME)]),
+            ))
+            .push(paragraph(
+                "privacy_taken_back",
+                t_with("privacy_taken_back_desc", &[("name", NAME)]),
+            ))
+            .push(paragraph(
+                "privacy_page",
+                t_with("privacy_page_desc", &[("name", NAME)]),
             ))
             .push(paragraph(
                 "privacy_disk",

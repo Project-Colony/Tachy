@@ -8,15 +8,60 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          Commands:\n\
          \x20 toggle         Open {name}, or close it (the same as no command)\n\
          \x20 daemon         Follow the clipboard until the session ends\n\
-         \x20 pause          Stop recording\n\
+         \x20 pause [TIME]   Stop recording, for 30s, 10m or 2h, or until resume\n\
+         \x20 skip           Leave the next copy out, and no other\n\
          \x20 resume         Record again\n\
+         \x20 status         Tell what is recorded, and why the last copy was not\n\
+         \x20 list           List the cards, the last copied first\n\
+         \x20 show ID        Write what a card holds, as it was copied\n\
+         \x20 take ID        Put a card on the clipboard\n\
          \x20 clear          Delete the history, except the pinned cards\n\n\
          Options:\n\
+         \x20 --json         Write JSON (status, list)\n\
+         \x20 --content      Add what each card holds (list)\n\
          \x20 -h, --help     Print this help and exit\n\
          \x20 -V, --version  Print the version and exit",
     ),
     ("unknown_argument", "Unknown argument: {arg}"),
+    ("argument_missing", "{command} needs {what}."),
+    ("argument_time", "a time such as 30s, 10m or 2h"),
+    ("argument_card", "the number of a card, from \"{bin} list\""),
+    ("argument_bad", "{command}: \"{arg}\" is not {what}."),
     ("cli_paused", "Recording is paused."),
+    ("cli_paused_for", "Recording is paused for {left}."),
+    (
+        "cli_skips",
+        "The next copy will not be kept. The one after it will.",
+    ),
+    ("cli_taken", "The card is on the clipboard."),
+    (
+        "cli_show_picture",
+        "This card is a picture. Send it to a file: {bin} show {card} > {file}",
+    ),
+    ("cli_no_cards", "The history is empty."),
+    (
+        "status_follows",
+        "Following the clipboard through {protocol}.",
+    ),
+    ("status_follows_unknown", "Following the clipboard."),
+    (
+        "status_other_version",
+        "The daemon is version {version}. Restart it to use {current}.",
+    ),
+    (
+        "status_stopped",
+        "Not following the clipboard: nothing is recorded.",
+    ),
+    (
+        "status_last_none",
+        "Last copy: none since the daemon started",
+    ),
+    ("status_last_kept", "Last copy: kept, {age}"),
+    ("status_last_reading", "Last copy: still arriving, {age}"),
+    ("status_last_blank", "Last copy: empty, {age}"),
+    ("status_cards", "Cards: {cards} ({size})"),
+    ("status_pins", "Pinned: {cards} of {most} ({size})"),
+    ("status_openings", "Last openings: {times} ms"),
     ("cli_resumed", "Recording again."),
     (
         "cli_cleared",
@@ -40,16 +85,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "This card is not in the history any more.",
     ),
     (
+        "refusal_paused",
+        "Recording is paused already, so there is no next copy to leave out.",
+    ),
+    (
         "refusal_not_on_this_system",
         "{name} follows the clipboard on Linux only for now.",
     ),
     (
         "storage_disk_full",
-        "The disk is full: nothing new can be kept. The cards you have are safe.",
+        "The disk is full. The cards you have are safe.",
     ),
     (
         "storage_read_only",
-        "{name} is not allowed to write in its folder, so new copies are not kept.",
+        "{name} is not allowed to write in its folder.",
     ),
     (
         "storage_too_recent",
@@ -57,7 +106,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "storage_lost",
-        "The history file is damaged or gone. {name} begins a new one when recording starts.",
+        "The history file is damaged or gone. {name} begins a new one when recording starts, with the cards that can still be read.",
+    ),
+    (
+        "storage_pins_full",
+        "There is no room for another pinned card: {count} cards or {size} is the limit. Unpin one first.",
     ),
     (
         "storage_other",
@@ -129,7 +182,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("retry", "Try again"),
     ("start", "Start"),
     ("resume", "Resume"),
-    ("pause", "Pause"),
+    ("restart", "Restart"),
+    ("keep", "Keep it"),
+    ("understood", "OK"),
     ("copy", "Copy"),
     ("copy_line", "Copy the line"),
     ("copy_command", "Copy the command"),
@@ -159,6 +214,28 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("state_unread", "The cards could not be read."),
     ("state_paused", "Paused: nothing is recorded."),
     (
+        "state_paused_for",
+        "Paused, {left} left: nothing is recorded.",
+    ),
+    ("state_skips", "The next copy will not be kept."),
+    (
+        "state_taken_back",
+        "A program took its copy back. Its card is going.",
+    ),
+    (
+        "state_behind",
+        "Tachy does not follow the clipboard any more. Start its service again.",
+    ),
+    ("state_restarting", "Starting again…"),
+    (
+        "state_in_memory",
+        "{reason} New copies stay in memory until the end of the session, or until there is room.",
+    ),
+    (
+        "state_rescued",
+        "The history file was damaged. Cards saved from it: {count}.",
+    ),
+    (
         "state_not_offered",
         "Nothing is recorded: this desktop does not allow it.",
     ),
@@ -184,6 +261,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "The last copy was not kept: it was made during the pause.",
     ),
     (
+        "not_kept_skipped",
+        "The last copy was not kept, as you asked.",
+    ),
+    (
         "not_kept_other_kind",
         "The last copy was not kept: it is neither text, nor a picture, nor files.",
     ),
@@ -195,8 +276,45 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "not_kept_no_answer",
         "The last copy was not kept: its program did not send it in time.",
     ),
+    // The first place of the hand, when the last copy has no card
+    ("absent_secret", "Secret copy"),
+    ("absent_secret_words", "Neither read nor kept."),
+    ("absent_paused", "Not kept"),
+    ("absent_paused_words", "It was copied during the pause."),
+    ("absent_skipped", "Left out"),
+    ("absent_skipped_words", "You asked not to keep this copy."),
+    ("absent_other_kind", "Not kept"),
+    (
+        "absent_other_kind_words",
+        "It is neither text, nor a picture, nor files.",
+    ),
+    ("absent_too_large", "Too large"),
+    ("absent_too_large_words", "This copy is over {limit}."),
+    ("absent_no_answer", "Never arrived"),
+    (
+        "absent_no_answer_words",
+        "The program did not send all of it. Copy it again.",
+    ),
+    ("absent_storage", "Not kept"),
+    ("absent_reading", "Arriving"),
+    (
+        "absent_reading_words",
+        "The program is still sending this copy.",
+    ),
+    ("absent_stopped", "Not recorded"),
+    (
+        "absent_stopped_words",
+        "Tachy is stopped: what you copy now gets no card.",
+    ),
+    ("absent_behind", "Not recorded"),
+    (
+        "absent_behind_words",
+        "Something was copied, and Tachy did not hear of it.",
+    ),
     // The cards
     ("kind_text", "text"),
+    ("kind_picture", "picture"),
+    ("list_pinned", "pinned"),
     ("kind_lines", "{count} lines"),
     ("kind_link", "link"),
     ("kind_colour", "colour"),
@@ -313,7 +431,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "history_space",
-        "On the disk: {history} for the history, {pins} for the pinned cards.",
+        "On the disk: {history} for the history. Pinned cards: {count} out of {most}, {pins} out of {room}.",
     ),
     ("duration_hours", "{count} hours"),
     ("duration_hours_one", "1 hour"),
@@ -331,12 +449,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("privacy_pause", "Recording"),
     (
         "privacy_pause_desc",
-        "A pause lasts until you end it, even after a restart.",
+        "Nothing is read or kept during a pause, even if Tachy starts again in between. It ends by itself after the time you choose, or when you end it.",
     ),
+    ("pause_minutes", "10 min"),
+    ("pause_hour", "1 h"),
+    ("pause_open", "Until I resume"),
+    ("privacy_skip", "One copy only"),
     (
-        "privacy_paused",
-        "Paused: nothing is recorded until you resume.",
+        "privacy_skip_desc",
+        "For a password that its program does not mark: the next copy leaves no card, the one after it is kept again.",
     ),
+    ("skip", "Skip the next copy"),
     (
         "privacy_stopped",
         "Recording is stopped, so there is nothing to pause.",
@@ -361,7 +484,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("privacy_return", "When a program closes"),
     (
         "privacy_return_desc",
-        "What a program copied leaves the clipboard when it closes. {name} puts pictures and files back. It puts a text back only when it sees that the program behind it has closed, which Hyprland alone tells. A text that an open program takes back, as password managers do, stays gone. In all cases the card stays in the history.",
+        "What a program copied leaves the clipboard when it closes. {name} puts pictures and files back. It puts a text back only when it sees that the program behind it has closed, which Hyprland alone tells. A text that an open program takes back, as password managers do, stays gone.",
+    ),
+    ("privacy_taken_back", "When a program takes a text back"),
+    (
+        "privacy_taken_back_desc",
+        "Bitwarden and others clear the clipboard by copying nothing. If the copy before it was one short line, less than 5 minutes old, that you neither pinned nor used, {name} hides its card and erases it 10 seconds later. Until then, the hand has a button to keep it.",
+    ),
+    ("privacy_page", "Copies from a browser"),
+    (
+        "privacy_page_desc",
+        "Firefox and the browsers built on Chromium give the address of the page with a copy. {name} keeps it with the card and deletes it with the card.",
     ),
     ("privacy_disk", "On the disk"),
     (
@@ -384,7 +517,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("shortcut_sharing", "Hide Tachy from a shared screen"),
     (
         "shortcut_sharing_desc",
-        "With this line, whoever watches your screen does not see the cards.",
+        "With this line, whoever watches your screen does not see the cards. They are missing from your own screenshots too.",
     ),
     ("shortcut_keys", "In Tachy"),
     ("keys_letters", "Letters"),

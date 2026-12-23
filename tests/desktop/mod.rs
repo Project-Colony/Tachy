@@ -12,6 +12,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -39,6 +40,14 @@ pub enum Reply {
     /// The start, and then nothing more, without an end.
     Half(Vec<u8>),
     Endless,
+    /// Nothing the first time, then this: XWayland does it.
+    EmptyAtFirst(Arc<AtomicBool>, Vec<u8>),
+}
+
+impl Reply {
+    pub fn empty_at_first(bytes: &[u8]) -> Self {
+        Self::EmptyAtFirst(Arc::default(), bytes.to_vec())
+    }
 }
 
 pub type Copy = Vec<(&'static str, Reply)>;
@@ -209,6 +218,11 @@ impl State {
                     Some(Reply::Half(bytes)) => {
                         let _ = pipe.write_all(&bytes);
                         thread::sleep(Duration::from_secs(60));
+                    }
+                    Some(Reply::EmptyAtFirst(was_asked, bytes)) => {
+                        if was_asked.swap(true, Ordering::Relaxed) {
+                            let _ = pipe.write_all(&bytes);
+                        }
                     }
                     Some(Reply::Endless) => while pipe.write_all(&[b'x'; 4096]).is_ok() {},
                 });

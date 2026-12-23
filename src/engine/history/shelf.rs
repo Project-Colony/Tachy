@@ -5,42 +5,20 @@
 //! that never writes in place, btrfs for one, the old blocks can stay on the
 //! disk until they are used again.
 
+use super::schema::{self, Age, is_sound, number};
 use super::{Arrival, Result, StorageProblem};
-use crate::engine::card::{Card, CardId, Content, Draft, Source};
+use crate::engine::card::{Card, CardId, Content, Draft};
 use crate::engine::places::create_private_file;
 use crate::engine::settings::Limits;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// `PRAGMA user_version` of the schema below. A later one needs a migration.
-const VERSION: i64 = 1;
-
-/// `contents` can hold several types for a card. Pictures are not in `cards`,
-/// so that a list never reads them.
-const SCHEMA: &str = "
-CREATE TABLE cards (
-    id INTEGER PRIMARY KEY,
-    rank INTEGER NOT NULL,
-    copied_at INTEGER NOT NULL,
-    bytes INTEGER NOT NULL,
-    source TEXT,
-    face TEXT NOT NULL
-) STRICT;
-CREATE TABLE contents (
-    card INTEGER NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
-    mime_type TEXT NOT NULL,
-    bytes BLOB NOT NULL,
-    PRIMARY KEY (card, mime_type)
-) STRICT;
-CREATE TABLE thumbnails (
-    card INTEGER PRIMARY KEY REFERENCES cards (id) ON DELETE CASCADE,
-    bytes BLOB NOT NULL
-) STRICT;
-PRAGMA user_version = 1;
-";
+/// A hidden card can come back for this long, in seconds. Then it is erased.
+pub const HIDDEN: i64 = 10;
 
 impl From<rusqlite::Error> for StorageProblem {
     fn from(error: rusqlite::Error) -> Self {
@@ -74,75 +52,114 @@ fn is_damaged(error: &rusqlite::Error) -> bool {
 pub struct Shelf {
     database: Connection,
     file: PathBuf,
+    age: Age,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Facts {
+    pub bytes: u64,
+    pub copied_at: i64,
+    /// The user took it from the hand at least once.
+    pub was_taken: bool,
 }
 
 impl Shelf {
-    /// Opens the file to write, and creates it if needed. When it is damaged,
-    /// `set_aside` takes it away and a new one starts.
-    pub fn open_or(file: &Path, set_aside: impl FnOnce(&Path) -> io::Result<()>) -> Result<Self> {
+    /// Opens the file to write, and creates it if needed. A damaged one is
+    /// renamed to `aside`, a new one starts, and the cards that can still be
+    /// read go there. How many they are, when it was damaged.
+    pub fn open_or_mend(
+        file: &Path,
+        aside: impl FnOnce(&Path) -> io::Result<PathBuf>,
+    ) -> Result<(Self, Option<usize>)> {
         create_private_file(file)?;
-        let checked = || -> rusqlite::Result<bool> {
-            let connection = connect(file)?;
-            let answer: String =
-                connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
-            Ok(answer == "ok")
-        };
-        let is_sound = checked().or_else(|error| match is_damaged(&error) {
-            true => Ok(false),
-            false => Err(error),
-        })?;
-        if !is_sound {
-            set_aside(file)?;
-            // What it says of the damaged file must not be done to the new one.
-            let _ = fs::remove_file(file.with_extension("db-journal"));
-            create_private_file(file)?;
+        let is_sound = connect(file)
+            .and_then(|database| is_sound(&database))
+            .or_else(|error| {
+                if is_damaged(&error) {
+                    Ok(false)
+                } else {
+                    Err(error)
+                }
+            })?;
+        if is_sound {
+            schema::migrate(file)?;
+            return Ok((Self::started(file)?, None));
         }
 
-        Self::started(file)
+        let aside = aside(file)?;
+        tracing::warn!("{file:?} is damaged: it is kept as {aside:?}");
+        fs::rename(file, &aside)?;
+        // What it says of the damaged file must not be done to the new one.
+        let _ = fs::remove_file(file.with_extension("db-journal"));
+        create_private_file(file)?;
+        let mut shelf = Self::started(file)?;
+        let rescued = shelf.rescue(&aside);
+        tracing::warn!("{rescued} cards were read in it");
+        Ok((shelf, Some(rescued)))
     }
 
-    /// Opens a file that exists, and prepares it if it is empty.
-    fn started(file: &Path) -> Result<Self> {
-        let shelf = Self::of(file)?;
-        if !shelf.is_ready()? {
-            // Has to come before the first table, or a deletion gives no room
-            // back to the disk.
-            shelf
-                .database
-                .execute_batch("PRAGMA auto_vacuum = INCREMENTAL")?;
-            shelf
-                .database
-                .execute_batch(&format!("BEGIN IMMEDIATE; {SCHEMA} COMMIT"))?;
+    /// Opens a file that exists and has no older version, and prepares it if it
+    /// is empty.
+    pub fn started(file: &Path) -> Result<Self> {
+        let database = connect(file)?;
+        if schema::age(&database)? == Age::New {
+            schema::start(&database)?;
         }
-        Ok(shelf)
+        Self::of(database, file, Age::Current)
     }
 
     /// Opens a file that exists, to read it. The connection can write all the
     /// same: SQLite may have to undo what a sudden stop left half done. `None`
     /// when the daemon has not prepared it yet.
     pub fn open(file: &Path) -> Result<Option<Self>> {
-        let shelf = Self::of(file)?;
-        Ok(shelf.is_ready()?.then_some(shelf))
-    }
-
-    fn of(file: &Path) -> Result<Self> {
-        Ok(Self {
-            database: connect(file)?,
-            file: file.to_path_buf(),
-        })
-    }
-
-    /// `false` for a file that holds nothing yet.
-    fn is_ready(&self) -> Result<bool> {
-        match self.number("PRAGMA user_version")? {
-            0 => Ok(false),
-            VERSION => Ok(true),
-            _ => Err(StorageProblem::TooRecent),
+        let database = connect(file)?;
+        match schema::age(&database)? {
+            Age::New => Ok(None),
+            age => Self::of(database, file, age).map(Some),
         }
     }
 
+    fn of(database: Connection, file: &Path, age: Age) -> Result<Self> {
+        schema::look(&database, age)?;
+        Ok(Self {
+            database,
+            file: file.to_path_buf(),
+            age,
+        })
+    }
+
+    /// Takes over every card that can be read in a damaged file. How many.
+    fn rescue(&mut self, damaged: &Path) -> usize {
+        let Ok(Some(old)) = Self::open(damaged) else {
+            return 0;
+        };
+        // From both ends: the damage can be in the middle.
+        let mut cards = BTreeSet::new();
+        for order in ["ASC", "DESC"] {
+            let query = format!("SELECT id FROM seen ORDER BY id {order}");
+            if let Ok(mut query) = old.database.prepare(&query)
+                && let Ok(ids) = query.query_map([], |row| row.get(0))
+            {
+                cards.extend(ids.map_while(rusqlite::Result::<i64>::ok));
+            }
+        }
+        cards
+            .into_iter()
+            .map(CardId)
+            .filter(|card| match old.copy_to(self, *card, None) {
+                Ok(true) => true,
+                // A face without anything behind it.
+                Ok(false) => self.delete(*card).is_err(),
+                Err(problem) => {
+                    tracing::warn!("a card of the damaged file is lost: {problem:?}");
+                    false
+                }
+            })
+            .count()
+    }
+
     fn number(&self, query: &str) -> Result<i64> {
-        Ok(self.database.query_row(query, [], |row| row.get(0))?)
+        number(&self.database, query)
     }
 
     /// The highest identifier or rank in use.
@@ -150,33 +167,48 @@ impl Shelf {
         self.number("SELECT COALESCE(MAX(MAX(id), MAX(rank)), 0) FROM cards")
     }
 
+    pub fn count(&self) -> Result<usize> {
+        Ok(self.number("SELECT COUNT(*) FROM seen")? as usize)
+    }
+
     pub fn space(&self) -> Result<u64> {
-        Ok(self.number("SELECT COALESCE(SUM(bytes), 0) FROM cards")? as u64)
+        Ok(self.number("SELECT COALESCE(SUM(bytes), 0) FROM seen")? as u64)
     }
 
-    pub fn oldest(&self) -> Result<Option<i64>> {
-        let oldest = "SELECT MIN(copied_at) FROM cards";
-        Ok(self.database.query_row(oldest, [], |row| row.get(0))?)
+    /// When the next card has to go, if they live for this many seconds.
+    pub fn next_expiry(&self, seconds: i64) -> Result<Option<i64>> {
+        Ok(self.database.query_row(
+            "SELECT MIN(MIN(copied_at) + ?1, COALESCE(MIN(hidden_at) + ?2, MIN(copied_at) + ?1))
+             FROM cards",
+            [seconds, HIDDEN],
+            |row| row.get(0),
+        )?)
     }
 
-    pub fn cards(&self, pinned: bool) -> Result<Vec<Card>> {
-        let cards = self.ranked_cards(pinned)?;
-        Ok(cards.into_iter().map(|(_, card)| card).collect())
-    }
-
+    /// The cards, each with its rank. One that cannot be understood is left out,
+    /// and does not hide the others.
     pub fn ranked_cards(&self, pinned: bool) -> Result<Vec<(i64, Card)>> {
         let mut query = self
             .database
-            .prepare("SELECT rank, id, copied_at, bytes, source, face FROM cards")?;
-        let cards = query.query_map([], |row| card(row, pinned))?;
-        Ok(cards.collect::<rusqlite::Result<_>>()?)
+            .prepare("SELECT rank, id, copied_at, bytes, source, face, page FROM seen")?;
+        let mut rows = query.query([])?;
+        let mut cards = Vec::new();
+        while let Some(row) = rows.next()? {
+            match card(row, pinned) {
+                Ok(card) => cards.push(card),
+                Err(error) if is_damaged(&error) => return Err(error.into()),
+                Err(error) => tracing::warn!("a card is unreadable: {error}"),
+            }
+        }
+        Ok(cards)
     }
 
     pub fn content(&self, card: CardId) -> Result<Option<Content>> {
         let found = self
             .database
             .query_row(
-                "SELECT mime_type, bytes FROM contents WHERE card = ?1",
+                "SELECT mime_type, contents.bytes FROM contents JOIN seen ON id = card
+                 WHERE card = ?1",
                 [card.0],
                 |row| Ok(Content::from_stored(row.get(0)?, row.get(1)?)),
             )
@@ -185,7 +217,7 @@ impl Shelf {
     }
 
     /// The first bytes of a content. The rest is not read from the disk.
-    pub fn start(&self, card: CardId, mime_type: &str, length: usize) -> Result<Vec<u8>> {
+    pub fn start(&self, card: CardId, mime_type: &str, length: usize) -> Result<Option<Vec<u8>>> {
         let start = self
             .database
             .query_row(
@@ -194,7 +226,7 @@ impl Shelf {
                 |row| row.get(0),
             )
             .optional()?;
-        Ok(start.unwrap_or_default())
+        Ok(start)
     }
 
     pub fn thumbnail(&self, card: CardId) -> Result<Option<Vec<u8>>> {
@@ -204,7 +236,7 @@ impl Shelf {
     }
 
     pub fn has(&self, card: CardId) -> Result<bool> {
-        let query = "SELECT EXISTS (SELECT 1 FROM cards WHERE id = ?1)";
+        let query = "SELECT EXISTS (SELECT 1 FROM seen WHERE id = ?1)";
         Ok(self.database.query_row(query, [card.0], |row| row.get(0))?)
     }
 
@@ -232,8 +264,8 @@ impl Shelf {
 
         let change = self.database.transaction()?;
         change.execute(
-            "INSERT INTO cards (id, rank, copied_at, bytes, source, face)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO cards (id, rank, copied_at, bytes, source, face, page)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 card.0,
                 arrival.rank,
@@ -241,6 +273,7 @@ impl Shelf {
                 bytes as i64,
                 draft.source.as_ref().map(json).transpose()?,
                 json(&draft.face)?,
+                draft.page.as_ref().map(json).transpose()?,
             ],
         )?;
         change.execute(
@@ -258,18 +291,55 @@ impl Shelf {
         give_room_back(&self.database)
     }
 
-    /// Moves a card to its new place. Nothing happens if it is not here.
-    pub fn renew(&mut self, card: CardId, arrival: Arrival, source: Option<&Source>) -> Result<()> {
+    /// Moves a card to its new place, because its content was copied again or,
+    /// without a `draft`, because the user took it. Nothing happens if it is not
+    /// here.
+    pub fn renew(&mut self, card: CardId, arrival: Arrival, draft: Option<&Draft>) -> Result<()> {
+        let source = draft.and_then(|draft| draft.source.as_ref());
+        let page = draft.and_then(|draft| draft.page.as_ref());
         self.database.execute(
             "UPDATE cards SET rank = MAX(rank, ?2), copied_at = MAX(copied_at, ?3),
-             source = COALESCE(?4, source) WHERE id = ?1",
+             source = COALESCE(?4, source), page = COALESCE(?5, page),
+             taken = taken OR ?6, hidden_at = NULL WHERE id = ?1",
             params![
                 card.0,
                 arrival.rank,
                 arrival.at,
-                source.map(json).transpose()?
+                source.map(json).transpose()?,
+                page.map(json).transpose()?,
+                draft.is_none(),
             ],
         )?;
+        Ok(())
+    }
+
+    /// What the rules about a card need to know.
+    pub fn facts(&self, card: CardId) -> Result<Option<Facts>> {
+        let query = "SELECT bytes, copied_at, taken FROM seen WHERE id = ?1";
+        let facts = self.database.query_row(query, [card.0], |row| {
+            Ok(Facts {
+                bytes: row.get::<_, i64>(0)? as u64,
+                copied_at: row.get(1)?,
+                was_taken: row.get(2)?,
+            })
+        });
+        Ok(facts.optional()?)
+    }
+
+    /// Hides a card, which [`Self::clean`] erases a little later, or shows it
+    /// again. `false` when there is nothing to change.
+    pub fn hide(&mut self, card: CardId, at: Option<i64>) -> Result<bool> {
+        let changed = self.database.execute(
+            "UPDATE cards SET hidden_at = ?2 WHERE id = ?1 AND (hidden_at IS NULL) = (?2 IS NOT NULL)",
+            params![card.0, at],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Erases what is hidden, without waiting.
+    pub fn erase_hidden(&mut self) -> Result<()> {
+        let hidden = "DELETE FROM cards WHERE hidden_at IS NOT NULL";
+        self.deleting(|cards| Ok(cards.execute(hidden, [])?))?;
         Ok(())
     }
 
@@ -281,22 +351,37 @@ impl Shelf {
         card: CardId,
         copied_at: Option<i64>,
     ) -> Result<()> {
+        self.copy_to(other, card, copied_at)?;
+        self.delete(card).inspect_err(|_| {
+            // One card, where it was.
+            let _ = other.delete(card);
+        })?;
+        Ok(())
+    }
+
+    /// `false` when its content is not here.
+    fn copy_to(&self, other: &mut Self, card: CardId, copied_at: Option<i64>) -> Result<bool> {
+        let of_card = match self.age {
+            Age::First => "id, rank, copied_at, bytes, source, face, NULL, 0, NULL",
+            _ => "id, rank, copied_at, bytes, source, face, hidden_at, taken, page",
+        };
         let change = other.database.transaction()?;
-        for (table, columns) in [
-            ("cards", "id, rank, copied_at, bytes, source, face"),
-            ("contents", "card, mime_type, bytes"),
-            ("thumbnails", "card, bytes"),
+        let mut has_content = false;
+        for (table, key, columns) in [
+            ("cards", "id", of_card),
+            ("contents", "card", "card, mime_type, bytes"),
+            ("thumbnails", "card", "card, bytes"),
         ] {
-            let key = if table == "cards" { "id" } else { "card" };
             let count = columns.split(',').count();
             let marks = vec!["?"; count].join(", ");
             // Or a card that an earlier try left there would stop this one.
-            let write = format!("INSERT OR REPLACE INTO {table} ({columns}) VALUES ({marks})");
+            let write = format!("INSERT OR REPLACE INTO {table} VALUES ({marks})");
             let mut read = self
                 .database
                 .prepare(&format!("SELECT {columns} FROM {table} WHERE {key} = ?1"))?;
             let mut rows = read.query([card.0])?;
             while let Some(row) = rows.next()? {
+                has_content |= table == "contents";
                 let values = (0..count)
                     .map(|column| row.get(column))
                     .collect::<rusqlite::Result<Vec<rusqlite::types::Value>>>()?;
@@ -310,11 +395,7 @@ impl Shelf {
             )?;
         }
         change.commit()?;
-        self.delete(card).inspect_err(|_| {
-            // One card, where it was.
-            let _ = other.delete(card);
-        })?;
-        Ok(())
+        Ok(has_content)
     }
 
     /// `false` when the card is not here.
@@ -390,8 +471,8 @@ fn give_room_back(database: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Writes zeros over the file, then leaves nothing of it.
-fn empty(file: &Path) -> io::Result<()> {
+/// Writes zeros over the file, then leaves nothing in it.
+pub fn empty(file: &Path) -> io::Result<()> {
     let mut file = fs::File::options().write(true).open(file)?;
     let length = file.metadata()?.len();
     let written = io::copy(&mut io::repeat(0).take(length), &mut file)
@@ -406,7 +487,7 @@ fn empty(file: &Path) -> io::Result<()> {
     file.sync_all()
 }
 
-fn connect(file: &Path) -> rusqlite::Result<Connection> {
+pub fn connect(file: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(file, flags)?;
     connection.busy_timeout(Duration::from_secs(5))?;
@@ -428,8 +509,9 @@ fn delete_over(change: &Connection, limits: &Limits, now: i64) -> rusqlite::Resu
         [now],
     )?;
     let expired = change.execute(
-        "DELETE FROM cards WHERE copied_at <= ?1",
-        [now - limits.seconds],
+        // Hidden after now: the clock was set back since.
+        "DELETE FROM cards WHERE copied_at <= ?1 OR hidden_at <= ?2 OR hidden_at > ?3",
+        [now - limits.seconds, now - HIDDEN, now],
     )?;
     let over = change.execute(
         "DELETE FROM cards WHERE id IN (
@@ -459,6 +541,7 @@ fn card(row: &Row<'_>, pinned: bool) -> rusqlite::Result<(i64, Card)> {
     };
     let source: Option<String> = row.get(4)?;
     let face: String = row.get(5)?;
+    let page: Option<String> = row.get(6)?;
     let card = Card {
         id: CardId(row.get(1)?),
         copied_at: row.get(2)?,
@@ -468,6 +551,10 @@ fn card(row: &Row<'_>, pinned: bool) -> rusqlite::Result<(i64, Card)> {
             .map(|source| serde_json::from_str(&source))
             .transpose()
             .map_err(unreadable(4))?,
+        page: page
+            .map(|page| serde_json::from_str(&page))
+            .transpose()
+            .map_err(unreadable(6))?,
         face: serde_json::from_str(&face).map_err(unreadable(5))?,
     };
     Ok((row.get(0)?, card))

@@ -5,7 +5,7 @@ use super::Message;
 use super::deck::{Detail, Small};
 use crate::engine::control::{self, Refusal, Request};
 use crate::engine::service::{Service, State};
-use crate::engine::{CardId, Content, History, Places, StorageProblem};
+use crate::engine::{CardId, Content, History, Places, StorageProblem, openings};
 use crate::i18n::{t, t_with};
 use crate::logging::{self, Log};
 use crate::{background, cli};
@@ -63,6 +63,18 @@ fn listen_after(places: &Places, pause: Duration) -> Task<Message> {
         thread::sleep(pause);
         Message::Heard(control::ask(&places, Request::Status))
     })
+}
+
+/// Looks at the names of the types on the clipboard, and not at what they hold.
+#[cfg(target_os = "linux")]
+pub fn look_at_clipboard() -> Task<Message> {
+    use crate::engine::clipboard;
+    background::run(|| Message::Offered(clipboard::offered()))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn look_at_clipboard() -> Task<Message> {
+    Task::none()
 }
 
 /// The small pictures, and the files that are gone.
@@ -128,16 +140,54 @@ pub fn start_service(places: &Places) -> Task<Message> {
         let start = SystemTime::now();
         let state =
             Service::of_user().and_then(|service| service.install().map(|()| service.state()));
-        Message::Service(state.map_err(told).and_then(|state| {
-            while control::ask(&places, Request::Status) == Err(Refusal::NotRunning) {
-                if start.elapsed().is_ok_and(|elapsed| elapsed > START) {
-                    return Err(why_not_started(start));
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-            Ok(state)
-        }))
+        Message::Service(
+            state
+                .map_err(told)
+                .and_then(|state| until_it_answers(&places, start, state)),
+        )
     })
+}
+
+/// Has systemd start the daemon again. When only a daemon of another version
+/// should be replaced, the service has to start this very program, or the next
+/// daemon would be of the same version as the last.
+pub fn restart_service(places: &Places, only_ours: bool) -> Task<Message> {
+    let places = places.clone();
+    background::run(move || {
+        let start = SystemTime::now();
+        let state = Service::of_user().and_then(|service| {
+            if !only_ours || service.starts_this_program() {
+                service.restart()?;
+            }
+            Ok(service.state())
+        });
+        Message::Service(
+            state
+                .map_err(told)
+                .and_then(|state| until_it_answers(&places, start, state)),
+        )
+    })
+}
+
+fn until_it_answers(places: &Places, start: SystemTime, state: State) -> Result<State, String> {
+    while control::ask(places, Request::Status) == Err(Refusal::NotRunning) {
+        if start.elapsed().is_ok_and(|elapsed| elapsed > START) {
+            return Err(why_not_started(start));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(state)
+}
+
+/// Keeps how long this opening took, for `tachy status`.
+pub fn keep_opening(places: &Places, took: Duration) -> Task<Message> {
+    let places = places.clone();
+    background::run(move || {
+        if let Err(error) = openings::add(&places, took) {
+            tracing::warn!("the time of this opening is not kept: {error}");
+        }
+    })
+    .discard()
 }
 
 /// The daemon says it in its log.

@@ -1,6 +1,7 @@
 use super::*;
 use crate::engine::card::Source;
 use crate::engine::files::FileList;
+use crate::engine::page::Page;
 use crate::engine::picture::tests::png;
 use crate::engine::settings::Settings;
 use std::path::PathBuf;
@@ -539,4 +540,332 @@ fn the_number_of_cards_over_new_limits_is_the_number_that_goes() {
         assert_eq!(cards.len() - left, expected, "{limits:?}");
     }
     assert_eq!(bench.texts(), ["kept"]);
+}
+
+/// The tables of Tachy 0.1.0, word for word.
+const OF_0_1_0: &str = "
+PRAGMA auto_vacuum = INCREMENTAL;
+CREATE TABLE cards (
+    id INTEGER PRIMARY KEY,
+    rank INTEGER NOT NULL,
+    copied_at INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
+    source TEXT,
+    face TEXT NOT NULL
+) STRICT;
+CREATE TABLE contents (
+    card INTEGER NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
+    mime_type TEXT NOT NULL,
+    bytes BLOB NOT NULL,
+    PRIMARY KEY (card, mime_type)
+) STRICT;
+CREATE TABLE thumbnails (
+    card INTEGER PRIMARY KEY REFERENCES cards (id) ON DELETE CASCADE,
+    bytes BLOB NOT NULL
+) STRICT;
+PRAGMA user_version = 1;
+";
+
+/// Writes a file as 0.1.0 did, with one text for each word.
+fn file_of_0_1_0(file: &Path, first: i64, words: &[&str]) {
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let database = rusqlite::Connection::open(file).unwrap();
+    database.execute_batch(OF_0_1_0).unwrap();
+    for (place, word) in words.iter().enumerate() {
+        let id = first + place as i64;
+        let face = format!(r#"{{"kind":"text","start":"{word}","lines":1,"cut":false}}"#);
+        let source = r#"{"name":"Ghostty","class":"com.mitchellh.ghostty"}"#;
+        database
+            .execute(
+                "INSERT INTO cards VALUES (?1, ?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![id, now(), word.len() as i64, source, face],
+            )
+            .unwrap();
+        database
+            .execute(
+                "INSERT INTO contents VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, TEXT, word.as_bytes()],
+            )
+            .unwrap();
+    }
+}
+
+fn version(file: &Path) -> i64 {
+    let database = rusqlite::Connection::open(file).unwrap();
+    database
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_user_of_0_1_0_keeps_every_card() {
+    let folder = tempfile::tempdir().unwrap();
+    let places = Places::new(folder.path().join("data"), None);
+    let (history, pins) = (places.history(), places.pins());
+    file_of_0_1_0(&history, 1, &["old", "older"]);
+    file_of_0_1_0(&pins, 10, &["pinned"]);
+
+    // The interface can open before the daemon does. It changes nothing.
+    let read = History::read(&places).unwrap().unwrap();
+    let before = read.cards().unwrap();
+    assert_eq!(before.len(), 3);
+    assert_eq!(read.index().unwrap().find("older").len(), 1);
+    assert_eq!(version(&history), 1);
+
+    for _ in 0..2 {
+        let mut opened = History::open(&places).unwrap();
+        assert_eq!((version(&history), version(&pins)), (2, 2));
+        assert_eq!(opened.cards().unwrap(), before);
+        let old = before.iter().find(|card| !card.pinned).unwrap().id;
+        let text = Some(Content::Text(b"older".to_vec()));
+        assert_eq!(opened.content(old).unwrap(), text);
+        // What is new works on it.
+        assert!(opened.take_back(old, now()).unwrap());
+        assert!(opened.show(old).unwrap());
+    }
+    for file in [&history, &pins] {
+        let copy = file.with_extension("db.before-2");
+        assert!(!copy.exists(), "no second copy of the cards stays");
+    }
+}
+
+#[test]
+fn a_change_of_version_that_was_stopped_is_done_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let places = Places::new(folder.path().join("data"), None);
+    file_of_0_1_0(&places.history(), 1, &["old"]);
+    file_of_0_1_0(&places.pins(), 10, &["pinned"]);
+    // Stopped after half of the copy was written.
+    let copy = places.history().with_extension("db.before-2");
+    fs::write(&copy, "half").unwrap();
+    let opened = History::open(&places).unwrap();
+    assert_eq!(opened.cards().unwrap().len(), 2);
+    assert!(!copy.exists());
+}
+
+#[test]
+fn the_cards_of_a_damaged_file_are_saved_as_far_as_they_can_be() {
+    let mut bench = Bench::new();
+    let texts: Vec<_> = (0..60)
+        .map(|number| format!("{number} ").repeat(1500))
+        .collect();
+    for text in &texts {
+        bench.copy(text);
+    }
+    let size = fs::metadata(bench.places.history()).unwrap().len() as usize;
+    let mut bytes = fs::read(bench.places.history()).unwrap();
+    // A few pages in the middle.
+    bytes[size / 2..size / 2 + 12_000].fill(0xa5);
+    fs::write(bench.places.history(), &bytes).unwrap();
+    bench.restart();
+
+    let saved = bench.history.rescued().unwrap();
+    let cards = bench.history.cards().unwrap();
+    assert_eq!(cards.len(), saved);
+    assert!((30..60).contains(&saved), "{saved} of 60 cards");
+    for card in &cards {
+        assert!(bench.history.content(card.id).unwrap().is_some());
+    }
+    bench.history.forget_damage();
+    assert_eq!(bench.history.rescued(), None);
+
+    // The file itself lives as long as its cards would have.
+    let aside = bench.places.history().with_extension("db.damaged");
+    assert_eq!(fs::read(&aside).unwrap(), bytes);
+    let soon = now() + bench.limits.seconds;
+    let limits = bench.limits;
+    bench.history.clean(&limits, soon - 60).unwrap();
+    assert!(aside.exists());
+    assert!(bench.history.next_expiry(&limits).unwrap().unwrap() <= soon);
+    bench.history.clean(&limits, soon + 60).unwrap();
+    assert!(!aside.exists());
+}
+
+#[test]
+fn clearing_takes_the_damaged_file_too() {
+    let mut bench = Bench::new();
+    bench.copy("Xq7-unusual-marker");
+    let mut bytes = fs::read(bench.places.history()).unwrap();
+    bytes[..40].fill(0);
+    fs::write(bench.places.history(), bytes).unwrap();
+    bench.restart();
+    assert_eq!(bench.history.rescued(), Some(0));
+    assert!(bench.is_on_the_disk(b"Xq7-unusual-marker"));
+    bench.history.clear().unwrap();
+    assert!(!bench.is_on_the_disk(b"Xq7-unusual-marker"));
+}
+
+#[test]
+fn one_unreadable_card_hides_no_other() {
+    let mut bench = Bench::new();
+    bench.copy("good");
+    let bad = bench.copy("bad");
+    rusqlite::Connection::open(bench.places.history())
+        .unwrap()
+        .execute("UPDATE cards SET face = '{' WHERE id = ?1", [bad.0])
+        .unwrap();
+    assert_eq!(bench.texts(), ["good"]);
+}
+
+/// A history in a session, whose folder is in memory.
+fn in_a_session() -> Bench {
+    let mut bench = Bench::new();
+    let session = bench.folder.path().join("run");
+    fs::create_dir(&session).unwrap();
+    bench.places = Places::new(bench.folder.path().join("data"), Some(session));
+    bench.restart();
+    bench
+}
+
+#[test]
+fn a_copy_that_the_disk_refuses_stays_in_memory_until_there_is_room() {
+    let mut bench = in_a_session();
+    bench.copy("before");
+    let full = "max_page_count = 20";
+    bench.history.recent.pretend(full);
+    let large = Draft::of_text(vec![b'x'; 200_000]);
+    let card = bench.add(&large);
+    assert_eq!(bench.history.refused(), Some(&StorageProblem::DiskFull));
+    let unsaved = bench.places.unsaved().unwrap();
+    assert!(unsaved.exists());
+
+    // The interface shows it like any other, and it can be taken.
+    let read = History::read(&bench.places).unwrap().unwrap();
+    let cards = read.cards().unwrap();
+    assert_eq!((cards.len(), cards[0].id), (2, card));
+    assert!(read.content(card).unwrap().is_some());
+    assert_eq!(bench.add(&large), card, "the same copy is the same card");
+    bench.history.renew(card).unwrap();
+
+    // Still no room, then some.
+    bench.history.save();
+    assert!(bench.history.refused().is_some());
+    bench.history.recent.pretend("max_page_count = 100000");
+    bench.history.save();
+    assert_eq!(bench.history.refused(), None);
+    assert!(!unsaved.exists());
+    let cards = bench.history.cards().unwrap();
+    assert_eq!((cards.len(), cards[0].id), (2, card));
+
+    // The daemon ends while the disk is full: the next one finds it.
+    bench.history.recent.pretend(full);
+    let other = bench.add(&Draft::of_text(vec![b'y'; 200_000]));
+    bench.restart();
+    assert!(bench.history.recent.has(other).unwrap());
+    assert!(!unsaved.exists());
+}
+
+#[test]
+fn what_is_in_memory_can_be_deleted_and_cleared() {
+    let mut bench = in_a_session();
+    bench.history.recent.pretend("max_page_count = 20");
+    let large = |letter: u8| Draft::of_text(vec![letter; 200_000]);
+    let card = bench.add(&large(b'x'));
+    assert!(bench.history.delete(card).unwrap());
+    assert!(bench.history.cards().unwrap().is_empty());
+    bench.add(&large(b'y'));
+    bench.history.clear().unwrap();
+    assert!(!bench.places.unsaved().unwrap().exists());
+    assert_eq!(bench.history.refused(), None);
+}
+
+#[test]
+fn only_what_could_be_a_password_goes_when_its_program_takes_it_back() {
+    let mut bench = Bench::new();
+    let is_taken = |bench: &mut Bench, card, at| bench.history.take_back(card, at).unwrap();
+
+    let two_lines = bench.copy("two\nlines");
+    let long = bench.copy(&"a".repeat(1024));
+    let files = bench.add(&Draft::of_files(FileList::from_uri_list(b"file:///a")));
+    let used = bench.copy("used");
+    bench.history.renew(used).unwrap();
+    let pinned = bench.copy("pinned");
+    bench.history.pin(pinned).unwrap();
+    let old = bench.copy("old");
+    for (card, at) in [
+        (two_lines, now()),
+        (long, now()),
+        (files, now()),
+        (used, now()),
+        (pinned, now()),
+        (old, now() + RECENT),
+    ] {
+        assert!(!is_taken(&mut bench, card, at), "{card:?}");
+    }
+    assert_eq!(bench.history.cards().unwrap().len(), 6);
+
+    let password = bench.copy("hunter2-marker\n");
+    assert!(is_taken(&mut bench, password, now()));
+    assert!(!bench.history.has(password).unwrap());
+    assert_eq!(bench.history.content(password).unwrap(), None);
+    assert_eq!(bench.history.cards().unwrap().len(), 6);
+    // Its program copies it again: it is an ordinary copy.
+    assert_eq!(bench.copy("hunter2-marker\n"), password);
+    assert!(bench.history.has(password).unwrap());
+
+    assert!(is_taken(&mut bench, password, now()));
+    let limits = bench.limits;
+    let due = bench.history.next_expiry(&limits).unwrap().unwrap();
+    assert!((now()..=now() + HIDDEN).contains(&due), "{due}");
+    bench.history.clean(&limits, now() + HIDDEN - 2).unwrap();
+    assert!(bench.history.show(password).unwrap(), "not erased yet");
+    assert!(is_taken(&mut bench, password, now()));
+    bench.history.clean(&limits, now() + HIDDEN).unwrap();
+    assert!(!bench.history.show(password).unwrap());
+    assert!(!bench.is_on_the_disk(b"hunter2-marker"));
+}
+
+#[test]
+fn a_daemon_that_starts_erases_what_was_hidden() {
+    let mut bench = Bench::new();
+    let card = bench.copy("hunter2-marker");
+    bench.history.take_back(card, now()).unwrap();
+    assert!(bench.is_on_the_disk(b"hunter2-marker"));
+    bench.restart();
+    assert!(!bench.is_on_the_disk(b"hunter2-marker"));
+}
+
+#[test]
+fn pinned_cards_have_a_limit_of_their_own() {
+    let mut bench = Bench::new();
+    for number in 0..MOST_PINS {
+        let card = bench.copy(&number.to_string());
+        assert!(bench.history.pin(card).unwrap());
+    }
+    let card = bench.copy("one more");
+    assert_eq!(bench.history.pin(card), Err(StorageProblem::PinsFull));
+    assert!(bench.history.has(card).unwrap());
+    let first = bench.history.cards().unwrap().last().unwrap().id;
+    assert!(bench.history.pin(first).unwrap(), "it is pinned already");
+    bench.history.unpin(first).unwrap();
+    assert!(bench.history.pin(card).unwrap());
+
+    // The room they take counts too.
+    bench.history.unpin(card).unwrap();
+    let database = rusqlite::Connection::open(bench.places.pins()).unwrap();
+    let all_the_room = "UPDATE cards SET bytes = ?1 WHERE id = (SELECT MIN(id) FROM cards)";
+    let most = MOST_PINNED_BYTES as i64 - 10;
+    database.execute(all_the_room, [most]).unwrap();
+    assert_eq!(bench.history.pin(card), Err(StorageProblem::PinsFull));
+}
+
+#[test]
+fn the_page_of_a_copy_lives_and_dies_with_its_card() {
+    let mut bench = Bench::new();
+    let page = Page {
+        address: Some("https://example.org/a-page".into()),
+        title: None,
+    };
+    let draft = Draft {
+        page: Some(page.clone()),
+        ..Draft::of_text("a word".into())
+    };
+    let card = bench.add(&draft);
+    assert_eq!(bench.history.cards().unwrap()[0].page, Some(page.clone()));
+    // Copied again from elsewhere: the last page known stays.
+    bench.copy("a word");
+    bench.history.pin(card).unwrap();
+    assert_eq!(bench.history.cards().unwrap()[0].page, Some(page));
+    bench.history.delete(card).unwrap();
+    assert!(!bench.is_on_the_disk(b"a-page"));
 }

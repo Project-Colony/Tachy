@@ -10,15 +10,72 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          Commandes\u{a0}:\n\
          \x20 toggle         Ouvre {name}, ou le ferme (comme sans commande)\n\
          \x20 daemon         Suit le presse-papiers jusqu’à la fin de la session\n\
-         \x20 pause          Arrête l’enregistrement\n\
+         \x20 pause [DURÉE]  Arrête l’enregistrement 30s, 10m ou 2h, ou jusqu’à resume\n\
+         \x20 skip           Laisse de côté la prochaine copie, et elle seule\n\
          \x20 resume         Reprend l’enregistrement\n\
+         \x20 status         Dit ce qui est enregistré, et pourquoi la dernière copie ne l’est pas\n\
+         \x20 list           Liste les cartes, la dernière copiée d’abord\n\
+         \x20 show ID        Écrit le contenu d’une carte, tel qu’il a été copié\n\
+         \x20 take ID        Met une carte dans le presse-papiers\n\
          \x20 clear          Efface l’historique, sauf les cartes épinglées\n\n\
          Options\u{a0}:\n\
+         \x20 --json         Écrit du JSON (status, list)\n\
+         \x20 --content      Ajoute le contenu de chaque carte (list)\n\
          \x20 -h, --help     Affiche cette aide et quitte\n\
          \x20 -V, --version  Affiche la version et quitte",
     ),
     ("unknown_argument", "Argument inconnu\u{a0}: {arg}"),
+    ("argument_missing", "Il manque à {command} {what}."),
+    ("argument_time", "une durée comme 30s, 10m ou 2h"),
+    (
+        "argument_card",
+        "le numéro d’une carte, donné par «\u{a0}{bin} list\u{a0}»",
+    ),
+    (
+        "argument_bad",
+        "{command}\u{a0}: «\u{a0}{arg}\u{a0}» n’est pas {what}.",
+    ),
     ("cli_paused", "L’enregistrement est en pause."),
+    (
+        "cli_paused_for",
+        "L’enregistrement est en pause pour {left}.",
+    ),
+    (
+        "cli_skips",
+        "La prochaine copie ne sera pas gardée. La suivante le sera.",
+    ),
+    ("cli_taken", "La carte est dans le presse-papiers."),
+    (
+        "cli_show_picture",
+        "Cette carte est une image. Envoyez-la dans un fichier\u{a0}: {bin} show {card} > {file}",
+    ),
+    ("cli_no_cards", "L’historique est vide."),
+    ("status_follows", "Suit le presse-papiers par {protocol}."),
+    ("status_follows_unknown", "Suit le presse-papiers."),
+    (
+        "status_other_version",
+        "Le service est en version {version}. Redémarrez-le pour passer à {current}.",
+    ),
+    (
+        "status_stopped",
+        "Ne suit pas le presse-papiers\u{a0}: rien n’est enregistré.",
+    ),
+    (
+        "status_last_none",
+        "Dernière copie\u{a0}: aucune depuis le démarrage du service",
+    ),
+    ("status_last_kept", "Dernière copie\u{a0}: gardée, {age}"),
+    (
+        "status_last_reading",
+        "Dernière copie\u{a0}: en train d’arriver, {age}",
+    ),
+    ("status_last_blank", "Dernière copie\u{a0}: vide, {age}"),
+    ("status_cards", "Cartes\u{a0}: {cards} ({size})"),
+    (
+        "status_pins",
+        "Épinglées\u{a0}: {cards} sur {most} ({size})",
+    ),
+    ("status_openings", "Dernières ouvertures\u{a0}: {times} ms"),
     ("cli_resumed", "L’enregistrement reprend."),
     (
         "cli_cleared",
@@ -42,16 +99,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Cette carte n’est plus dans l’historique.",
     ),
     (
+        "refusal_paused",
+        "L’enregistrement est déjà en pause\u{a0}: aucune prochaine copie à laisser de côté.",
+    ),
+    (
         "refusal_not_on_this_system",
         "{name} ne suit le presse-papiers que sur Linux pour l’instant.",
     ),
     (
         "storage_disk_full",
-        "Le disque est plein\u{a0}: rien de nouveau ne peut être gardé. Vos cartes ne risquent rien.",
+        "Le disque est plein. Vos cartes ne risquent rien.",
     ),
     (
         "storage_read_only",
-        "{name} n’a pas le droit d’écrire dans son dossier\u{a0}: les nouvelles copies ne sont pas gardées.",
+        "{name} n’a pas le droit d’écrire dans son dossier.",
     ),
     (
         "storage_too_recent",
@@ -59,7 +120,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "storage_lost",
-        "Le fichier de l’historique est abîmé ou a disparu. {name} en commence un autre quand l’enregistrement démarre.",
+        "Le fichier de l’historique est abîmé ou a disparu. {name} en commence un autre quand l’enregistrement démarre, avec les cartes encore lisibles.",
+    ),
+    (
+        "storage_pins_full",
+        "Il n’y a plus de place pour une carte épinglée\u{a0}: la limite est de {count} cartes ou {size}. Détachez-en une d’abord.",
     ),
     (
         "storage_other",
@@ -125,7 +190,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("retry", "Réessayer"),
     ("start", "Démarrer"),
     ("resume", "Reprendre"),
-    ("pause", "Mettre en pause"),
+    ("restart", "Redémarrer"),
+    ("keep", "La garder"),
+    ("understood", "Compris"),
     ("copy", "Copier"),
     ("copy_line", "Copier la ligne"),
     ("copy_command", "Copier la commande"),
@@ -155,6 +222,28 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("state_unread", "Les cartes n’ont pas pu être lues."),
     ("state_paused", "En pause\u{a0}: rien n’est enregistré."),
     (
+        "state_paused_for",
+        "En pause, encore {left}\u{a0}: rien n’est enregistré.",
+    ),
+    ("state_skips", "La prochaine copie ne sera pas gardée."),
+    (
+        "state_taken_back",
+        "Un programme a repris sa copie. Sa carte s’efface.",
+    ),
+    (
+        "state_behind",
+        "Tachy ne suit plus le presse-papiers. Redémarrez son service.",
+    ),
+    ("state_restarting", "Redémarrage…"),
+    (
+        "state_in_memory",
+        "{reason} Les nouvelles copies restent en mémoire jusqu’à la fin de la session, ou jusqu’à ce qu’il y ait de la place.",
+    ),
+    (
+        "state_rescued",
+        "Le fichier de l’historique était abîmé. Cartes récupérées\u{a0}: {count}.",
+    ),
+    (
         "state_not_offered",
         "Rien n’est enregistré\u{a0}: ce bureau ne le permet pas.",
     ),
@@ -180,6 +269,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "La dernière copie n’est pas gardée\u{a0}: elle date de la pause.",
     ),
     (
+        "not_kept_skipped",
+        "La dernière copie n’est pas gardée, comme demandé.",
+    ),
+    (
         "not_kept_other_kind",
         "La dernière copie n’est pas gardée\u{a0}: ni texte, ni image, ni fichiers.",
     ),
@@ -191,8 +284,48 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "not_kept_no_answer",
         "La dernière copie n’est pas gardée\u{a0}: son programme ne l’a pas envoyée à temps.",
     ),
+    // The first place of the hand, when the last copy has no card
+    ("absent_secret", "Copie secrète"),
+    ("absent_secret_words", "Ni lue, ni gardée."),
+    ("absent_paused", "Pas gardée"),
+    ("absent_paused_words", "Elle a été copiée pendant la pause."),
+    ("absent_skipped", "Laissée de côté"),
+    (
+        "absent_skipped_words",
+        "Vous avez demandé de ne pas garder cette copie.",
+    ),
+    ("absent_other_kind", "Pas gardée"),
+    (
+        "absent_other_kind_words",
+        "Ce n’est ni un texte, ni une image, ni des fichiers.",
+    ),
+    ("absent_too_large", "Trop grande"),
+    ("absent_too_large_words", "Cette copie dépasse {limit}."),
+    ("absent_no_answer", "Jamais arrivée"),
+    (
+        "absent_no_answer_words",
+        "Le programme n’a pas tout envoyé. Copiez à nouveau.",
+    ),
+    ("absent_storage", "Pas gardée"),
+    ("absent_reading", "En route"),
+    (
+        "absent_reading_words",
+        "Le programme envoie encore cette copie.",
+    ),
+    ("absent_stopped", "Pas enregistré"),
+    (
+        "absent_stopped_words",
+        "Tachy est arrêté\u{a0}: ce que vous copiez n’a pas de carte.",
+    ),
+    ("absent_behind", "Pas enregistré"),
+    (
+        "absent_behind_words",
+        "Quelque chose a été copié sans que Tachy l’apprenne.",
+    ),
     // The cards
     ("kind_text", "texte"),
+    ("kind_picture", "image"),
+    ("list_pinned", "épinglée"),
     ("kind_lines", "{count} lignes"),
     ("kind_link", "lien"),
     ("kind_colour", "couleur"),
@@ -312,7 +445,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "history_space",
-        "Sur le disque\u{a0}: {history} pour l’historique, {pins} pour les cartes épinglées.",
+        "Sur le disque\u{a0}: {history} pour l’historique. Cartes épinglées\u{a0}: {count} sur {most}, {pins} sur {room}.",
     ),
     ("duration_hours", "{count} heures"),
     ("duration_hours_one", "1 heure"),
@@ -330,12 +463,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("privacy_pause", "Enregistrement"),
     (
         "privacy_pause_desc",
-        "Une pause dure jusqu’à ce que vous y mettiez fin, même après un redémarrage.",
+        "Rien n’est lu ni gardé pendant une pause, même si Tachy redémarre entre-temps. Elle finit seule après la durée choisie, ou quand vous y mettez fin.",
     ),
+    ("pause_minutes", "10 min"),
+    ("pause_hour", "1 h"),
+    ("pause_open", "Jusqu’à la reprise"),
+    ("privacy_skip", "Une seule copie"),
     (
-        "privacy_paused",
-        "En pause\u{a0}: rien n’est enregistré jusqu’à la reprise.",
+        "privacy_skip_desc",
+        "Pour un mot de passe que son programme ne marque pas\u{a0}: la prochaine copie ne laisse pas de carte, la suivante est gardée comme avant.",
     ),
+    ("skip", "Ignorer la prochaine"),
     (
         "privacy_stopped",
         "L’enregistrement est arrêté\u{a0}: il n’y a rien à mettre en pause.",
@@ -360,7 +498,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("privacy_return", "Quand un programme se ferme"),
     (
         "privacy_return_desc",
-        "Ce qu’un programme a copié quitte le presse-papiers quand il se ferme. {name} y remet les images et les fichiers. Il y remet un texte seulement s’il voit que son programme s’est fermé, ce que seul Hyprland lui indique. Un texte qu’un programme ouvert retire, comme le font les gestionnaires de mots de passe, ne revient pas. Dans tous les cas, la carte reste dans l’historique.",
+        "Ce qu’un programme a copié quitte le presse-papiers quand il se ferme. {name} y remet les images et les fichiers. Il y remet un texte seulement s’il voit que son programme s’est fermé, ce que seul Hyprland lui indique. Un texte qu’un programme ouvert retire, comme le font les gestionnaires de mots de passe, ne revient pas.",
+    ),
+    ("privacy_taken_back", "Quand un programme reprend un texte"),
+    (
+        "privacy_taken_back_desc",
+        "Bitwarden et d’autres vident le presse-papiers en copiant du vide. Si la copie d’avant était une seule ligne courte, de moins de 5 minutes, ni épinglée ni utilisée, {name} cache sa carte et l’efface 10 secondes plus tard. D’ici là, un bouton permet de la garder.",
+    ),
+    ("privacy_page", "Copies faites dans un navigateur"),
+    (
+        "privacy_page_desc",
+        "Firefox et les navigateurs issus de Chromium donnent l’adresse de la page avec une copie. {name} la garde avec la carte, et l’efface avec elle.",
     ),
     ("privacy_disk", "Sur le disque"),
     (
@@ -383,7 +531,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("shortcut_sharing", "Cacher Tachy d’un écran partagé"),
     (
         "shortcut_sharing_desc",
-        "Avec cette ligne, ceux qui regardent votre écran ne voient pas les cartes.",
+        "Avec cette ligne, ceux qui regardent votre écran ne voient pas les cartes. Elles manquent aussi sur vos propres captures d’écran.",
     ),
     ("shortcut_keys", "Dans Tachy"),
     ("keys_letters", "Lettres"),

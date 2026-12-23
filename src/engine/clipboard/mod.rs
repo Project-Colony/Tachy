@@ -7,10 +7,13 @@ mod offer;
 mod read;
 mod watch;
 
-pub use offer::{clear, hold, offer};
+pub use offer::{Prepared, clear, hold, offer, prepare};
 pub use watch::{Shared, Watch, Watched, start};
 
 use std::time::Duration;
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_client::{Connection, Dispatch, QueueHandle};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat};
 
 /// The type that marks what Tachy itself offers, followed by a number that
@@ -30,18 +33,73 @@ pub enum Support {
 
 /// Asks the desktop. It reads nothing that was copied.
 pub fn support() -> Support {
+    match types_now() {
+        Some(Err(error)) => support_from(&error),
+        Some(Ok(_)) => Support::Ready,
+        None => Support::NoDesktop,
+    }
+}
+
+/// The names of the types on the clipboard, sorted, and nothing of what they
+/// hold. `None` when the desktop does not say.
+pub fn offered() -> Option<Vec<String>> {
+    match types_now()? {
+        Ok(types) => Some(sorted(types)),
+        Err(paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
+fn sorted(types: impl IntoIterator<Item = String>) -> Vec<String> {
+    let types: std::collections::BTreeSet<_> = types.into_iter().collect();
+    types.into_iter().collect()
+}
+
+/// Whether these types are those of a card that Tachy holds on the clipboard.
+pub fn is_ours(types: &[String]) -> bool {
+    types.iter().any(|name| name.starts_with(MARK))
+}
+
+/// `None` when the desktop does not answer in time.
+fn types_now() -> Option<Result<std::collections::HashSet<String>, paste::Error>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = sender.send(paste::get_mime_types(
-            ClipboardType::Regular,
-            Seat::Unspecified,
-        ));
+        let types = paste::get_mime_types(ClipboardType::Regular, Seat::Unspecified);
+        let _ = sender.send(types);
     });
-    match receiver.recv_timeout(Duration::from_secs(2)) {
-        Ok(Err(error)) => support_from(&error),
-        Ok(Ok(_)) => Support::Ready,
-        Err(_) => Support::NoDesktop,
+    receiver.recv_timeout(Duration::from_secs(2)).ok()
+}
+
+/// The names of the two protocols, the preferred one first.
+const PROTOCOLS: [(&str, &str); 2] = [
+    ("ext_data_control_manager_v1", "ext-data-control"),
+    ("zwlr_data_control_manager_v1", "wlr-data-control"),
+];
+
+/// The protocol through which wl-clipboard-rs follows the clipboard here.
+pub fn protocol() -> Option<&'static str> {
+    struct Registry;
+
+    impl Dispatch<WlRegistry, GlobalListContents> for Registry {
+        fn event(
+            _: &mut Self,
+            _: &WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
     }
+
+    let connection = Connection::connect_to_env().ok()?;
+    let (globals, _queue) = registry_queue_init::<Registry>(&connection).ok()?;
+    globals.contents().with_list(|list| {
+        PROTOCOLS
+            .into_iter()
+            .find(|(interface, _)| list.iter().any(|global| global.interface == *interface))
+            .map(|(_, name)| name)
+    })
 }
 
 fn support_from(error: &paste::Error) -> Support {

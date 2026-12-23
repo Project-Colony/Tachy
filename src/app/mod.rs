@@ -1,6 +1,7 @@
 //! The hand: its state, and what each message does. It opens over the other
 //! windows, gives a card back and closes; Preferences open in its place.
 
+mod absent;
 mod deck;
 #[cfg(test)]
 pub mod demo;
@@ -23,13 +24,14 @@ use crate::engine::control::{Answer, Refusal, Request, Status};
 use crate::engine::history::Space;
 use crate::engine::search::Index;
 use crate::engine::service::State as Service;
-use crate::engine::{Card, CardId, Face, Places, StorageProblem};
+use crate::engine::{Card, CardId, Face, Places, StorageProblem, history};
 use crate::i18n::{t, t_with};
 use crate::preferences::{self, Prefs};
 use crate::ui::hand::Touch;
 use crate::{screens, wording};
 use colony_ui::theme::{Palette, active_palette, effective_accent};
 use deck::{Deck, Detail};
+use iced::time::Instant;
 use iced::{Element, Size, Subscription, Task, Theme, keyboard, theme};
 use leaves::Step;
 use std::path::PathBuf;
@@ -78,6 +80,8 @@ enum Wanted {
 pub enum Turn {
     On,
     Off,
+    /// It ends and starts again.
+    Again,
 }
 
 impl Turn {
@@ -85,6 +89,7 @@ impl Turn {
         match self {
             Self::On => "step_starting",
             Self::Off => "startup_stopping",
+            Self::Again => "state_restarting",
         }
     }
 }
@@ -132,6 +137,14 @@ pub struct App {
     pub(crate) service: Option<Service>,
     pub(crate) turn: Option<Turn>,
     pub(crate) not_offered: bool,
+    /// The types on the clipboard, as the desktop says them.
+    on_desktop: Option<Vec<String>>,
+    /// The same, when the daemon said otherwise the last time.
+    in_doubt: Option<Vec<String>>,
+    /// The daemon runs and does not hear of the copies any more.
+    is_left_behind: bool,
+    /// The daemon of another version was replaced, or could not be.
+    is_renewed: bool,
 
     /// What just happened. The next key or click takes it away.
     pub(crate) notice: Option<Notice>,
@@ -152,6 +165,8 @@ pub struct App {
     height: u32,
     is_leaving: bool,
     ending: SharedEnding,
+    /// When the program started, until the cards are on the screen.
+    started: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +190,10 @@ pub enum Message {
     Cleared(Result<(), String>),
     /// Whether the desktop lets a program follow the clipboard.
     Support(bool),
+    /// The names of the types on the clipboard. `None` when nobody says them.
+    Offered(Option<Vec<String>>),
+    /// The cards are on the screen, with their pictures.
+    Shown,
     Measured(Option<Space>),
     /// Whether the keyboard is on a button.
     Focused(bool),
@@ -183,6 +202,7 @@ pub enum Message {
     /// Reads the cards once more.
     Retry,
     Start,
+    Restart,
     Ask(Request),
     Copy(String),
     DismissNotice,
@@ -200,6 +220,7 @@ pub struct Setup {
     /// A shortcut of the desktop opened the hand.
     pub by_shortcut: bool,
     pub ending: SharedEnding,
+    pub started: Option<Instant>,
 }
 
 impl App {
@@ -264,6 +285,10 @@ impl App {
             service: None,
             turn: None,
             not_offered: false,
+            on_desktop: None,
+            in_doubt: None,
+            is_left_behind: false,
+            is_renewed: false,
             notice: None,
             verbatim: false,
             about_to_delete: None,
@@ -275,6 +300,7 @@ impl App {
             height: 0,
             is_leaving: false,
             ending: setup.ending,
+            started: setup.started,
         }
     }
 
@@ -305,7 +331,7 @@ impl App {
         // The button that sent it can be gone after that.
         if matches!(
             message,
-            Message::Start | Message::Ask(_) | Message::Copy(_) | Message::Retry
+            Message::Start | Message::Restart | Message::Ask(_) | Message::Copy(_) | Message::Retry
         ) {
             self.is_on_button = false;
         }
@@ -341,6 +367,7 @@ impl App {
                 let next = self.places.as_ref().map(errands::listen_later);
                 return Task::batch([
                     self.answered(Request::Status, answer),
+                    errands::look_at_clipboard(),
                     next.unwrap_or(Task::none()),
                 ]);
             }
@@ -353,6 +380,15 @@ impl App {
                 return Task::batch([self.read_again(), self.measure()]);
             }
             Message::Support(is_offered) => self.not_offered = !is_offered,
+            Message::Offered(types) => {
+                self.compare(types);
+                return self.renew_daemon();
+            }
+            Message::Shown => {
+                if let (Some(started), Some(places)) = (self.started.take(), &self.places) {
+                    return errands::keep_opening(places, started.elapsed());
+                }
+            }
             Message::Measured(space) => self.page.space = space,
             Message::Focused(is_on_button) => self.is_on_button = is_on_button,
 
@@ -362,6 +398,7 @@ impl App {
                 return self.read_again();
             }
             Message::Start => return self.start(),
+            Message::Restart => return self.restart(false),
             Message::Ask(request) => return self.ask(request),
             Message::Copy(text) => {
                 self.say(Tone::Quiet, t("copied_line").to_string());
@@ -578,22 +615,78 @@ impl App {
         start
     }
 
+    fn restart(&mut self, only_ours: bool) -> Task<Message> {
+        let Some(places) = &self.places else {
+            return Task::none();
+        };
+        let restart = errands::restart_service(places, only_ours);
+        self.turn = Some(Turn::Again);
+        self.notice = None;
+        self.is_left_behind = false;
+        self.in_doubt = None;
+        restart
+    }
+
+    /// Whether systemd holds the daemon, and can start it again.
+    fn has_service(&self) -> bool {
+        matches!(self.service, Some(Service::Active | Service::ActiveOnce))
+    }
+
+    /// Compares what the desktop says of the clipboard with what the daemon
+    /// knows. A copy can come between the two questions, so it takes the same
+    /// difference two times.
+    fn compare(&mut self, types: Option<Vec<String>>) {
+        self.on_desktop = types;
+        // The daemon of 0.1.0 says nothing of the types.
+        let known = self.status().filter(|status| !status.version.is_empty());
+        let differs = match (&self.on_desktop, known) {
+            (Some(now), Some(status)) => *now != status.offered,
+            _ => false,
+        };
+        let doubt = self.on_desktop.clone().filter(|_| differs);
+        self.is_left_behind = differs && self.in_doubt == doubt;
+        self.in_doubt = doubt;
+    }
+
+    /// After an update, the daemon of the older version still runs. It gives way
+    /// to this one, unless the clipboard would be empty then: Tachy holds the
+    /// copy itself.
+    fn renew_daemon(&mut self) -> Task<Message> {
+        let is_old = self
+            .status()
+            .is_some_and(|status| status.version != env!("CARGO_PKG_VERSION"));
+        let is_safe = self
+            .on_desktop
+            .as_ref()
+            .is_some_and(|types| !is_ours(types));
+        let is_time = is_old && is_safe && self.has_service() && self.turn.is_none();
+        if !is_time || std::mem::replace(&mut self.is_renewed, true) {
+            return Task::none();
+        }
+        self.restart(true)
+    }
+
+    /// Whether the time of this opening is still being measured.
+    pub fn is_timed(&self) -> bool {
+        self.started.is_some() && self.reading == Reading::Here
+    }
+
     fn touch(&mut self, touch: Touch) -> Task<Message> {
         self.clear_notice();
+        let key = match touch {
+            Touch::Step(steps) => return self.step_by(steps),
+            Touch::Take { card, .. } | Touch::Pin(card) | Touch::Delete(card) => card,
+        };
+        // It can be gone since the click.
+        let Some(place) = self.place_of(key) else {
+            return Task::none();
+        };
+        self.raise(place);
         match touch {
-            Touch::Step(steps) => self.step_by(steps),
-            Touch::Take { card, paste } => {
-                self.raise(card);
-                self.take(paste)
-            }
-            Touch::Pin(card) => {
-                self.raise(card);
-                self.pin()
-            }
-            Touch::Delete(card) => {
-                self.raise(card);
-                self.delete()
-            }
+            Touch::Step(_) => Task::none(),
+            Touch::Take { paste, .. } => self.take(paste),
+            Touch::Pin(_) => self.pin(),
+            Touch::Delete(_) => self.delete(),
         }
     }
 
@@ -777,11 +870,33 @@ impl App {
             Some(Err(refusal)) => return warn(wording::refusal(refusal), None),
             Some(Ok(status)) if status.paused => {
                 let resume = Some(("resume", Message::Ask(Request::Resume)));
-                return warn(t("state_paused").to_string(), resume);
+                return warn(paused(status), resume);
+            }
+            Some(Ok(_)) if self.is_left_behind => {
+                let restart = self.has_service().then_some(("restart", Message::Restart));
+                return warn(t("state_behind").to_string(), restart);
             }
             Some(Ok(status)) => {
-                let not_kept = status.last_refused.as_ref().and_then(wording::not_kept);
-                if let Some(words) = not_kept {
+                if let Some(card) = status.taken_back {
+                    let keep = Message::Ask(Request::Restore(card));
+                    return warn(t("state_taken_back").to_string(), Some(("keep", keep)));
+                }
+                if let Some(problem) = &status.in_memory {
+                    let reason = wording::storage(problem);
+                    return warn(t_with("state_in_memory", &[("reason", &reason)]), None);
+                }
+                if let Some(cards) = status.rescued {
+                    let words = t_with("state_rescued", &[("count", &cards.to_string())]);
+                    let understood = Message::Ask(Request::Understood);
+                    return warn(words, Some(("understood", understood)));
+                }
+                if status.skips {
+                    let cancel = Some(("cancel", Message::Ask(Request::Resume)));
+                    return quiet("state_skips", cancel);
+                }
+                // Otherwise the first place of the hand says it.
+                let not_kept = status.last_refused().filter(|_| self.shows_steps());
+                if let Some(words) = not_kept.and_then(wording::not_kept) {
                     return warn(words, None);
                 }
                 if status.preferences_unread {
@@ -856,5 +971,25 @@ impl App {
             background_color: Palette::BG_PRIMARY(),
             text_color: Palette::TEXT_PRIMARY(),
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+use crate::engine::clipboard::is_ours;
+
+/// Nobody follows the clipboard there.
+#[cfg(not(target_os = "linux"))]
+fn is_ours(_: &[String]) -> bool {
+    false
+}
+
+/// "Paused" and, when the pause ends by itself, how long it still lasts.
+pub fn paused(status: &Status) -> String {
+    match status.paused_until {
+        Some(end) => {
+            let left = wording::left(end - history::now());
+            t_with("state_paused_for", &[("left", &left)])
+        }
+        None => t("state_paused").to_string(),
     }
 }

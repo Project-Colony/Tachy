@@ -3,12 +3,12 @@
 //!
 //! `TACHY_PICTURES=/some/folder cargo test pictures`
 
-use super::demo::{self, OVERLAY, app, opening, with, with_globals};
+use super::demo::{self, OVERLAY, app, opening, refused_copy, with, with_globals};
 use super::driver::Driver;
 use super::{App, Edit, HISTORY, Message, PRIVACY, SHORTCUTS, Surface};
 use crate::engine::StorageProblem;
 use crate::engine::control::{NotKept, Refusal, Request, Status};
-use crate::engine::history::Space;
+use crate::engine::history::{self, Space};
 use crate::engine::service::State as Service;
 use crate::i18n::{Locale, set_locale};
 use colony_ui::preferences::Change;
@@ -55,7 +55,17 @@ fn design() -> App {
 }
 
 fn heard(app: App, status: Status) -> App {
-    with(app, [Message::Heard(Ok(status))])
+    let version = env!("CARGO_PKG_VERSION").into();
+    with(app, [Message::Heard(Ok(Status { version, ..status }))])
+}
+
+/// The last copy was not kept.
+fn refusing(app: App, reason: NotKept) -> App {
+    let status = Status {
+        last: refused_copy(reason),
+        ..Status::default()
+    };
+    heard(app, status)
 }
 
 fn refused(app: App, refusal: Refusal) -> App {
@@ -82,6 +92,7 @@ fn page(app: App, category: usize, sections: &[&'static str]) -> App {
         Message::Measured(Some(Space {
             history: 12_300_000,
             pins: 3_400_000,
+            pin_count: 7,
         })),
     ];
     let sections = sections.iter().map(|key| Message::Edit(Edit::Section(key)));
@@ -222,22 +233,6 @@ fn pictures_of_the_states() {
             with(refused(design(), Refusal::NotRunning), [taken]),
             "stopped-taking",
         );
-        let paused = Status {
-            paused: true,
-            ..Status::default()
-        };
-        shot(heard(design(), paused), "paused");
-        for (reason, name) in [
-            (NotKept::Secret, "not-kept-secret"),
-            (NotKept::TooLarge(20_000_000), "not-kept-too-large"),
-            (NotKept::Storage(StorageProblem::DiskFull), "disk-full"),
-        ] {
-            let status = Status {
-                last_refused: Some(reason),
-                ..Status::default()
-            };
-            shot(heard(design(), status), name);
-        }
         let gone = Message::Answered(Request::Take(demo::id(2)), Err(Refusal::NoCard));
         shot(with(design(), [gone]), "card-gone");
         let searched = [Message::Indexed(Ok(demo::index(&[
@@ -252,6 +247,99 @@ fn pictures_of_the_states() {
         driver.write(" introuvable");
         driver.wait(0.5);
         save(&mut driver, "search-nothing");
+    });
+}
+
+#[test]
+fn pictures_of_the_last_copy() {
+    with_globals(|| {
+        for (reason, name) in [
+            (NotKept::Secret, "absent-secret"),
+            (NotKept::TooLarge(20_000_000), "absent-too-large"),
+            (NotKept::Paused, "absent-paused"),
+            (NotKept::Skipped, "absent-skipped"),
+            (NotKept::OtherKind, "absent-other-kind"),
+            (NotKept::NoAnswer, "absent-no-answer"),
+            (NotKept::Storage(StorageProblem::ReadOnly), "absent-storage"),
+        ] {
+            shot(refusing(design(), reason), name);
+        }
+        let behind = with(design(), [Message::Heard(Ok(Status::default()))]);
+        let types = || Message::Offered(Some(vec!["image/png".into()]));
+        let mut behind = with(behind, [types(), types()]);
+        behind.is_left_behind = true;
+        behind.turn = None;
+        shot(behind, "absent-behind");
+        shot(refusing(app(Vec::new()), NotKept::Secret), "absent-empty");
+        let large = Message::Edit(Edit::Standard(Change::TextSize(TextSize::XLarge)));
+        let large = with(design(), [large, Message::DismissNotice]);
+        shot(refusing(large, NotKept::NoAnswer), "absent-large-text");
+        crate::preferences::Prefs::default().apply();
+        set_locale(Locale::En);
+        shot(refusing(design(), NotKept::NoAnswer), "absent-en");
+        set_locale(Locale::Fr);
+        colony_ui::set_active_theme("stellar_blade", "enya");
+        shot(refusing(design(), NotKept::Secret), "absent-light");
+        crate::preferences::Prefs::default().apply();
+        set_locale(Locale::Fr);
+        let small = refusing(app(demo::full_hand()), NotKept::OtherKind);
+        sized(small, 520.0, 420.0, "absent-520x420");
+        let wide = refusing(app(demo::full_hand()), NotKept::Secret);
+        sized(wide, 1920.0, 1080.0, "absent-1920x1080");
+    });
+}
+
+#[test]
+fn pictures_of_the_line() {
+    with_globals(|| {
+        let paused = |paused_until| Status {
+            paused: true,
+            paused_until,
+            last: refused_copy(NotKept::Paused),
+            ..Status::default()
+        };
+        shot(heard(design(), paused(None)), "paused");
+        let soon = Some(history::now() + 8 * 60);
+        shot(heard(design(), paused(soon)), "paused-for");
+        let status = Status::default;
+        for (status, name) in [
+            (
+                Status {
+                    taken_back: Some(demo::id(9)),
+                    ..status()
+                },
+                "taken-back",
+            ),
+            (
+                Status {
+                    skips: true,
+                    ..status()
+                },
+                "skips",
+            ),
+            (
+                Status {
+                    in_memory: Some(StorageProblem::DiskFull),
+                    ..status()
+                },
+                "disk-full",
+            ),
+            (
+                Status {
+                    rescued: Some(37),
+                    ..status()
+                },
+                "rescued",
+            ),
+        ] {
+            shot(heard(design(), status), name);
+        }
+        let pins_full = Message::Answered(
+            Request::Pin(demo::id(2)),
+            Err(Refusal::Storage(StorageProblem::PinsFull)),
+        );
+        shot(with(design(), [pins_full]), "pins-full");
+        shot(with(design(), [Message::Restart]), "restarting");
     });
 }
 
@@ -369,6 +457,13 @@ fn pictures_of_the_preferences() {
             760.0,
             "preferences-privacy",
         );
+        let paused = Status {
+            paused: true,
+            paused_until: Some(history::now() + 3590),
+            ..Status::default()
+        };
+        let paused = heard(page(design(), PRIVACY, &[]), paused);
+        sized(paused, 1160.0, 760.0, "preferences-privacy-paused");
         let clears = with(page(design(), PRIVACY, &[]), [Message::Edit(Edit::Clear)]);
         sized(clears, 1160.0, 760.0, "preferences-privacy-clear");
         sized(

@@ -9,6 +9,8 @@ pub mod card;
 pub mod control;
 pub mod files;
 pub mod history;
+pub mod openings;
+pub mod page;
 pub mod picture;
 pub mod places;
 pub mod program;
@@ -29,6 +31,8 @@ mod lock;
 mod origin;
 #[cfg(target_os = "linux")]
 pub mod paste;
+#[cfg(target_os = "linux")]
+mod pause;
 
 pub use card::{Card, CardId, Content, Face, Source};
 pub use history::{History, StorageProblem};

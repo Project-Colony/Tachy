@@ -15,6 +15,8 @@ const WIDTH: f64 = 480.0;
 const HEIGHT: f64 = 300.0;
 /// What decoding may take in memory. A picture of 1440 by 60 000 fits.
 const MEMORY: u64 = 400 * 1024 * 1024;
+/// The largest picture that is changed to another type, in pixels.
+const MOST_CHANGED: u64 = 40_000_000;
 
 pub struct Look {
     pub size: Option<(u32, u32)>,
@@ -33,8 +35,13 @@ pub fn look(bytes: &[u8]) -> Look {
     Look { size, thumbnail }
 }
 
-/// The same picture as a PNG, the one type that every program takes.
+/// The same picture as a PNG, the one type that every program takes. `None` for
+/// one that is damaged or so large that nobody would wait for it.
 pub fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (width, height) = reader(bytes).into_dimensions().ok()?;
+    if u64::from(width) * u64::from(height) > MOST_CHANGED {
+        return None;
+    }
     let mut png = Cursor::new(Vec::new());
     decode(bytes)
         .and_then(|picture| picture.write_to(&mut png, ImageFormat::Png))

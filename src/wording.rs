@@ -4,6 +4,7 @@
 use crate::NAME;
 use crate::engine::StorageProblem;
 use crate::engine::control::{NotKept, Refusal};
+use crate::engine::history::{MOST_PINNED_BYTES, MOST_PINS};
 use crate::i18n::{Locale, locale, t, t_with};
 
 /// Why something that was asked for is not done.
@@ -12,6 +13,7 @@ pub fn refusal(refusal: &Refusal) -> String {
         Refusal::NotRunning => "refusal_not_running",
         Refusal::NoAnswer => "refusal_no_answer",
         Refusal::NoCard => "refusal_no_card",
+        Refusal::Paused => "refusal_paused",
         Refusal::NotOnThisSystem => "refusal_not_on_this_system",
         Refusal::Storage(problem) => return storage(problem),
     };
@@ -24,6 +26,13 @@ pub fn storage(problem: &StorageProblem) -> String {
         StorageProblem::ReadOnly => t_with("storage_read_only", &[("name", NAME)]),
         StorageProblem::TooRecent => t_with("storage_too_recent", &[("name", NAME)]),
         StorageProblem::Lost => t_with("storage_lost", &[("name", NAME)]),
+        StorageProblem::PinsFull => t_with(
+            "storage_pins_full",
+            &[
+                ("count", &MOST_PINS.to_string()),
+                ("size", &size(MOST_PINNED_BYTES)),
+            ],
+        ),
         StorageProblem::Other(detail) => t_with("storage_other", &[("detail", detail)]),
     }
 }
@@ -50,17 +59,48 @@ pub fn stop(stop: &crate::engine::daemon::Stop) -> String {
 /// empty copy is how a program forgets what it had copied.
 pub fn not_kept(reason: &NotKept) -> Option<String> {
     let key = match reason {
-        NotKept::Blank => return None,
+        NotKept::Blank | NotKept::Emptied => return None,
         NotKept::Storage(problem) => return Some(storage(problem)),
         NotKept::TooLarge(limit) => {
             return Some(t_with("not_kept_too_large", &[("limit", &size(*limit))]));
         }
         NotKept::Secret => "not_kept_secret",
         NotKept::Paused => "not_kept_paused",
+        NotKept::Skipped => "not_kept_skipped",
         NotKept::OtherKind => "not_kept_other_kind",
         NotKept::NoAnswer => "not_kept_no_answer",
     };
     Some(t(key).to_string())
+}
+
+/// The same in the few words that the first place of the hand has room for,
+/// under a title.
+pub fn absent(reason: &NotKept) -> String {
+    let key = match reason {
+        NotKept::Blank | NotKept::Emptied => return String::new(),
+        NotKept::Storage(problem) => return storage(problem),
+        NotKept::TooLarge(limit) => {
+            return t_with("absent_too_large_words", &[("limit", &size(*limit))]);
+        }
+        NotKept::Secret => "absent_secret_words",
+        NotKept::Paused => "absent_paused_words",
+        NotKept::Skipped => "absent_skipped_words",
+        NotKept::OtherKind => "absent_other_kind_words",
+        NotKept::NoAnswer => "absent_no_answer_words",
+    };
+    t(key).to_string()
+}
+
+/// How long a pause still lasts, rounded up so that it never says zero.
+pub fn left(seconds: i64) -> String {
+    let minutes = seconds.max(1).cast_unsigned().div_ceil(60);
+    let (hours, minutes) = (minutes / 60, minutes % 60);
+    let count = |key: &str, count: u64| t_with(key, &[("count", &count.to_string())]);
+    match (hours, minutes) {
+        (0, minutes) => count("age_minutes", minutes),
+        (hours, 0) => count("age_hours", hours),
+        (hours, minutes) => format!("{} {minutes:02}", count("age_hours", hours)),
+    }
 }
 
 /// "1 day" or "12 hours".
@@ -135,6 +175,12 @@ mod tests {
             );
             // The clock went back.
             assert_eq!(age(-5), "à l’instant");
+            assert_eq!(
+                [-3, 1, 60, 61, 3599, 3600, 3660, 86_400].map(left),
+                [
+                    "1 min", "1 min", "1 min", "2 min", "1 h", "1 h", "1 h 01", "24 h"
+                ]
+            );
             let sizes = [0, 999, 1_000, 3_440_000, 20_000_000, 1_500_000_000];
             assert_eq!(
                 sizes.map(|bytes| size(bytes).replace('\u{a0}', " ")),

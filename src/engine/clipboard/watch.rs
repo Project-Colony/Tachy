@@ -5,33 +5,64 @@
 //! to another one, so that a slow program delays nobody.
 
 use super::choice::{Choice, Wanted, is_blank, is_only_a_picture};
-use super::{Support, read, support_from};
+use super::{Support, read, sorted, support_from};
 use crate::engine::card::Draft;
 use crate::engine::control::NotKept;
 use crate::engine::files::FileList;
+use crate::engine::history;
 use crate::engine::origin::{self, Owner};
-use std::io::Read;
-use std::os::fd::AsFd;
+use crate::engine::page::Page;
+use crate::engine::pause::Pause;
+use std::fs::File;
+use std::os::fd::OwnedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::sync_channel;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use wl_clipboard_rs::paste::Seat;
 use wl_clipboard_rs::watch::{ClipboardEvent, ClipboardType, Offer, Watcher};
 
 /// Copies read at the same time. Each can take the memory of the largest item.
 const READERS: usize = 4;
-/// The HTML that goes with one picture is short.
-const LONGEST_HTML: u64 = 256 * 1024;
+/// The HTML that goes with one picture is short, unless the picture is inside:
+/// its start is enough.
+const HTML: u64 = 64 * 1024;
+/// Before an empty copy is read once more. XWayland can deliver nothing at
+/// first.
+const SECOND_TRY: Duration = Duration::from_millis(100);
+/// For the desktop to say once more what it offers.
+const PATIENCE: Duration = Duration::from_secs(2);
 
-/// What the daemon tells the threads that watch.
-#[derive(Debug)]
+/// What the daemon and the threads that watch tell each other.
+#[derive(Debug, Default)]
 pub struct Shared {
-    pub paused: AtomicBool,
+    pausing: Mutex<Pause>,
     /// The largest copy that is read, in bytes.
     pub item_bytes: AtomicU64,
+    /// The number of the last copy.
+    newest: AtomicU64,
+}
+
+impl Shared {
+    pub fn pause(&self) -> MutexGuard<'_, Pause> {
+        self.pausing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether this copy is left out. One copy is enough to end a
+    /// [`Pause::NextCopy`].
+    fn refusal(&self) -> Option<NotKept> {
+        let mut pause = self.pause();
+        if pause.is_on(history::now()) {
+            Some(NotKept::Paused)
+        } else if *pause == Pause::NextCopy {
+            *pause = Pause::No;
+            Some(NotKept::Skipped)
+        } else {
+            None
+        }
+    }
 }
 
 /// The number of a copy, in the order in which they came.
@@ -40,7 +71,12 @@ pub type Ticket = u64;
 #[derive(Debug)]
 pub enum Watched {
     /// Something was copied.
-    Copied(Ticket, Watch),
+    Copied {
+        ticket: Ticket,
+        /// The names of its types, sorted.
+        types: Vec<String>,
+        watch: Watch,
+    },
     /// The content that [`Watch::Reading`] announced.
     Read {
         ticket: Ticket,
@@ -81,11 +117,11 @@ pub fn start(
 
 fn follow(
     watcher: &mut Watcher,
-    shared: &Shared,
+    shared: &Arc<Shared>,
     report: &(impl Fn(Watched) + Clone + Send + 'static),
 ) -> String {
     let (take_place, free_place) = sync_channel::<()>(READERS);
-    let free_place = Arc::new(std::sync::Mutex::new(free_place));
+    let free_place = Arc::new(Mutex::new(free_place));
     for ticket in 1.. {
         let (types, mut offer) = match watcher.next_event() {
             Ok(Some(ClipboardEvent::Changed {
@@ -100,41 +136,57 @@ fn follow(
         };
 
         // The names of the types, and nothing else, decide what is read.
-        let mut wanted = match Choice::of(&types) {
-            Choice::Own(number) => {
-                report(Watched::Copied(ticket, Watch::Own(number)));
-                continue;
-            }
-            Choice::Secret => {
-                report(Watched::Copied(ticket, Watch::NotKept(NotKept::Secret)));
-                continue;
-            }
-            _ if shared.paused.load(Ordering::Relaxed) => {
-                report(Watched::Copied(ticket, Watch::NotKept(NotKept::Paused)));
-                continue;
-            }
-            Choice::OtherKind => {
-                report(Watched::Copied(ticket, Watch::NotKept(NotKept::OtherKind)));
-                continue;
-            }
-            Choice::Read(wanted) => wanted,
+        let choice = Choice::of(&types);
+        let types = sorted(types);
+        let tell = |watch| {
+            report(Watched::Copied {
+                ticket,
+                types: types.clone(),
+                watch,
+            });
         };
-        report(Watched::Copied(ticket, Watch::Reading));
+        if let Choice::Own(number) = choice {
+            tell(Watch::Own(number));
+            continue;
+        }
+        shared.newest.store(ticket, Ordering::Relaxed);
+        let refusal = shared.refusal();
+        let mut wanted = match (choice, refusal) {
+            (Choice::Secret, _) => {
+                tell(Watch::NotKept(NotKept::Secret));
+                continue;
+            }
+            (_, Some(refusal)) => {
+                tell(Watch::NotKept(refusal));
+                continue;
+            }
+            (Choice::Read(wanted), None) => wanted,
+            (Choice::OtherKind | Choice::Own(_), None) => {
+                tell(Watch::NotKept(NotKept::OtherKind));
+                continue;
+            }
+        };
+        tell(Watch::Reading);
 
-        if let Some(html) = wanted.html.take() {
+        let mut pipes = ask(&mut offer, &wanted);
+        if wanted.html.is_some() {
             // The picture of a text is never asked for: a spreadsheet would
-            // draw it for nothing.
-            if is_picture(&mut offer, &html) {
+            // draw it for nothing. The text is on its way already, so a quick
+            // second copy loses none of the two.
+            if pipes.html.take().is_some_and(is_picture) {
+                pipes.text = None;
                 wanted.text = None;
+                pipes.picture = ask_picture(&mut offer, &wanted);
             } else {
                 wanted.picture = None;
             }
+            wanted.html = None;
         }
-        let pipes = ask(&mut offer, &wanted);
 
         let limit = shared.item_bytes.load(Ordering::Relaxed);
         let (report, take_place, free_place) =
             (report.clone(), take_place.clone(), free_place.clone());
+        let (types, shared) = (types.clone(), shared.clone());
         thread::spawn(move || {
             let origin = origin::now();
             // Waited for here: programs that are stuck must not keep the next
@@ -142,7 +194,13 @@ fn follow(
             let _ = take_place.send(());
             // A picture can be made to break its decoder. The next copy must
             // still be read.
-            let result = catch_unwind(AssertUnwindSafe(|| pipes.read(limit)))
+            let read = || match pipes.read(limit) {
+                Err(NotKept::Emptied) => read_again(&types, &wanted, limit, || {
+                    shared.newest.load(Ordering::Relaxed) == ticket
+                }),
+                result => result,
+            };
+            let result = catch_unwind(AssertUnwindSafe(read))
                 .unwrap_or(Err(NotKept::OtherKind))
                 .map(|draft| Draft {
                     source: origin.source,
@@ -161,57 +219,130 @@ fn follow(
     String::from("stopped")
 }
 
-fn is_picture(offer: &mut Offer<'_>, html: &str) -> bool {
-    offer
-        .receive(html)
-        .ok()
-        .and_then(|mut pipe| read::quickly(&mut pipe, LONGEST_HTML).ok())
-        .is_some_and(|html| is_only_a_picture(&String::from_utf8_lossy(&html)))
+fn is_picture(mut html: File) -> bool {
+    read::start(&mut html, HTML)
+        .is_some_and(|(html, is_cut)| is_only_a_picture(&String::from_utf8_lossy(&html), is_cut))
+}
+
+/// Asks once more for a copy that came empty. Still empty, it says something:
+/// [`NotKept::Emptied`].
+fn read_again(
+    types: &[String],
+    wanted: &Wanted,
+    limit: u64,
+    is_newest: impl Fn() -> bool,
+) -> Result<Draft, NotKept> {
+    thread::sleep(SECOND_TRY);
+    let mut watcher =
+        Watcher::new(ClipboardType::Regular, Seat::Unspecified).map_err(|_| NotKept::Blank)?;
+    let cancel = watcher.cancel_handle();
+    thread::spawn(move || {
+        thread::sleep(PATIENCE);
+        cancel.cancel();
+    });
+    let result = match watcher.next_event() {
+        // Types and content are of the same copy, so a secret that came since
+        // is not read here.
+        Ok(Some(ClipboardEvent::Changed {
+            mime_types,
+            mut offer,
+            ..
+        })) if sorted(mime_types.clone()) == types => ask(&mut offer, wanted).read(limit),
+        // It was emptied for good.
+        Ok(Some(ClipboardEvent::Cleared { .. })) => Err(NotKept::Emptied),
+        _ => return Err(NotKept::Blank),
+    };
+    // What was read can be a newer copy, which has a number of its own.
+    match result {
+        _ if !is_newest() => Err(NotKept::Blank),
+        // Only a text clears the clipboard.
+        Err(NotKept::Emptied) if wanted.text.is_none() => Err(NotKept::Blank),
+        result => result,
+    }
 }
 
 /// What was asked for, in the order in which it is read: a program that sends
 /// one answer after the other must not wait for the second.
-struct Pipes<P> {
-    gnome_files: Option<P>,
-    files: Option<P>,
-    text: Option<P>,
-    picture_name: Option<P>,
-    picture: Option<(String, P)>,
+struct Pipes {
+    gnome_files: Option<File>,
+    files: Option<File>,
+    html: Option<File>,
+    text: Option<File>,
+    picture_name: Option<File>,
+    picture: Option<(String, File)>,
+    firefox_page: Option<File>,
+    chromium_page: Option<File>,
+    link: Option<File>,
 }
 
-fn ask(offer: &mut Offer<'_>, wanted: &Wanted) -> Pipes<impl Read + AsFd + Send + use<>> {
-    let mut ask = |name: &Option<String>| {
-        let name = name.as_ref()?;
-        offer
-            .receive(name)
-            .inspect_err(|error| tracing::warn!("cannot ask for {name}: {error}"))
-            .ok()
-    };
-    Pipes {
+fn receive(offer: &mut Offer<'_>, name: Option<&String>) -> Option<File> {
+    let name = name?;
+    offer
+        .receive(name)
+        .inspect_err(|error| tracing::warn!("cannot ask for {name}: {error}"))
+        .ok()
+        .map(|pipe| OwnedFd::from(pipe).into())
+}
+
+/// Asks for everything at once, but for a picture that has HTML beside it.
+fn ask(offer: &mut Offer<'_>, wanted: &Wanted) -> Pipes {
+    let mut ask = |name: &Option<String>| receive(offer, name.as_ref());
+    let mut pipes = Pipes {
         gnome_files: ask(&wanted.gnome_files),
         files: ask(&wanted.files),
+        html: ask(&wanted.html),
         text: ask(&wanted.text),
         picture_name: ask(&wanted.picture_name),
-        picture: ask(&wanted.picture)
-            .zip(wanted.picture.as_ref())
-            .map(|(pipe, name)| (name.to_ascii_lowercase(), pipe)),
+        picture: None,
+        firefox_page: ask(&wanted.firefox_page),
+        chromium_page: ask(&wanted.chromium_page),
+        link: ask(&wanted.link),
+    };
+    if wanted.html.is_none() {
+        pipes.picture = ask_picture(offer, wanted);
     }
+    pipes
 }
 
-impl<P: Read + AsFd> Pipes<P> {
+fn ask_picture(offer: &mut Offer<'_>, wanted: &Wanted) -> Option<(String, File)> {
+    let name = wanted.picture.as_ref()?;
+    Some((name.to_ascii_lowercase(), receive(offer, Some(name))?))
+}
+
+impl Pipes {
     fn read(mut self, limit: u64) -> Result<Draft, NotKept> {
+        let draft = self.read_content(limit)?;
+        let page = self.read_page();
+        Ok(Draft {
+            page: Some(page).filter(|page| !page.is_empty()),
+            ..draft
+        })
+    }
+
+    fn read_content(&mut self, limit: u64) -> Result<Draft, NotKept> {
+        // Until something comes that is not empty, or a single zero byte.
+        let mut nothing = NotKept::Emptied;
         if let Some(pipe) = &mut self.gnome_files {
-            let files = FileList::from_gnome(&read::all(pipe, limit)?);
+            let list = read::all(pipe, limit)?;
+            let files = FileList::from_gnome(&list);
             return if files.is_empty() {
-                Err(NotKept::Blank)
+                Err(if list.is_empty() {
+                    nothing
+                } else {
+                    NotKept::Blank
+                })
             } else {
                 Ok(Draft::of_files(files))
             };
         }
         if let Some(pipe) = &mut self.files {
-            let files = FileList::from_uri_list(&read::all(pipe, limit)?);
+            let list = read::all(pipe, limit)?;
+            let files = FileList::from_uri_list(&list);
             if files.has_files() {
                 return Ok(Draft::of_files(files));
+            }
+            if !list.is_empty() {
+                nothing = NotKept::Blank;
             }
         }
         if let Some(pipe) = &mut self.text {
@@ -219,19 +350,35 @@ impl<P: Read + AsFd> Pipes<P> {
             if !is_blank(&String::from_utf8_lossy(&text)) {
                 return Ok(Draft::of_text(text));
             }
+            if !matches!(text.as_slice(), [] | [0]) {
+                nothing = NotKept::Blank;
+            }
         }
         if let Some((mime_type, pipe)) = &mut self.picture {
             let name = self
                 .picture_name
                 .as_mut()
-                .and_then(|pipe| read::quickly(pipe, 4096).ok())
+                .and_then(|pipe| read::quickly(pipe, 4096))
                 .and_then(|name| file_name(&name));
             let bytes = read::all(pipe, limit)?;
             if !bytes.is_empty() {
                 return Ok(Draft::of_picture(mime_type.clone(), bytes, name));
             }
         }
-        Err(NotKept::Blank)
+        Err(nothing)
+    }
+
+    /// The page of a browser. A copy is kept without it.
+    fn read_page(&mut self) -> Page {
+        // Of an address in UTF-16, and the words of a link.
+        const LONGEST: u64 = 32 * 1024;
+        let read = |pipe: &mut Option<File>| read::quickly(pipe.as_mut()?, LONGEST);
+        Page {
+            address: read(&mut self.firefox_page)
+                .and_then(|bytes| Page::of_firefox(&bytes))
+                .or_else(|| Page::of_chromium(&read(&mut self.chromium_page)?)),
+            title: read(&mut self.link).and_then(|bytes| Page::title_of_link(&bytes)),
+        }
     }
 }
 

@@ -14,17 +14,18 @@ use iced::time::{Duration, Instant};
 use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, touch, window};
 use std::collections::{HashMap, HashSet};
 
-/// What the user does to a card, by its place in the hand.
+/// What the user does to a card, by its key: the hand can change before the
+/// answer to a click.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Touch {
     /// The wheel raises the next card or the one before.
     Step(i32),
     Take {
-        card: usize,
+        card: u64,
         paste: bool,
     },
-    Pin(usize),
-    Delete(usize),
+    Pin(u64),
+    Delete(u64),
 }
 
 pub struct Hand<'a, Message> {
@@ -32,6 +33,7 @@ pub struct Hand<'a, Message> {
     chosen: usize,
     look: Look,
     on_touch: Box<dyn Fn(Touch) -> Message + 'a>,
+    on_shown: Option<Message>,
 }
 
 impl<'a, Message> Hand<'a, Message> {
@@ -46,7 +48,28 @@ impl<'a, Message> Hand<'a, Message> {
             leaves,
             look: *look,
             on_touch: Box::new(on_touch),
+            on_shown: None,
         }
+    }
+
+    /// Tells once when the cards, with their pictures, are on the screen.
+    pub fn on_shown(mut self, message: Message) -> Self {
+        self.on_shown = Some(message);
+        self
+    }
+
+    /// Whether every card has all that it shows.
+    fn is_complete(&self) -> bool {
+        let is_coming = |leaf: &Leaf<'_>| {
+            matches!(
+                leaf.face,
+                faces::Face::Picture {
+                    picture: faces::Picture::Coming,
+                    ..
+                }
+            )
+        };
+        !self.leaves.iter().any(is_coming)
     }
 
     fn plan(&self, area: Size) -> Plan {
@@ -93,6 +116,8 @@ struct State {
     pressed: Option<(usize, Part)>,
     wheel: f32,
     modifiers: Modifiers,
+    /// The cards were drawn with all that they show.
+    is_drawn: bool,
 }
 
 impl State {
@@ -170,10 +195,11 @@ impl<Message> Hand<'_, Message> {
     }
 
     fn touch(&self, (card, part): (usize, Part), modifiers: Modifiers) -> Option<Touch> {
-        // An outline is not a card.
-        if matches!(self.leaves.get(card)?.face, faces::Face::Ghost(_)) {
+        let leaf = self.leaves.get(card)?;
+        if leaf.face.is_outline() {
             return None;
         }
+        let card = leaf.key;
         Some(match part {
             Part::Body => Touch::Take {
                 card,
@@ -185,7 +211,7 @@ impl<Message> Hand<'_, Message> {
     }
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for Hand<'_, Message> {
+impl<Message: Clone> Widget<Message, Theme, Renderer> for Hand<'_, Message> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -231,6 +257,17 @@ impl<Message> Widget<Message, Theme, Renderer> for Hand<'_, Message> {
                         .and_then(|point| self.part_under(state, &plan, area, point));
                     if under != state.under {
                         state.under = under;
+                        shell.request_redraw();
+                    }
+                }
+                if let Some(shown) = &self.on_shown
+                    && self.is_complete()
+                {
+                    // This frame draws them. They are on the screen at the next.
+                    if state.is_drawn {
+                        shell.publish(shown.clone());
+                    } else {
+                        state.is_drawn = true;
                         shell.request_redraw();
                     }
                 }
@@ -351,7 +388,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Hand<'_, Message> {
     }
 }
 
-impl<'a, Message: 'a> From<Hand<'a, Message>> for Element<'a, Message> {
+impl<'a, Message: Clone + 'a> From<Hand<'a, Message>> for Element<'a, Message> {
     fn from(hand: Hand<'a, Message>) -> Self {
         Self::new(hand)
     }

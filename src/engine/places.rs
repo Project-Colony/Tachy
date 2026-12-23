@@ -39,10 +39,20 @@ impl Places {
         self.data.join("pins.db")
     }
 
+    /// The cards that the disk refuses. The folder of the session is in memory.
+    pub fn unsaved(&self) -> Option<PathBuf> {
+        Some(self.session.as_ref()?.join("unsaved.db"))
+    }
+
     /// This file exists while recording is paused, so that a pause outlives
     /// the daemon.
     pub fn paused(&self) -> PathBuf {
         self.data.join("paused")
+    }
+
+    /// How long the last hands took to open.
+    pub fn openings(&self) -> PathBuf {
+        self.data.join("openings")
     }
 
     /// This file exists once the user has the line of the shortcut, or has used

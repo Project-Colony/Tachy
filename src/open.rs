@@ -20,7 +20,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Whether the hand has nothing more to close: it heard the next one, or it is
 /// gone already.
@@ -28,7 +28,8 @@ static IS_CLOSING: AtomicBool = AtomicBool::new(false);
 
 /// `tachy` and `tachy toggle`: opens the hand, or closes the one that is open.
 /// Only a shortcut says `toggle`.
-pub fn hand(by_shortcut: bool) -> ExitCode {
+/// `started` is the moment when the program did.
+pub fn hand(by_shortcut: bool, started: Instant) -> ExitCode {
     cli::speak_the_chosen_language();
     #[cfg(target_os = "linux")]
     if !has_desktop() {
@@ -62,6 +63,7 @@ pub fn hand(by_shortcut: bool) -> ExitCode {
         can_paste: around.can_paste(),
         by_shortcut,
         ending: ending.clone(),
+        started: Some(started),
     });
     let height = app.height();
     let tasks = Task::batch([tasks, close_when_asked(next), beside]);

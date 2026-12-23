@@ -26,8 +26,32 @@ const STEPS: [Step; 3] = [Step::Start, Step::Shortcut, Step::Secrets];
 const GHOSTS: usize = 24;
 
 impl App {
-    /// `now` is in seconds since 1970.
-    pub fn leaves(&self, now: i64) -> Vec<Leaf<'_>> {
+    /// What the hand shows, and the place of what is raised. `now` is in seconds
+    /// since 1970.
+    pub fn leaves(&self, now: i64) -> (Vec<Leaf<'_>>, usize) {
+        let leaves = self.present(now);
+        let Some(absent) = self.absent(now) else {
+            return (leaves, self.chosen());
+        };
+        // The outlines of an empty hand make room for it.
+        let empty = self.deck.is_empty();
+        let chosen = if empty { 0 } else { self.chosen() + 1 };
+        let rest = if empty { ghosts(None) } else { leaves };
+        (std::iter::once(absent).chain(rest).collect(), chosen)
+    }
+
+    /// The place of a leaf that was touched.
+    pub(super) fn place_of(&self, key: u64) -> Option<usize> {
+        let steps = self.steps().len();
+        if let Some(step) = (0..steps).find(|step| step_key(*step) == key) {
+            return Some(step);
+        }
+        let mut cards = self.deck.found();
+        let card = cards.position(|card| card.id.number() as u64 == key)?;
+        Some(steps + card)
+    }
+
+    fn present(&self, now: i64) -> Vec<Leaf<'_>> {
         match &self.reading {
             Reading::Coming => ghosts(None),
             Reading::Failed(problem) => ghosts(Some(wording::storage(problem))),
@@ -207,7 +231,7 @@ impl App {
             ),
         };
         Leaf {
-            key: u64::MAX - place as u64,
+            key: step_key(place),
             number: Some(place + 1),
             pinned: None,
             face: faces::Face::Step {
@@ -285,6 +309,11 @@ impl App {
 /// The shortcut to propose, with the names of the keys on the user's keyboard.
 pub fn keys_label() -> String {
     KEYS.replace("Shift", t("key_shift"))
+}
+
+/// The number of a card is a time, far below.
+fn step_key(place: usize) -> u64 {
+    u64::MAX - place as u64
 }
 
 fn ghosts(words: Option<String>) -> Vec<Leaf<'static>> {

@@ -13,22 +13,38 @@ use std::time::{Duration, Instant};
 const SILENCE: Duration = Duration::from_secs(2);
 const WHOLE: Duration = Duration::from_secs(20);
 
-pub fn all(pipe: &mut (impl Read + AsFd), limit: u64) -> Result<Vec<u8>, NotKept> {
-    within(pipe, limit, SILENCE, WHOLE)
-}
-
 /// For a small answer that others wait for.
-pub fn quickly(pipe: &mut (impl Read + AsFd), limit: u64) -> Result<Vec<u8>, NotKept> {
-    let patience = Duration::from_millis(500);
-    within(pipe, limit, patience, patience)
+const QUICK: Duration = Duration::from_millis(500);
+
+pub fn all(pipe: &mut (impl Read + AsFd), limit: u64) -> Result<Vec<u8>, NotKept> {
+    whole(within(pipe, limit, SILENCE, WHOLE)?, limit)
 }
 
+/// Something small, that a copy can do without.
+pub fn quickly(pipe: &mut (impl Read + AsFd), limit: u64) -> Option<Vec<u8>> {
+    whole(within(pipe, limit, QUICK, QUICK).ok()?, limit).ok()
+}
+
+/// The start of an answer, and whether it goes on after that.
+pub fn start(pipe: &mut (impl Read + AsFd), limit: u64) -> Option<(Vec<u8>, bool)> {
+    within(pipe, limit, QUICK, QUICK).ok()
+}
+
+fn whole((bytes, is_cut): (Vec<u8>, bool), limit: u64) -> Result<Vec<u8>, NotKept> {
+    if is_cut {
+        Err(NotKept::TooLarge(limit))
+    } else {
+        Ok(bytes)
+    }
+}
+
+/// Reads to the end, or until there is more than `limit`.
 fn within(
     pipe: &mut (impl Read + AsFd),
     limit: u64,
     silence: Duration,
     whole: Duration,
-) -> Result<Vec<u8>, NotKept> {
+) -> Result<(Vec<u8>, bool), NotKept> {
     let end = Instant::now() + whole;
     let mut bytes = Vec::new();
     let mut piece = vec![0; 64 * 1024];
@@ -38,13 +54,13 @@ fn within(
             return Err(NotKept::NoAnswer);
         }
         match pipe.read(&mut piece) {
-            Ok(0) => return Ok(bytes),
+            Ok(0) => return Ok((bytes, false)),
             Ok(count) => bytes.extend_from_slice(&piece[..count]),
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return Err(NotKept::NoAnswer),
         }
         if bytes.len() as u64 > limit {
-            return Err(NotKept::TooLarge(limit));
+            return Ok((bytes, true));
         }
     }
 }
@@ -77,7 +93,7 @@ mod tests {
     ) -> Result<Vec<u8>, NotKept> {
         let (mut reader, writer) = std::io::pipe().unwrap();
         thread::spawn(move || send(writer));
-        within(&mut reader, limit, SHORT, SHORT * 4)
+        whole(within(&mut reader, limit, SHORT, SHORT * 4)?, limit)
     }
 
     #[test]

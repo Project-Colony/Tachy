@@ -16,7 +16,6 @@ use keeper::Keeper;
 use std::fs::{File, TryLockError};
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel, sync_channel};
 use std::time::Duration;
 
@@ -50,7 +49,7 @@ impl Stop {
 
 /// What the threads send to the keeper.
 enum Event {
-    Watched(Watched),
+    Watched(Box<Watched>),
     Lock(Lock),
     Asked(Request, Asker),
     /// The clipboard became empty, and it is known by now whether its copy
@@ -58,6 +57,11 @@ enum Event {
     Settled {
         ticket: u64,
         comes_back: bool,
+    },
+    /// What the offer of this number holds is ready.
+    Prepared {
+        number: u64,
+        offer: clipboard::Prepared,
     },
 }
 
@@ -78,10 +82,7 @@ fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
     let _alone = be_alone(places)?;
     let history = History::open(places).map_err(Stop::Storage)?;
     let server = control::listen(places).map_err(Stop::Session)?;
-    let shared = Arc::new(Shared {
-        paused: AtomicBool::new(false),
-        item_bytes: AtomicU64::new(0),
-    });
+    let shared = Arc::new(Shared::default());
     let (sender, receiver) = channel();
     // Before the watch starts: it has to know the pause and the limits.
     let mut keeper = Keeper::new(
@@ -94,7 +95,7 @@ fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
 
     let events = sender.clone();
     clipboard::start(shared, move |watched| {
-        let _ = events.send(Event::Watched(watched));
+        let _ = events.send(Event::Watched(Box::new(watched)));
     })
     .map_err(|support| match support {
         Support::NotOffered => Stop::NotOffered,
@@ -104,6 +105,7 @@ fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
     lock::watch(move |lock| {
         let _ = events.send(Event::Lock(lock));
     });
+    keeper.follows_through(clipboard::protocol());
     server.answer_with(move |request| pass_on(&sender, request));
     tracing::info!("following the clipboard");
 
@@ -114,7 +116,10 @@ fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
             Err(RecvTimeoutError::Disconnected) => unreachable!("the keeper holds a sender"),
         };
         match event {
-            Some(Event::Watched(Watched::Ended(reason))) => return Ok(Stop::DesktopGone(reason)),
+            Some(Event::Watched(watched)) => match *watched {
+                Watched::Ended(reason) => return Ok(Stop::DesktopGone(reason)),
+                watched => keeper.hear(watched),
+            },
             Some(event) => keeper.take_in(event),
             None => {}
         }

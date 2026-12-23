@@ -13,6 +13,13 @@ const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const FILES: &str = "text/uri-list";
 const HTML: &str = "text/html";
 const SUGGESTED_NAME: &str = "application/x-kde-suggestedfilename";
+/// The address of a copied link, and its words.
+const FIREFOX_LINK: &str = "text/x-moz-url";
+/// The address of the page.
+const FIREFOX_PAGE: &str = "text/x-moz-url-priv";
+const CHROMIUM_PAGE: &str = "chromium/x-source-url";
+/// Types asked for in one copy. A program answers each one, some of them slowly.
+const MOST: usize = 5;
 /// The first one that is offered is read. The last two are names of X11.
 const TEXTS: [&str; 5] = [
     "text/plain;charset=utf-8",
@@ -28,11 +35,11 @@ pub enum Choice {
     Own(u64),
     Secret,
     OtherKind,
-    Read(Wanted),
+    Read(Box<Wanted>),
 }
 
 /// The types to ask for, spelled as the program offers them.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Wanted {
     pub gnome_files: Option<String>,
     pub files: Option<String>,
@@ -41,6 +48,9 @@ pub struct Wanted {
     pub picture_name: Option<String>,
     /// A text and a picture are both there, and this says which one was meant.
     pub html: Option<String>,
+    pub firefox_page: Option<String>,
+    pub chromium_page: Option<String>,
+    pub link: Option<String>,
 }
 
 impl Choice {
@@ -61,34 +71,52 @@ impl Choice {
         }
 
         if let Some(gnome_files) = find(GNOME_FILES) {
-            return Self::Read(Wanted {
+            return Self::Read(Box::new(Wanted {
                 gnome_files: Some(gnome_files),
                 ..Wanted::default()
-            });
+            }));
         }
         let text = TEXTS.iter().find_map(|name| find(name));
         let picture = picture::TYPES.iter().find_map(|name| find(name));
         let html = find(HTML).filter(|_| text.is_some() && picture.is_some());
-        let wanted = Wanted {
+        let mut wanted = Wanted {
             files: find(FILES),
             picture_name: find(SUGGESTED_NAME).filter(|_| picture.is_some()),
-            gnome_files: None,
             text,
             picture,
             html,
+            ..Wanted::default()
         };
-        if wanted == Wanted::default() {
-            Self::OtherKind
-        } else {
-            Self::Read(wanted)
+        let main = [&wanted.files, &wanted.text, &wanted.picture];
+        if main.iter().all(|name| name.is_none()) {
+            return Self::OtherKind;
         }
+        // Files come from no page. For the rest, as many as there is room for.
+        let taken = main.into_iter().chain([&wanted.picture_name, &wanted.html]);
+        let mut left = MOST - taken.flatten().count();
+        if wanted.files.is_none() {
+            for (place, name) in [
+                (&mut wanted.firefox_page, FIREFOX_PAGE),
+                (&mut wanted.chromium_page, CHROMIUM_PAGE),
+                (&mut wanted.link, FIREFOX_LINK),
+            ] {
+                if left > 0 {
+                    *place = find(name);
+                    left -= usize::from(place.is_some());
+                }
+            }
+        }
+        Self::Read(Box::new(wanted))
     }
 }
 
 /// Browsers copy a picture together with a text, its address, and with HTML
 /// that holds nothing but the picture. LibreOffice and others copy a text
 /// together with a picture of it, and HTML with the text.
-pub fn is_only_a_picture(html: &str) -> bool {
+///
+/// `is_cut` when the HTML goes on after what was read. The address of a picture
+/// can be the picture itself, and very long.
+pub fn is_only_a_picture(html: &str, is_cut: bool) -> bool {
     let mut pictures = 0;
     let mut rest = html;
     while let Some(open) = rest.find('<') {
@@ -101,16 +129,17 @@ pub fn is_only_a_picture(html: &str) -> bool {
         } else {
             end_of_tag(rest)
         };
-        let Some(end) = end else {
-            return false;
-        };
-        let name = rest[..end].split([' ', '\t', '\r', '\n', '/']).next();
+        let tag = &rest[..end.unwrap_or(rest.len())];
+        let name = tag.split([' ', '\t', '\r', '\n', '/']).next();
         if name.is_some_and(|name| name.eq_ignore_ascii_case("img")) {
             pictures += 1;
         }
+        let Some(end) = end else {
+            return is_cut && pictures == 1;
+        };
         rest = &rest[end + 1..];
     }
-    pictures == 1 && is_blank(rest)
+    pictures == 1 && !is_cut && is_blank(rest)
 }
 
 /// The first ">" that is not inside quotes.
@@ -127,7 +156,7 @@ fn end_of_tag(tag: &str) -> Option<usize> {
     })
 }
 
-/// Some programs clear the clipboard by copying one zero byte.
+/// A zero byte counts as nothing.
 pub fn is_blank(text: &str) -> bool {
     text.chars()
         .all(|sign| sign.is_whitespace() || sign == '\0' || sign == '\u{feff}')
@@ -153,6 +182,9 @@ mod tests {
             wanted.text,
             wanted.picture,
             wanted.picture_name,
+            wanted.firefox_page,
+            wanted.chromium_page,
+            wanted.link,
         ]
         .into_iter()
         .flatten()
@@ -197,6 +229,43 @@ mod tests {
     }
 
     #[test]
+    fn the_page_is_asked_for_beside_the_copy_and_five_types_at_most() {
+        assert_eq!(
+            wanted(&[
+                "text/plain",
+                FIREFOX_LINK,
+                "text/html",
+                FIREFOX_PAGE,
+                "text/_moz_htmlcontext"
+            ]),
+            ["text/plain", FIREFOX_PAGE, FIREFOX_LINK]
+        );
+        assert_eq!(
+            wanted(&[
+                FIREFOX_LINK,
+                FIREFOX_PAGE,
+                "text/html",
+                "text/plain",
+                "image/png",
+                SUGGESTED_NAME
+            ]),
+            [
+                "text/html",
+                "text/plain",
+                "image/png",
+                SUGGESTED_NAME,
+                FIREFOX_PAGE
+            ]
+        );
+        assert_eq!(
+            wanted(&["text/uri-list", CHROMIUM_PAGE]),
+            ["text/uri-list"],
+            "files come from no page"
+        );
+        assert_eq!(choice(&[CHROMIUM_PAGE]), Choice::OtherKind);
+    }
+
+    #[test]
     fn files_come_first_and_one_picture_is_enough() {
         assert_eq!(
             wanted(&["text/plain", "text/uri-list", GNOME_FILES, "image/png"]),
@@ -223,7 +292,7 @@ mod tests {
             "<meta http-equiv=\"content-type\" content=\"text/html\"><IMG src='a'/>",
             "<html><body>\n<!--StartFragment--><img src=a><!--EndFragment-->\n</body></html>",
         ] {
-            assert!(is_only_a_picture(html), "{html}");
+            assert!(is_only_a_picture(html, false), "{html}");
         }
         for html in [
             "",
@@ -233,7 +302,14 @@ mod tests {
             "<img src=a",
             "plain",
         ] {
-            assert!(!is_only_a_picture(html), "{html}");
+            assert!(!is_only_a_picture(html, false), "{html}");
         }
+        // Cut inside the address of the picture, then after it.
+        assert!(is_only_a_picture(
+            "<img src=\"data:image/png;base64,AAAA",
+            true
+        ));
+        assert!(!is_only_a_picture("<img src=a><p>a te", true));
+        assert!(!is_only_a_picture("<img src=a>", true));
     }
 }

@@ -1,16 +1,18 @@
 //! What the hand does with the keyboard, the pointer and the answers of the
 //! daemon. The tasks go to a daemon of the test, or nowhere.
 
-use super::demo::{self, OVERLAY, app, id, opening, with, with_globals};
+use super::demo::{self, OVERLAY, app, id, opening, refused_copy, with, with_globals};
 use super::driver::Driver;
 use super::{App, Edit, HISTORY, Message, Tone, Turn, Wanted};
 use crate::engine::Places;
 use crate::engine::StorageProblem;
-use crate::engine::control::{NotKept, Refusal, Request, Status};
+use crate::engine::control::{Became, LastCopy, NotKept, Refusal, Request, Status};
+use crate::engine::history;
 use crate::engine::service::State as Service;
 use crate::i18n::t;
 use crate::preferences;
 use crate::preferences::tests::Folder;
+use crate::ui::faces::Face;
 use colony_ui::preferences::Change;
 use colony_ui::{FontSize, set_reduced_motion};
 use iced::keyboard::key::{Code, Named};
@@ -254,29 +256,227 @@ fn enter_waits_for_a_search_that_is_not_over() {
     });
 }
 
+fn current(status: Status) -> Status {
+    Status {
+        version: env!("CARGO_PKG_VERSION").into(),
+        ..status
+    }
+}
+
+fn refused(reason: NotKept) -> Status {
+    current(Status {
+        last: refused_copy(reason),
+        ..Status::default()
+    })
+}
+
+/// What the outline before the cards says, if it is there.
+fn absent(app: &App) -> Option<(String, String)> {
+    let (leaves, _) = app.leaves(history::now());
+    match &leaves[0].face {
+        Face::Absent { title, words, .. } => Some((title.clone(), words.clone())),
+        _ => None,
+    }
+}
+
 #[test]
-fn the_line_says_what_is_wrong_and_nothing_of_an_empty_copy() {
+fn a_copy_without_a_card_leaves_its_reason_in_the_first_place() {
+    with_globals(|| {
+        let hand = |status| with(app(demo::hand()), [Message::Heard(Ok(status))]);
+        let titles = [
+            (NotKept::Secret, "absent_secret"),
+            (NotKept::Paused, "absent_paused"),
+            (NotKept::Skipped, "absent_skipped"),
+            (NotKept::OtherKind, "absent_other_kind"),
+            (NotKept::TooLarge(20_000_000), "absent_too_large"),
+            (NotKept::NoAnswer, "absent_no_answer"),
+            (NotKept::Storage(StorageProblem::DiskFull), "absent_storage"),
+        ];
+        for (reason, title) in titles {
+            let app = hand(refused(reason.clone()));
+            let (said, words) = absent(&app).unwrap();
+            assert_eq!(said, t(title));
+            assert!(!words.is_empty(), "{reason:?}");
+            // It is said once, and the first real card is the one to take.
+            assert_eq!(app.state_line().words, t("hint_paste"));
+            let (leaves, raised) = app.leaves(history::now());
+            assert_eq!((raised, leaves.len()), (1, 6));
+            assert_eq!(leaves[1].number, Some(1));
+        }
+        assert!(
+            absent(&hand(refused(NotKept::TooLarge(20_000_000))))
+                .unwrap()
+                .1
+                .contains("20\u{a0}Mo")
+        );
+        for reason in [NotKept::Blank, NotKept::Emptied] {
+            assert_eq!(absent(&hand(refused(reason))), None);
+        }
+        assert_eq!(absent(&hand(Status::default())), None);
+
+        // A copy that takes long to come, and one that has just begun.
+        let reading = |ago| {
+            let last = Some(LastCopy {
+                at: history::now() - ago,
+                became: Became::Reading,
+            });
+            absent(&hand(current(Status {
+                last,
+                ..Status::default()
+            })))
+        };
+        assert_eq!(reading(0), None);
+        assert_eq!(reading(5).unwrap().0, t("absent_reading"));
+    });
+}
+
+#[test]
+fn the_outline_takes_no_place_among_the_cards() {
+    with_globals(|| {
+        let app = with(
+            app(demo::hand()),
+            [Message::Heard(Ok(refused(NotKept::Secret)))],
+        );
+        let mut driver = on_screen(app);
+        assert_eq!(raised(&driver), 1);
+        // A click on it does nothing, a click on the next card takes that one.
+        driver.click(100.0, 420.0);
+        assert_eq!(raised(&driver), 1);
+        driver.click(620.0, 420.0);
+        assert_eq!(raised(&driver), 2);
+        // The first digit still takes the first card.
+        driver.press(Key::Character("&".into()), Code::Digit1, Modifiers::empty());
+        assert_eq!(raised(&driver), 1);
+        driver.named(Named::ArrowLeft, Code::ArrowLeft);
+        assert_eq!(raised(&driver), 1);
+
+        // A search shows what it finds, and nothing else.
+        driver.write("cargo");
+        assert_eq!(absent(&driver.app), None);
+
+        // Alone, it is all there is to see, and nothing can be taken.
+        let empty = with(
+            super::demo::app(Vec::new()),
+            [Message::Heard(Ok(refused(NotKept::Secret)))],
+        );
+        assert!(absent(&empty).is_some());
+        let mut driver = on_screen(empty);
+        driver.named(Named::Enter, Code::Enter);
+        assert!(!driver.app.is_leaving);
+    });
+}
+
+#[test]
+fn the_line_says_what_goes_on_and_offers_what_can_be_done() {
     with_globals(|| {
         let line = |status: Status| {
-            let app = with(app(demo::hand()), [Message::Heard(Ok(status))]);
+            let app = with(app(demo::hand()), [Message::Heard(Ok(current(status)))]);
             app.state_line()
         };
-        let refused = |reason| Status {
-            last_refused: Some(reason),
-            ..Status::default()
+        let asks = |status: Status| match line(status).action {
+            Some((_, Message::Ask(request))) => Some(request),
+            _ => None,
         };
         assert_eq!(line(Status::default()).words, t("hint_paste"));
-        assert_eq!(line(refused(NotKept::Blank)).words, t("hint_paste"));
-        assert_eq!(line(refused(NotKept::Secret)).words, t("not_kept_secret"));
-        let full = line(refused(NotKept::Storage(StorageProblem::DiskFull)));
-        assert_eq!(full.words, t("storage_disk_full"));
-        let paused = line(Status {
+        let paused = || Status {
             paused: true,
-            last_refused: Some(NotKept::Paused),
+            last: refused_copy(NotKept::Paused),
+            ..Status::default()
+        };
+        assert_eq!(line(paused()).words, t("state_paused"));
+        assert_eq!(asks(paused()), Some(Request::Resume));
+        let soon = line(Status {
+            paused_until: Some(history::now() + 8 * 60),
+            ..paused()
+        });
+        assert!(soon.words.contains("encore 8 min"), "{}", soon.words);
+
+        let taken_back = || Status {
+            taken_back: Some(id(9)),
+            ..Status::default()
+        };
+        assert_eq!(line(taken_back()).words, t("state_taken_back"));
+        assert_eq!(asks(taken_back()), Some(Request::Restore(id(9))));
+        let skips = || Status {
+            skips: true,
+            ..Status::default()
+        };
+        assert_eq!(line(skips()).tone, Tone::Quiet);
+        assert_eq!(asks(skips()), Some(Request::Resume));
+        let full = line(Status {
+            in_memory: Some(StorageProblem::DiskFull),
             ..Status::default()
         });
-        assert_eq!(paused.words, t("state_paused"));
-        assert!(paused.action.is_some());
+        assert!(full.words.starts_with(t("storage_disk_full")));
+        let rescued = Status {
+            rescued: Some(12),
+            ..Status::default()
+        };
+        assert_eq!(asks(rescued), Some(Request::Understood));
+    });
+}
+
+#[test]
+fn a_daemon_that_does_not_follow_any_more_is_found_out() {
+    with_globals(|| {
+        let types = |names: &[&str]| Some(names.iter().map(ToString::to_string).collect());
+        let status = || {
+            let offered = types(&["text/plain"]).unwrap();
+            Ok(current(Status {
+                offered,
+                ..Status::default()
+            }))
+        };
+        let look = |app, names| {
+            let round = [Message::Heard(status()), Message::Offered(types(names))];
+            with(app, round)
+        };
+        let picture: &[&str] = &["image/png"];
+        // A copy that comes between the two questions is no reason to worry.
+        let mut hand = look(app(demo::hand()), picture);
+        assert!(!hand.is_left_behind);
+        hand = look(hand, &["text/plain"]);
+        hand = look(hand, picture);
+        hand = look(hand, &["image/webp"]);
+        assert!(!hand.is_left_behind, "each time it was another copy");
+        hand = look(hand, &["image/webp"]);
+        assert!(hand.is_left_behind);
+        assert_eq!(absent(&hand).unwrap().0, t("absent_behind"));
+        let line = hand.state_line();
+        assert_eq!(line.words, t("state_behind"));
+        assert!(matches!(line.action, Some((_, Message::Restart))));
+
+        let hand = with(hand, [Message::Restart]);
+        assert_eq!(words(&hand), t("state_restarting"));
+        // Nobody says what is on the clipboard: nothing to compare.
+        let hand = with(hand, [Message::Service(Ok(Service::Active))]);
+        let blind = [Message::Heard(status()), Message::Offered(None)];
+        assert!(!with(hand, blind).is_left_behind);
+    });
+}
+
+#[test]
+fn the_daemon_of_an_older_version_gives_way_when_it_holds_nothing() {
+    with_globals(|| {
+        let old = || Message::Heard(Ok(Status::default()));
+        let offered = |name: &str| Message::Offered(Some(vec![name.to_string()]));
+        let hand = || with(app(demo::hand()), [old()]);
+
+        // Restarted, it would lose the copy that Tachy itself holds.
+        let ours = offered("application/x-tachy-offer;number=3");
+        assert_eq!(with(hand(), [ours]).turn, None);
+        let free = || offered("text/plain");
+        let mut app = with(hand(), [free()]);
+        assert_eq!(app.turn, Some(Turn::Again));
+        // Once, or two versions side by side would never stop.
+        app = with(app, [Message::Service(Ok(Service::Active)), old(), free()]);
+        assert_eq!(app.turn, None);
+
+        // Started by hand, or of this version already.
+        let once = Message::Service(Ok(Service::Unsupported));
+        assert_eq!(with(hand(), [once, free()]).turn, None);
+        let current = Message::Heard(Ok(current(Status::default())));
+        assert_eq!(with(hand(), [current, free()]).turn, None);
     });
 }
 
@@ -332,7 +532,7 @@ fn the_first_steps_stay_beside_the_first_copy() {
         ];
         let mut driver = on_screen(with(app, started));
         assert_eq!(driver.app.chosen(), 1, "the shortcut is next");
-        let leaves = driver.app.leaves(0);
+        let (leaves, _) = driver.app.leaves(0);
         assert_eq!(leaves.len(), 4, "three steps and the card");
         assert_eq!(leaves[3].number, Some(4));
 
@@ -590,7 +790,7 @@ mod with_a_daemon {
             };
             for (message, expected, ends) in [
                 (
-                    Message::Touch(crate::ui::hand::Touch::Pin(3)),
+                    Message::Touch(crate::ui::hand::Touch::Pin(4)),
                     Request::Pin(id(4)),
                     false,
                 ),

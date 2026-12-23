@@ -113,6 +113,10 @@ impl World {
         control::ask(&self.places, request).unwrap()
     }
 
+    fn last_refused(&self) -> Option<NotKept> {
+        self.ask(Request::Status).last_refused().cloned()
+    }
+
     fn history(&self) -> History {
         History::read(&self.places).unwrap().unwrap()
     }
@@ -144,7 +148,7 @@ impl World {
             let status = self.ask(Request::Status);
             status
                 .on_clipboard
-                .filter(|_| status.last_refused.is_none())
+                .filter(|_| status.last_refused().is_none())
         });
         let cards = self.cards();
         assert_eq!(cards[0].id, card);
@@ -156,9 +160,7 @@ impl World {
         self.desktop.copy(copy);
         // The reason of the copy before it may still be there.
         thread::sleep(Duration::from_millis(50));
-        until("the copy is refused", || {
-            self.ask(Request::Status).last_refused
-        })
+        until("the copy is refused", || self.last_refused())
     }
 
     fn is_on_the_disk(&self, sample: &str) -> bool {
@@ -332,10 +334,8 @@ fn a_secret_that_follows_a_slow_copy_wins() {
     thread::sleep(LATER);
     assert_eq!(world.texts(), ["slow"]);
     assert_eq!(world.desktop.offers(), 0);
-    assert_eq!(
-        world.ask(Request::Status).last_refused,
-        Some(NotKept::Secret)
-    );
+    let status = world.ask(Request::Status);
+    assert_eq!(status.last, None, "nothing is left to say of the secret");
 }
 
 #[test]
@@ -474,13 +474,8 @@ fn wl_copy_is_understood() {
     assert_eq!(world.texts(), ["ordinary text"]);
 
     let secret = wl_copy(&["--sensitive", "hunter2-marker"]).unwrap();
-    until("the secret is seen", || {
-        world.ask(Request::Status).last_refused
-    });
-    assert_eq!(
-        world.ask(Request::Status).last_refused,
-        Some(NotKept::Secret)
-    );
+    until("the secret is seen", || world.last_refused());
+    assert_eq!(world.last_refused(), Some(NotKept::Secret));
     end(secret);
     end(plain);
     thread::sleep(LATER);
@@ -520,8 +515,13 @@ fn blank_copies_are_ignored_and_bring_nothing_back() {
     let world = World::new();
     world.copy(text("before"));
     // How Lilypad, then Bitwarden in a browser, clear the clipboard.
-    for blank in ["", "\0", " \n\t"] {
-        assert_eq!(world.copy_in_vain(text(blank)), NotKept::Blank);
+    for (blank, reason) in [
+        ("", NotKept::Emptied),
+        ("\0", NotKept::Emptied),
+        (" \n\t", NotKept::Blank),
+    ] {
+        world.ask(Request::Take(world.cards()[0].id));
+        assert_eq!(world.copy_in_vain(text(blank)), reason);
         world.desktop.empty();
         thread::sleep(LATER);
         assert!(world.desktop.is_empty());
@@ -532,6 +532,75 @@ fn blank_copies_are_ignored_and_bring_nothing_back() {
         NotKept::OtherKind
     );
     assert_eq!(world.texts(), ["before"]);
+}
+
+#[test]
+fn a_text_that_its_program_takes_back_goes_with_its_card() {
+    let world = World::new();
+    world.copy(text("before"));
+    for (number, clearing) in ["", "\0"].into_iter().enumerate() {
+        let password = format!("hunter2-marker-{number}");
+        let card = world.copy(text(&password)).id;
+        // An empty copy is read once more, in case it was not ready.
+        let asked = world.desktop.request_count();
+        assert_eq!(world.copy_in_vain(text(clearing)), NotKept::Emptied);
+        assert_eq!(world.desktop.request_count() - asked, 2);
+
+        let status = world.ask(Request::Status);
+        assert_eq!(status.taken_back, Some(card));
+        assert_eq!(world.texts(), ["before"], "nobody sees it any more");
+        assert_eq!(
+            control::ask(&world.places, Request::Take(card)),
+            Err(Refusal::NoCard)
+        );
+    }
+    // The other one was hidden first, and is on its way out too.
+    let status = world.ask(Request::Status);
+    world.ask(Request::Restore(status.taken_back.unwrap()));
+    assert_eq!(world.texts(), ["hunter2-marker-1", "before"]);
+    assert_eq!(world.ask(Request::Status).taken_back, None);
+    let start = Instant::now();
+    while world.is_on_the_disk("hunter2-marker-0") {
+        assert!(start.elapsed() < Duration::from_secs(13), "never erased");
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn the_end_of_a_secret_takes_no_other_card_along() {
+    let world = World::new();
+    world.copy(text("before"));
+    let secret = vec![(TEXT, bytes("hunter2")), (SECRET, bytes(""))];
+    assert_eq!(world.copy_in_vain(secret), NotKept::Secret);
+    assert_eq!(world.copy_in_vain(text("")), NotKept::Emptied);
+    assert_eq!(world.texts(), ["before"]);
+
+    // Nor does a card that Tachy itself has put on the clipboard.
+    let card = world.cards()[0].id;
+    world.copy(text("other\nlines"));
+    world.ask(Request::Take(card));
+    assert_eq!(world.copy_in_vain(text("\0")), NotKept::Emptied);
+    assert_eq!(world.cards().len(), 2);
+    assert_eq!(world.ask(Request::Status).taken_back, None);
+}
+
+#[test]
+fn a_copy_that_comes_empty_at_first_is_read_again() {
+    let world = World::new();
+    world.copy(text("before"));
+    world.copy(vec![("UTF8_STRING", Reply::empty_at_first(b"from X11"))]);
+    world.copy(vec![("image/png", Reply::empty_at_first(&png(4, 4)))]);
+    assert_eq!(world.cards().len(), 3);
+
+    // A secret that comes in between is not read in its place.
+    world.desktop.copy(text(""));
+    thread::sleep(Duration::from_millis(30));
+    world.desktop.requests();
+    let secret = vec![(TEXT, bytes("hunter2")), (SECRET, bytes(""))];
+    assert_eq!(world.copy_in_vain(secret), NotKept::Secret);
+    thread::sleep(LATER);
+    assert_eq!(world.desktop.requests(), Vec::<String>::new());
+    assert_eq!(world.cards().len(), 3);
 }
 
 #[test]
@@ -613,6 +682,65 @@ fn two_quick_copies_stay_in_order() {
     assert_eq!(status.on_clipboard, Some(world.cards()[0].id));
 }
 
+/// A script that copies twice: neither is lost.
+#[test]
+fn copies_five_milliseconds_apart_are_two_cards_in_order() {
+    let world = World::new();
+    for round in 0..10 {
+        world.desktop.copy(text(&format!("{round} first")));
+        thread::sleep(Duration::from_millis(5));
+        world.desktop.copy(text(&format!("{round} second")));
+        until("both are kept", || {
+            (world.cards().len() == 2 * (round + 1)).then_some(())
+        });
+        let texts = world.texts();
+        assert_eq!(texts[0], format!("{round} second"));
+        assert_eq!(texts[1], format!("{round} first"));
+    }
+}
+
+#[test]
+fn the_page_of_a_browser_is_kept_with_the_copy() {
+    let world = World::new();
+    let utf16 =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_ne_bytes).collect() };
+    let link = "https://example.org/a\nUne page";
+    let card = world.copy(vec![
+        ("text/x-moz-url", bytes(utf16(link))),
+        ("text/x-moz-url-priv", bytes(utf16("https://example.org/"))),
+        ("text/_moz_htmlcontext", Reply::Endless),
+        ("text/plain", bytes("https://example.org/a")),
+    ]);
+    let page = card.page.unwrap();
+    assert_eq!(page.address.as_deref(), Some("https://example.org/"));
+    assert_eq!(page.title.as_deref(), Some("Une page"));
+
+    // It never answers for the page: the copy is kept without it.
+    let silent = Reply::Half(b"https://".to_vec());
+    let card = world.copy(vec![
+        ("text/plain", bytes("a word")),
+        ("chromium/x-source-url", silent),
+    ]);
+    assert_eq!(card.page, None);
+}
+
+#[test]
+fn a_picture_of_another_type_is_offered_as_a_png_too() {
+    let world = World::new();
+    let mut bmp = std::io::Cursor::new(Vec::new());
+    image::load_from_memory(&png(900, 700))
+        .unwrap()
+        .write_to(&mut bmp, image::ImageFormat::Bmp)
+        .unwrap();
+    let bmp = bmp.into_inner();
+    let card = world.copy(vec![("image/bmp", bytes(&bmp))]).id;
+    world.copy(text("newer"));
+    world.ask(Request::Take(card));
+    assert_eq!(world.desktop.paste("image/bmp"), bmp);
+    let made = image::load_from_memory(&world.desktop.paste("image/png")).unwrap();
+    assert_eq!((made.width(), made.height()), (900, 700));
+}
+
 #[test]
 fn a_browser_picture_is_a_picture_and_a_spreadsheet_a_text() {
     let world = World::new();
@@ -635,6 +763,18 @@ fn a_browser_picture_is_a_picture_and_a_spreadsheet_a_text() {
     ]);
     assert!(matches!(card.face, Face::Text { .. }));
     assert_eq!(world.desktop.requests(), ["text/html", "text/plain"]);
+
+    // The address of the picture is the picture, longer than what is read.
+    let inside = format!(
+        "<img src=\"data:image/png;base64,{}\">",
+        "A".repeat(300_000)
+    );
+    let card = world.copy(vec![
+        ("text/html", bytes(inside)),
+        ("text/plain", bytes("data:image/png")),
+        ("image/png", bytes(png(31, 10))),
+    ]);
+    assert!(matches!(card.face, Face::Picture { .. }));
 }
 
 #[test]
@@ -701,6 +841,77 @@ fn a_pause_reads_nothing_and_outlives_the_daemon() {
     world.stop();
     world.start();
     assert!(!world.ask(Request::Status).paused);
+}
+
+#[test]
+fn a_pause_with_an_end_ends_by_itself_even_after_a_restart() {
+    let mut world = World::new();
+    let status = world.ask(Request::PauseFor(2));
+    let end = status.paused_until.unwrap();
+    assert!(status.paused && end > tachy::engine::history::now());
+    assert_eq!(world.copy_in_vain(text("private")), NotKept::Paused);
+    assert_eq!(
+        control::ask(&world.places, Request::Skip),
+        Err(Refusal::Paused)
+    );
+    world.stop();
+    world.start();
+    assert_eq!(world.ask(Request::Status).paused_until, Some(end));
+    until("the pause ends", || {
+        (!world.ask(Request::Status).paused).then_some(())
+    });
+    until("nothing is left of it", || {
+        (!world.places.paused().exists()).then_some(())
+    });
+    world.copy(text("public"));
+    assert_eq!(world.texts(), ["public"], "nothing of the pause comes in");
+}
+
+#[test]
+fn one_copy_is_left_out_and_the_next_one_kept() {
+    let mut world = World::new();
+    world.copy(text("before"));
+    assert!(world.ask(Request::Skip).skips);
+    // It holds over a restart, which sees the present copy again.
+    world.stop();
+    world.desktop.empty();
+    world.start();
+    assert!(world.ask(Request::Status).skips);
+    world.desktop.requests();
+    assert_eq!(world.copy_in_vain(text("private")), NotKept::Skipped);
+    assert_eq!(world.desktop.requests(), Vec::<String>::new());
+    assert!(!world.ask(Request::Status).skips);
+    world.desktop.empty();
+    thread::sleep(LATER);
+    assert_eq!(world.desktop.offers(), 0);
+    world.copy(text("after"));
+    assert_eq!(world.texts(), ["after", "before"]);
+
+    assert!(world.ask(Request::Skip).skips);
+    assert!(!world.ask(Request::Resume).skips, "it can be called off");
+    world.copy(text("kept"));
+    assert_eq!(world.cards().len(), 3);
+}
+
+#[test]
+fn the_daemon_says_what_it_follows() {
+    for (protocol, name) in [
+        (Protocol::Ext, "ext-data-control"),
+        (Protocol::Wlr, "wlr-data-control"),
+    ] {
+        let mut world = World::quiet(protocol);
+        world.start();
+        let status = world.ask(Request::Status);
+        assert_eq!(status.protocol, name);
+        assert_eq!(status.version, env!("CARGO_PKG_VERSION"));
+        assert!(status.offered.is_empty());
+        world.copy(vec![(TEXT, bytes("a")), ("text/html", bytes("a"))]);
+        assert_eq!(world.ask(Request::Status).offered, ["text/html", TEXT]);
+        world.desktop.empty();
+        until("the clipboard is empty", || {
+            world.ask(Request::Status).offered.is_empty().then_some(())
+        });
+    }
 }
 
 #[test]
@@ -795,6 +1006,27 @@ fn a_card_that_expired_on_the_clipboard_is_not_named() {
     assert!(world.cards().is_empty());
 }
 
+impl World {
+    /// Three large cards, and a daemon that cannot write a file larger than a
+    /// part of the history they make.
+    fn on_a_full_disk(&mut self, part: u64) {
+        for letter in ["a", "b", "c"] {
+            self.copy(text(&letter.repeat(400_000)));
+        }
+        self.stop();
+        self.desktop.empty();
+        let blocks = fs::metadata(self.places.history()).unwrap().len() / 512 / part;
+        let daemon = env!("CARGO_BIN_EXE_tachy");
+        let limited = format!("trap '' XFSZ; ulimit -f {blocks}; exec '{daemon}' daemon");
+        let mut shell = self.program("/bin/sh");
+        shell.args(["-c", &limited]).stderr(Stdio::null());
+        self.daemon = Some(shell.spawn().unwrap());
+        until("the daemon answers", || {
+            control::ask(&self.places, Request::Status).ok()
+        });
+    }
+}
+
 /// No file can grow in this daemon, not even the journal that SQLite would fill
 /// with the cards to delete.
 #[test]
@@ -802,22 +1034,33 @@ fn the_history_is_cleared_without_room_for_a_journal() {
     let mut world = World::new();
     let pinned = world.copy(text("pinned")).id;
     world.ask(Request::Pin(pinned));
-    for letter in ["a", "b", "c"] {
-        world.copy(text(&letter.repeat(400_000)));
-    }
-    world.stop();
-    let blocks = fs::metadata(world.places.history()).unwrap().len() / 512 / 2;
-    let daemon = world.command("daemon");
-    let daemon = daemon.get_program().to_str().unwrap().to_string();
-    let limited = format!("trap '' XFSZ; ulimit -f {blocks}; exec '{daemon}' daemon");
-    let mut shell = world.program("/bin/sh");
-    shell.args(["-c", &limited]).stderr(Stdio::null());
-    world.daemon = Some(shell.spawn().unwrap());
-    until("the daemon answers", || {
-        control::ask(&world.places, Request::Status).ok()
-    });
+    world.on_a_full_disk(2);
     world.ask(Request::Clear);
     assert_eq!(world.texts(), ["pinned"]);
+}
+
+#[test]
+fn a_full_disk_loses_no_copy_and_no_card() {
+    let mut world = World::new();
+    world.on_a_full_disk(1);
+    let new = "n".repeat(300_000);
+    let card = world.copy(text(&new)).id;
+    let status = world.ask(Request::Status);
+    assert!(status.in_memory.is_some());
+    assert_eq!(status.last_refused(), None);
+    assert_eq!(world.texts().len(), 4);
+    let first = world.cards()[3].id;
+    world.ask(Request::Take(first));
+    world.ask(Request::Take(card));
+    assert_eq!(world.desktop.paste(TEXT), new.as_bytes());
+
+    // There is room again, for a daemon that starts then.
+    world.stop();
+    world.desktop.empty();
+    world.start();
+    assert_eq!(world.ask(Request::Status).in_memory, None);
+    assert!(!world.places.unsaved().unwrap().exists());
+    assert_eq!(world.texts()[0], new);
 }
 
 #[test]
@@ -898,6 +1141,84 @@ fn the_short_commands_talk_to_the_daemon() {
     let (status, message) = run_to_its_end(world.command("pause"));
     assert_eq!(status.code(), Some(1));
     assert!(message.contains("tachy daemon"), "{message}");
+}
+
+/// Runs a short command. Its exit code, and what it writes.
+fn run(world: &World, arguments: &[&str]) -> (Option<i32>, Vec<u8>) {
+    let mut command = world.command(arguments[0]);
+    let output = command.args(&arguments[1..]).output().unwrap();
+    (output.status.code(), output.stdout)
+}
+
+fn json(world: &World, arguments: &[&str]) -> serde_json::Value {
+    let (_, said) = run(world, arguments);
+    serde_json::from_slice(&said).unwrap()
+}
+
+#[test]
+fn a_script_can_ask_for_the_state_and_the_cards() {
+    let mut world = World::new();
+    let odd = b"private-marker \x1b[2J\xff\n".to_vec();
+    let first = world.copy(vec![(TEXT, Reply::Bytes(odd.clone()))]).id;
+    let picture = png(30, 20);
+    let second = world.copy(vec![("image/png", bytes(&picture))]).id;
+    world.ask(Request::Pin(second));
+
+    let status = json(&world, &["status", "--json"]);
+    assert_eq!(status["daemon"], "running");
+    assert_eq!(status["protocol"], "ext-data-control");
+    assert_eq!(status["last_copy"]["result"], "kept");
+    assert_eq!(status["last_copy"]["card"], second.number());
+    assert_eq!(status["space"]["cards"], 1);
+    assert_eq!(status["space"]["pinned_cards"], 1);
+    assert_eq!(status["openings_ms"], serde_json::json!([]));
+    world.copy_in_vain(vec![(TEXT, bytes("a")), (SECRET, bytes(""))]);
+    let status = json(&world, &["status", "--json"]);
+    assert_eq!(status["last_copy"]["result"], "not_kept");
+    assert_eq!(status["last_copy"]["reason"], "secret");
+
+    // No content unless it is asked for.
+    let (code, words) = run(&world, &["list"]);
+    let (_, quiet) = run(&world, &["list", "--json"]);
+    assert_eq!(code, Some(0));
+    for list in [&words, &quiet] {
+        assert!(!String::from_utf8_lossy(list).contains("private-marker"));
+    }
+    let list = json(&world, &["list", "--json"]);
+    assert_eq!(list[0]["kind"], "picture");
+    assert_eq!(
+        (&list[0]["width"], &list[0]["pinned"]),
+        (&30.into(), &true.into())
+    );
+    let list = json(&world, &["list", "--json", "--content"]);
+    let text = list[1]["text"].as_str().unwrap();
+    assert!(text.starts_with("private-marker"));
+    let (_, words) = run(&world, &["list", "--content"]);
+    assert!(!words.contains(&0x1b), "nothing for the terminal to obey");
+
+    let number = |card: CardId| card.number().to_string();
+    assert_eq!(run(&world, &["show", &number(first)]), (Some(0), odd));
+    assert_eq!(run(&world, &["show", &number(second)]), (Some(0), picture));
+    assert_eq!(run(&world, &["show", "7"]).0, Some(1));
+    assert_eq!(run(&world, &["show", "x"]).0, Some(2));
+    assert_eq!(run(&world, &["take", &number(first)]).0, Some(0));
+    assert_eq!(world.desktop.paste("text/plain")[..14], *b"private-marker");
+
+    assert_eq!(run(&world, &["pause", "10m"]).0, Some(0));
+    assert!(world.ask(Request::Status).paused_until.is_some());
+    assert_eq!(run(&world, &["resume"]).0, Some(0));
+    assert_eq!(run(&world, &["skip"]).0, Some(0));
+    assert!(world.ask(Request::Status).skips);
+
+    // Without the daemon, what is on the disk can still be read.
+    world.stop();
+    let (code, said) = run(&world, &["status", "--json"]);
+    assert_eq!(code, Some(1));
+    let status: serde_json::Value = serde_json::from_slice(&said).unwrap();
+    assert_eq!(status["daemon"], "stopped");
+    assert_eq!(status["space"]["cards"], 1);
+    assert_eq!(run(&world, &["show", &number(second)]).0, Some(0));
+    assert_eq!(run(&world, &["take", &number(second)]).0, Some(1));
 }
 
 #[test]
@@ -1220,6 +1541,9 @@ fn the_hand_gives_the_card_of_a_key_by_its_place() {
     ends_well(hand);
     assert_eq!(world.desktop.paste(TEXT), b"first");
     assert!(world.hand().is_none());
+    let times = json(&world, &["status", "--json"])["openings_ms"].clone();
+    println!("opening: {times} ms");
+    assert_eq!(times.as_array().unwrap().len(), 1);
 }
 
 #[test]

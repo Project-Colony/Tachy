@@ -5,7 +5,7 @@ use super::deck::{Detail, Small};
 use super::{App, Message, Setup, SharedEnding, Surface};
 use crate::desktop::shortcuts::Desktop;
 use crate::engine::card::Source;
-use crate::engine::control::Status;
+use crate::engine::control::{Became, LastCopy, NotKept, Status};
 use crate::engine::search::Index;
 use crate::engine::service::State as Service;
 use crate::engine::{Card, CardId, Face, Places, history, recognise};
@@ -58,6 +58,7 @@ pub fn card(number: i64, ago: i64, source: Option<&str>, face: Face) -> Card {
             name: name.into(),
             class: name.into(),
         }),
+        page: None,
         face,
     }
 }
@@ -113,6 +114,14 @@ pub fn hand() -> Vec<Card> {
         card(4, 3700, Some("Inkscape"), recognise::text("#ff7c1e")),
         card(5, 7300, Some("Xion"), files),
     ]
+}
+
+/// The last copy, a moment ago, without a card.
+pub fn refused_copy(reason: NotKept) -> Option<LastCopy> {
+    Some(LastCopy {
+        at: history::now(),
+        became: Became::Refused(reason),
+    })
 }
 
 const POEM: &str = "La cigale, ayant chanté\ntout l’été,\nse trouva fort dépourvue\nquand la bise fut venue.\nPas un seul petit morceau\nde mouche ou de vermisseau.\nElle alla crier famine\nchez la fourmi sa voisine,\nla priant de lui prêter\nquelque grain pour subsister";
@@ -250,6 +259,7 @@ pub fn opening(surface: Surface) -> App {
         can_paste: surface == OVERLAY,
         by_shortcut: false,
         ending: SharedEnding::default(),
+        started: None,
     };
     App {
         desktop: Desktop::HyprlandLua,
@@ -261,6 +271,7 @@ pub fn opening(surface: Surface) -> App {
 /// The hand with cards and a daemon that runs, over the screen.
 pub fn app(cards: Vec<Card>) -> App {
     let status = Status {
+        version: env!("CARGO_PKG_VERSION").into(),
         on_clipboard: cards.first().map(|card| card.id),
         ..Status::default()
     };

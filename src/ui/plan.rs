@@ -98,7 +98,12 @@ impl Plan {
         let peek = |is_end: bool| if is_end { 0.0 } else { self.card.width * PEEK };
         let left = self.left(self.chosen);
         let right = left + self.raised.width;
-        let furthest = left - peek(self.chosen == 0);
+        // The first card is shown whole as soon as it can.
+        let furthest = if self.chosen <= 1 {
+            0.0
+        } else {
+            left - peek(false)
+        };
         let nearest = right + peek(self.chosen >= last) - room;
         let slide = if nearest > furthest {
             // No room for the neighbours.

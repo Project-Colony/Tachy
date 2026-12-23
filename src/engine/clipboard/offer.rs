@@ -6,10 +6,19 @@ use crate::engine::card::{Content, FILES, TEXT};
 use crate::engine::picture;
 use wl_clipboard_rs::copy::{self, MimeSource, MimeType, Options, Source};
 
-/// Offers `content`. The desktop has it once the watch reports the offer of
-/// this `number`: Wayland itself never says so.
-pub fn offer(content: Content, number: u64) -> Result<(), copy::Error> {
-    let mut types = types(content);
+/// What a program can ask for, by type.
+#[derive(Debug)]
+pub struct Prepared(Vec<(String, Vec<u8>)>);
+
+/// Makes every type that `content` is offered under. A large picture takes a
+/// second or two.
+pub fn prepare(content: Content) -> Prepared {
+    Prepared(types(content))
+}
+
+/// Offers a content. The desktop has it once the watch reports the offer of this
+/// `number`: Wayland itself never says so.
+pub fn offer(Prepared(mut types): Prepared, number: u64) -> Result<(), copy::Error> {
     types.push((format!("{MARK}{number}"), Vec::new()));
     let sources = types
         .into_iter()
@@ -35,7 +44,7 @@ pub fn clear() -> Result<(), copy::Error> {
     copy::clear(copy::ClipboardType::Regular, copy::Seat::All)
 }
 
-/// What a program can ask for. The plain text comes first: wl-clipboard-rs
+/// The plain text comes first: wl-clipboard-rs
 /// offers the first text of the list under the other names of a text too.
 fn types(content: Content) -> Vec<(String, Vec<u8>)> {
     match content {

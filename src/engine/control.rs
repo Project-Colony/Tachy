@@ -15,31 +15,88 @@ pub enum Request {
     Pin(CardId),
     Unpin(CardId),
     Delete(CardId),
+    /// Shows a hidden card again: [`Status::taken_back`].
+    Restore(CardId),
     /// Deletes everything but the pinned cards.
     Clear,
     /// Stops recording, until [`Request::Resume`] and even after a restart.
     Pause,
+    /// The same for this many seconds.
+    PauseFor(u32),
+    /// Leaves the next copy out, and no other.
+    Skip,
+    /// Ends a pause, or a [`Request::Skip`] that is still waiting.
     Resume,
     /// Reads the preferences again.
     Reload,
+    /// The user knows of [`Status::rescued`].
+    Understood,
 }
 
 /// Every request that worked is answered with the state it leaves.
 pub type Answer = Result<Status, Refusal>;
 
+/// Every field can be missing: the daemon of another version may answer, for as
+/// long as it runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Status {
+    /// Of the daemon. Tachy 0.1.0 does not say it.
+    pub version: String,
+    /// The one through which it follows the clipboard.
+    pub protocol: String,
     pub paused: bool,
+    /// When the pause ends by itself, in seconds since 1970.
+    pub paused_until: Option<i64>,
+    /// The next copy is left out.
+    pub skips: bool,
     /// The card that a paste would give, if it was kept.
     pub on_clipboard: Option<CardId>,
-    /// Why the last copy is not in the history. `None` when it is.
-    pub last_refused: Option<NotKept>,
+    /// `None` until something is copied.
+    pub last: Option<LastCopy>,
+    /// The card that a program has just taken back. It is hidden, and erased
+    /// after a few seconds.
+    pub taken_back: Option<CardId>,
+    /// The types on the clipboard, sorted, as the daemon knows them. If the
+    /// desktop says otherwise, the daemon does not follow any more.
+    pub offered: Vec<String>,
+    /// Why new cards are in memory alone.
+    pub in_memory: Option<StorageProblem>,
+    /// The file of the history was damaged, and this many cards were read in it.
+    pub rescued: Option<usize>,
     /// The clearing at lock is on, and nothing says when the session is locked.
     pub lock_unknown: bool,
     /// The preferences cannot be read. The daemon then keeps more, not less.
     pub preferences_unread: bool,
     /// Why cards that had to go, old or at a lock, are still there.
     pub overdue: Option<StorageProblem>,
+}
+
+impl Status {
+    /// Why the last copy is not in the history. `None` when it is.
+    pub fn last_refused(&self) -> Option<&NotKept> {
+        match &self.last.as_ref()?.became {
+            Became::Refused(reason) => Some(reason),
+            _ => None,
+        }
+    }
+}
+
+/// The last thing that was copied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastCopy {
+    /// In seconds since 1970.
+    pub at: i64,
+    pub became: Became,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Became {
+    /// Its program is still sending it.
+    Reading,
+    Kept(CardId),
+    Refused(NotKept),
 }
 
 /// Why a copy is not in the history.
@@ -49,8 +106,12 @@ pub enum NotKept {
     /// Marked by the program that made it. Its content was not read.
     Secret,
     Paused,
-    /// Nothing, or only spaces.
+    /// The user asked for that copy to be left out.
+    Skipped,
+    /// Only spaces.
     Blank,
+    /// An empty text, or one zero byte: how some programs clear the clipboard.
+    Emptied,
     /// Neither a text, nor a picture, nor files.
     OtherKind,
     /// Larger than one card can be. The limit, in bytes.
@@ -69,6 +130,8 @@ pub enum Refusal {
     NoAnswer,
     /// The card is gone.
     NoCard,
+    /// Nothing is recorded already, so there is no copy to leave out.
+    Paused,
     Storage(StorageProblem),
     /// The daemon follows the clipboard on Linux only.
     NotOnThisSystem,

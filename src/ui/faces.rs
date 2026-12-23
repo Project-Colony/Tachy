@@ -68,6 +68,19 @@ pub enum Face<'a> {
     },
     /// The outline of a card that is not there.
     Ghost(Option<String>),
+    /// The same, for a copy that was not kept, and why.
+    Absent {
+        icon: char,
+        title: String,
+        words: String,
+    },
+}
+
+impl Face<'_> {
+    /// Whether nobody can take it.
+    pub fn is_outline(&self) -> bool {
+        matches!(self, Self::Ghost(_) | Self::Absent { .. })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -248,14 +261,19 @@ pub fn draw(renderer: &mut Renderer, look: &Look, leaf: &Leaf<'_>, pose: &Pose, 
     let mut pen = Pen {
         renderer,
         look,
-        ink: look.on(if pose.chosen { look.raised } else { look.card }),
+        // An outline has no ground of its own.
+        ink: look.on(match (leaf.face.is_outline(), pose.chosen) {
+            (true, _) => look.ground,
+            (_, true) => look.raised,
+            (_, false) => look.card,
+        }),
         fill,
         pose,
         place: Place::of(look, pose),
         clip: seen,
     };
     pen.layer(|pen| {
-        pen.ground(matches!(leaf.face, Face::Ghost(_)));
+        pen.ground(leaf.face.is_outline());
         pen.face(leaf);
         pen.note(leaf);
     });
@@ -459,6 +477,7 @@ impl Pen<'_> {
                 words,
                 action,
             } => self.step(*icon, title, words, action.as_deref()),
+            Face::Absent { icon, title, words } => self.absent(*icon, title, words),
             Face::Ghost(words) => {
                 if let Some(words) = words {
                     let top = self.pose.bounds.y + self.look.px(FIRST_LINE - BODY);
@@ -829,6 +848,26 @@ impl Pen<'_> {
             let line = fit(line, font, look.size(SIZE), room, 1);
             self.line(line, font, SIZE, self.ink.text, Hold::Left(left), base);
         }
+    }
+
+    /// Why there is no card. The words get smaller before they are cut: they are
+    /// all there is to know.
+    fn absent(&mut self, icon: char, title: &str, words: &str) {
+        let look = self.look;
+        let bounds = self.pose.bounds;
+        let color = mix(look.ground, look.warning, 0.75);
+        let x = bounds.x + look.px(31.0);
+        self.sign_at(icon, 18.0, color, x, bounds.y + look.px(STEP_ICON));
+        let top = bounds.y + look.px(STEP_TITLE);
+        let ink = look.on(look.ground);
+        let (bold, regular) = (look.typo.bold, look.typo.regular);
+        self.paragraph(title, bold, STEP_TITLE_SIZE, ink.text, top);
+        let room = self.room();
+        let top = top + title_height(look, title, room);
+        let height = self.place.note - look.px(NOTE + 4.0) - top;
+        let fits = |size: &f32| measure(words, regular, look.size(*size), room).height <= height;
+        let size = [12.0, 11.0, 10.0].into_iter().find(fits).unwrap_or(9.0);
+        self.paragraph(words, regular, size, ink.muted, top);
     }
 
     fn step(&mut self, icon: char, title: &str, words: &str, action: Option<&str>) {

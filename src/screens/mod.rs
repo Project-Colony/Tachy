@@ -55,12 +55,11 @@ pub fn view(app: &App, size: Size) -> Element<'_, Message> {
             .padding(Padding::ZERO.top(look.px(14.0)))
             .into()
     } else {
-        let hand = Hand::new(
-            &look,
-            app.leaves(history::now()),
-            app.chosen(),
-            Message::Touch,
-        );
+        let (leaves, chosen) = app.leaves(history::now());
+        let mut hand = Hand::new(&look, leaves, chosen, Message::Touch);
+        if app.is_timed() {
+            hand = hand.on_shown(Message::Shown);
+        }
         let over = look.px(OVER_CARDS) + header.second_line();
         // A low band keeps its cards as long as it can.
         let under = look.px(UNDER_CARDS).min(size.height * 0.07);
