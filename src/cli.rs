@@ -43,11 +43,14 @@ fn parse(mut arguments: impl Iterator<Item = OsString>) -> Command {
     }
 }
 
+/// The name of the program for a shell.
+pub const BINARY: &str = env!("CARGO_PKG_NAME");
+
 /// Exactly `<binary> X.Y.Z`: the release workflow smoke-tests it.
 pub const VERSION_LINE: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
 
 fn usage() -> String {
-    t_with("usage", &[("bin", env!("CARGO_PKG_NAME")), ("name", NAME)])
+    t_with("usage", &[("bin", BINARY), ("name", NAME)])
 }
 
 /// Does what the arguments ask. `None` when they ask for the window.

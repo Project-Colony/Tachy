@@ -1,0 +1,256 @@
+//! The cards that the hand holds, the search among them, and the raised one.
+
+use crate::engine::search::Index;
+use crate::engine::{Card, CardId, Face};
+use iced::Size;
+use iced::widget::image::Handle;
+use std::collections::HashMap;
+
+/// What a card shows beyond the list of the cards, read a little later.
+#[derive(Debug, Clone)]
+pub enum Detail {
+    Picture(Option<Small>),
+    /// How many of the files are not there any more.
+    Files {
+        lost: usize,
+    },
+}
+
+/// The small picture of a card.
+#[derive(Debug, Clone)]
+pub struct Small {
+    pub picture: Handle,
+    pub size: Size,
+}
+
+/// How many cards on each side of the raised one have their pictures ready, and
+/// how many keep them. The widest screens show about fifteen cards.
+const READY: usize = 16;
+const KEPT: usize = 48;
+
+#[derive(Debug, Default)]
+pub struct Deck {
+    cards: Vec<Card>,
+    /// `None` until the texts are read: nothing is filtered before.
+    index: Option<Index>,
+    query: String,
+    /// The cards that the search finds, by their place in `cards`.
+    found: Vec<usize>,
+    /// The raised card, by its place in `found`.
+    chosen: usize,
+    details: HashMap<CardId, Option<Detail>>,
+}
+
+impl Deck {
+    pub fn is_empty(&self) -> bool {
+        self.cards.is_empty()
+    }
+
+    pub fn has(&self, id: CardId) -> bool {
+        self.cards.iter().any(|card| card.id == id)
+    }
+
+    /// The cards that are not pinned, the last copied first.
+    pub fn loose_cards(&self) -> impl Iterator<Item = &Card> {
+        self.cards.iter().filter(|card| !card.pinned)
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn chosen(&self) -> usize {
+        self.chosen
+    }
+
+    /// The cards that the search finds.
+    pub fn found(&self) -> impl ExactSizeIterator<Item = &Card> {
+        self.found.iter().map(|place| &self.cards[*place])
+    }
+
+    pub fn chosen_card(&self) -> Option<&Card> {
+        self.card(self.chosen)
+    }
+
+    pub fn card(&self, place: usize) -> Option<&Card> {
+        self.found.get(place).map(|place| &self.cards[*place])
+    }
+
+    pub fn detail(&self, id: CardId) -> Option<&Detail> {
+        self.details.get(&id)?.as_ref()
+    }
+
+    /// Takes the cards as they are now. The raised card stays raised, or the one
+    /// that takes its place when it is gone.
+    pub fn replace(&mut self, cards: Vec<Card>) {
+        let raised = self.chosen_card().map(|card| card.id);
+        self.details
+            .retain(|id, _| cards.iter().any(|card| card.id == *id));
+        self.cards = cards;
+        self.filter();
+        self.raise(raised);
+    }
+
+    pub fn set_index(&mut self, index: Index) {
+        let raised = self.chosen_card().map(|card| card.id);
+        let waited = self.index.is_none() && !self.query.is_empty();
+        self.index = Some(index);
+        self.filter();
+        if waited {
+            self.chosen = 0;
+        } else {
+            self.raise(raised);
+        }
+    }
+
+    /// Searches. The last copied card that is found rises; without a search, the
+    /// raised one stays, so that its neighbours in time come around it.
+    pub fn search(&mut self, query: String) {
+        let raised = self.chosen_card().map(|card| card.id);
+        self.query = query;
+        self.filter();
+        if self.query.is_empty() {
+            self.raise(raised);
+        } else {
+            self.chosen = 0;
+        }
+    }
+
+    fn filter(&mut self) {
+        self.found = match &self.index {
+            Some(index) if !self.query.is_empty() => {
+                let found = index.find(&self.query);
+                let is_found = |place: &usize| found.contains(&self.cards[*place].id);
+                (0..self.cards.len()).filter(is_found).collect()
+            }
+            _ => (0..self.cards.len()).collect(),
+        };
+        self.chosen = self.chosen.min(self.found.len().saturating_sub(1));
+    }
+
+    fn raise(&mut self, id: Option<CardId>) {
+        let place = self
+            .found
+            .iter()
+            .position(|place| Some(self.cards[*place].id) == id);
+        if let Some(place) = place {
+            self.chosen = place;
+        }
+    }
+
+    pub fn choose(&mut self, place: usize) {
+        self.chosen = place.min(self.found.len().saturating_sub(1));
+    }
+
+    /// The cards whose details have to be read now. They count as asked for.
+    pub fn wanted(&mut self) -> Vec<CardId> {
+        let around = |reach: usize| {
+            let first = self.chosen.saturating_sub(reach);
+            let last = (self.chosen + reach + 1).min(self.found.len());
+            self.found[first..last]
+                .iter()
+                .map(|place| &self.cards[*place])
+        };
+        let kept: Vec<CardId> = around(KEPT).map(|card| card.id).collect();
+        let wanted: Vec<CardId> = around(READY)
+            .filter(|card| matches!(card.face, Face::Picture { .. } | Face::Files { .. }))
+            .map(|card| card.id)
+            .filter(|id| !self.details.contains_key(id))
+            .collect();
+        self.details.retain(|id, _| kept.contains(id));
+        self.details.extend(wanted.iter().map(|id| (*id, None)));
+        wanted
+    }
+
+    pub fn set_details(&mut self, details: Vec<(CardId, Detail)>) {
+        for (id, detail) in details {
+            // Not one that went out of reach since.
+            if let Some(place) = self.details.get_mut(&id) {
+                *place = Some(detail);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::demo;
+
+    fn deck(texts: &[&str]) -> Deck {
+        let mut deck = Deck::default();
+        let cards = texts.iter().enumerate();
+        deck.replace(cards.map(|(n, text)| demo::text(n as i64, text)).collect());
+        deck.set_index(demo::index(texts));
+        deck
+    }
+
+    fn raised(deck: &Deck) -> i64 {
+        deck.chosen_card().unwrap().id.number()
+    }
+
+    #[test]
+    fn a_search_raises_the_last_copy_and_its_end_keeps_the_card() {
+        let mut deck = deck(&["one", "two", "three", "two again", "four"]);
+        deck.choose(4);
+        deck.search("two".into());
+        assert_eq!(deck.found().len(), 2);
+        assert_eq!(raised(&deck), 1);
+        deck.choose(1);
+        assert_eq!(raised(&deck), 3);
+
+        deck.search(String::new());
+        assert_eq!(deck.found().len(), 5);
+        assert_eq!(raised(&deck), 3, "its neighbours in time are around it");
+
+        deck.search("nothing like it".into());
+        assert!(deck.chosen_card().is_none());
+        deck.search(String::new());
+        assert_eq!(deck.found().len(), 5);
+    }
+
+    #[test]
+    fn the_raised_card_survives_a_new_copy_and_gives_its_place() {
+        let mut deck = deck(&["one", "two", "three"]);
+        deck.choose(1);
+        let mut cards: Vec<Card> = deck.found().cloned().collect();
+        cards.insert(0, demo::text(9, "new"));
+        deck.replace(cards.clone());
+        assert_eq!((deck.chosen(), raised(&deck)), (2, 1));
+
+        cards.remove(2);
+        deck.replace(cards.clone());
+        assert_eq!(raised(&deck), 2, "the next one takes its place");
+        cards.truncate(1);
+        deck.replace(cards);
+        assert_eq!(raised(&deck), 9);
+    }
+
+    #[test]
+    fn nothing_disappears_before_the_texts_are_read() {
+        let mut deck = Deck::default();
+        deck.replace(vec![demo::text(0, "one"), demo::text(1, "two")]);
+        deck.search("two".into());
+        assert_eq!(deck.found().len(), 2);
+        deck.choose(0);
+        deck.set_index(demo::index(&["one", "two"]));
+        assert_eq!(raised(&deck), 1);
+    }
+
+    #[test]
+    fn pictures_are_asked_for_once_and_only_near_the_raised_card() {
+        let mut deck = Deck::default();
+        deck.replace((0..200).map(|id| demo::picture(id, None)).collect());
+        assert_eq!(deck.wanted().len(), READY + 1);
+        assert!(deck.wanted().is_empty(), "asked for already");
+        let first = deck.card(0).unwrap().id;
+        deck.set_details(vec![(first, Detail::Picture(None))]);
+        assert!(deck.detail(first).is_some());
+
+        deck.choose(150);
+        assert_eq!(deck.wanted().len(), 2 * READY + 1);
+        assert!(deck.detail(first).is_none(), "out of reach, forgotten");
+        deck.set_details(vec![(first, Detail::Picture(None))]);
+        assert!(deck.detail(first).is_none(), "too late");
+    }
+}

@@ -127,6 +127,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn french_says_vous_and_no_string_has_a_long_dash() {
+        for (key, french) in fr::STRINGS {
+            let words = french.split(|letter: char| !letter.is_alphabetic());
+            let familiar = words
+                .map(str::to_lowercase)
+                .find(|word| ["tu", "ton", "ta", "tes", "toi"].contains(&word.as_str()));
+            assert_eq!(familiar, None, "{key}");
+        }
+        for (key, text) in en::STRINGS.iter().chain(fr::STRINGS) {
+            assert!(!text.contains(['\u{2013}', '\u{2014}']), "{key}");
+        }
+    }
+
     /// The shared labels are not copied into these tables, yet they must
     /// still resolve through `t_in`, in the requested locale.
     #[test]

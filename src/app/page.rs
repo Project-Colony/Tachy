@@ -1,0 +1,182 @@
+//! Preferences: what is open on the page, and what each control changes.
+
+use super::{App, Message, Tone, errands};
+use crate::engine::control::Request;
+use crate::engine::history::{self, Space};
+use crate::engine::{Card, Settings};
+use crate::i18n::{self, t, t_with};
+use crate::preferences::{self, Language};
+use colony_ui::preferences::Change;
+use iced::Task;
+use std::collections::HashSet;
+
+/// The place of a category in the list.
+pub const HISTORY: usize = 3;
+pub const PRIVACY: usize = 4;
+pub const SHORTCUTS: usize = 5;
+
+#[derive(Debug, Default)]
+pub struct Page {
+    pub open: bool,
+    pub category: usize,
+    /// The open sections, by key.
+    pub expanded: HashSet<String>,
+    /// Lower limits, which wait for a yes.
+    pub lowered: Option<Lowered>,
+    /// Clearing the history waits for a yes.
+    pub clears: bool,
+    pub space: Option<Space>,
+}
+
+/// Limits that delete cards at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lowered {
+    pub settings: Settings,
+    pub cards: usize,
+}
+
+#[derive(Debug, Clone)]
+pub enum Edit {
+    Category(usize),
+    Section(&'static str),
+    Standard(Change),
+    Language(Language),
+    /// New limits. The ones that delete cards ask first.
+    Limits(Settings),
+    AcceptLimits,
+    RefuseLimits,
+    ClearOnLock(bool),
+    StartWithSession(bool),
+    Clear,
+    AcceptClear,
+    RefuseClear,
+}
+
+impl App {
+    pub(super) fn toggle_page(&mut self) -> Task<Message> {
+        self.notice = None;
+        let was_open = self.page.open;
+        let category = if was_open { 0 } else { self.page.category };
+        self.page = Page {
+            open: !was_open,
+            category,
+            ..Page::default()
+        };
+        if was_open {
+            return Task::none();
+        }
+        Task::batch([errands::look_at_service(), self.measure()])
+    }
+
+    pub(super) fn measure(&self) -> Task<Message> {
+        self.places.as_ref().map_or(Task::none(), errands::measure)
+    }
+
+    pub(super) fn edit(&mut self, edit: Edit) -> Task<Message> {
+        self.notice = None;
+        match edit {
+            Edit::Category(category) => {
+                self.page.category = category;
+                self.page.lowered = None;
+                self.page.clears = false;
+            }
+            Edit::Section(key) => {
+                if !self.page.expanded.remove(key) {
+                    self.page.expanded.insert(key.to_string());
+                }
+            }
+            Edit::Standard(change) => {
+                self.prefs.standard.update(change);
+                self.save(|prefs, new| prefs.standard = new.standard.clone());
+                if matches!(change, Change::Theme { .. }) && self.notice.is_none() {
+                    self.say(Tone::Quiet, t("theme_applied").to_string());
+                }
+            }
+            Edit::Language(language) => {
+                self.prefs.language = language;
+                i18n::set_locale(language.locale());
+                self.save(|prefs, new| prefs.language = new.language);
+            }
+            Edit::Limits(settings) => {
+                let cards = self.deck.over(&settings, history::now());
+                if cards > 0 {
+                    self.page.lowered = Some(Lowered { settings, cards });
+                } else {
+                    self.page.lowered = None;
+                    return self.change_history(settings);
+                }
+            }
+            Edit::AcceptLimits => {
+                if let Some(lowered) = self.page.lowered.take() {
+                    return self.change_history(lowered.settings);
+                }
+            }
+            Edit::RefuseLimits => self.page.lowered = None,
+            Edit::ClearOnLock(clear_on_lock) => {
+                return self.change_history(Settings {
+                    clear_on_lock,
+                    ..self.prefs.history.clone()
+                });
+            }
+            Edit::StartWithSession(true) => return self.start(),
+            Edit::StartWithSession(false) => {
+                self.is_starting = true;
+                return errands::remove_service();
+            }
+            Edit::Clear => self.page.clears = true,
+            Edit::AcceptClear => {
+                self.page.clears = false;
+                return self.ask(Request::Clear);
+            }
+            Edit::RefuseClear => self.page.clears = false,
+        }
+        Task::none()
+    }
+
+    /// Saves the choice, then has the daemon read it.
+    fn change_history(&mut self, settings: Settings) -> Task<Message> {
+        self.prefs.history = settings;
+        self.save(|prefs, new| prefs.history = new.history.clone());
+        if self.notice.is_some() || !matches!(self.daemon, Some(Ok(_))) {
+            // The daemon reads it when it starts.
+            return Task::none();
+        }
+        self.ask(Request::Reload)
+    }
+
+    /// Writes one change; there is no Save button. The rest of the file is read
+    /// again first, so that a file with a mistake in it is not replaced by the
+    /// defaults without a word. A failure is shown, and the change still applies
+    /// until the hand closes.
+    fn save(&mut self, change: impl FnOnce(&mut preferences::Prefs, &preferences::Prefs)) {
+        let Some(path) = &self.prefs_path else {
+            return;
+        };
+        let saved = preferences::load(path)
+            .map(|mut prefs| {
+                change(&mut prefs, &self.prefs);
+                prefs
+            })
+            .and_then(|prefs| preferences::save(path, &prefs).map_err(|error| error.to_string()));
+        if let Err(error) = saved {
+            tracing::warn!("cannot save the preferences: {error}");
+            self.say(
+                Tone::Error,
+                t_with("preferences_save_failed", &[("error", &error)]),
+            );
+        }
+    }
+}
+
+impl super::deck::Deck {
+    /// How many cards these limits would delete.
+    pub fn over(&self, settings: &Settings, now: i64) -> usize {
+        let loose: Vec<&Card> = self.loose_cards().collect();
+        history::over(&loose, &settings.limits(), now)
+    }
+
+    /// The number of cards that are not pinned.
+    pub fn loose(&self) -> usize {
+        self.loose_cards().count()
+    }
+}

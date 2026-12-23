@@ -8,7 +8,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/Project-Colony/Tachy"
 
 [dependencies]
-iced = "0.14.0"
+iced = { version = "0.14.0", features = ["advanced", "canvas", "image-without-codecs"] }
 # The Colony theme, fonts, shared labels, paths and Preferences kit. It is
 # built on iced 0.14, so the two move together.
 colony-ui = "0.1.6"
@@ -30,12 +30,18 @@ unicode-normalization = "0.1.26"
 
 # The clipboard is followed on Linux only for now.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Puts the hand over the other windows. It links to libxkbcommon.
+iced_exwlshell = { version = "0.21.4", default-features = false }
 rustix = { version = "1.1.6", features = ["event", "net", "process"] }
+# Tells whether the desktop has the protocol for it.
+wayland-client = "0.31.15"
 wl-clipboard-rs = "0.9.5"
 # Says when the session is locked.
 zbus = "6.6.0"
 
 [dev-dependencies]
+# Draws the window without a display, and clicks in it.
+iced_test = "0.14.0"
 tempfile = "3.27.0"
 
 # The tests talk to a small Wayland desktop of their own.

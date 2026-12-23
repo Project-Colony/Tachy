@@ -1,7 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use std::process::ExitCode;
-use tachy::{NAME, app, cli, i18n, logging};
+use tachy::{cli, i18n, open};
 
 fn main() -> ExitCode {
     // The system's language until the preferences are read: --help uses it.
@@ -13,28 +13,25 @@ fn main() -> ExitCode {
         return code;
     }
 
-    logging::init(logging::Log::Window);
-    tracing::info!("{}", cli::VERSION_LINE);
+    choose_renderer();
+    open::hand()
+}
 
-    // The Colony fonts: JetBrainsMono Nerd Font for the interface and its
-    // glyphs, OpenDyslexic for the accessibility swap, Font Awesome.
-    let result = colony_ui::fonts::BYTES
-        .into_iter()
-        .fold(
-            iced::application(app::App::boot, app::App::update, app::App::view),
-            |application, font| application.font(font),
-        )
-        .title(NAME)
-        .theme(app::App::theme)
-        .subscription(app::App::subscription)
-        .default_font(colony_ui::ui_font())
-        .run();
-
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            tracing::error!("cannot open the window: {error}");
-            ExitCode::FAILURE
+/// Called at the start of main, before any other thread, which is what makes the
+/// environment safe to change. A choice of the user is left alone.
+fn choose_renderer() {
+    let choose = |name: &str, value: &str| {
+        if std::env::var_os(name).is_none() {
+            // SAFETY: no other thread runs yet.
+            unsafe { std::env::set_var(name, value) };
         }
+    };
+    // The hand is small and has to be there at once. The software renderer
+    // starts faster than a graphics driver, and it cannot freeze with one, which
+    // happened over other windows on NVIDIA cards.
+    if cfg!(target_os = "linux") {
+        choose("ICED_BACKEND", "tiny-skia");
     }
+    // Through OpenGL, iced leaves out shapes.
+    choose("WGPU_BACKEND", "vulkan,metal,dx12");
 }

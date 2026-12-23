@@ -1,0 +1,498 @@
+//! The Preferences page: the categories of the Colony kit, then the history,
+//! the privacy and the shortcuts.
+
+use crate::app::{self, App, Edit, Message, keys_label};
+use crate::engine::Settings;
+use crate::engine::control::Request;
+use crate::engine::service::State as Service;
+use crate::i18n::{t, t_with};
+use crate::logging::Log;
+use crate::preferences::Language;
+use crate::ui::Look;
+use crate::ui::controls::{choice, outline, pill, sample, scroll, tick, words};
+use crate::ui::look::Ink;
+use crate::ui::plan::MARGIN;
+use crate::ui::reach::Reach;
+use crate::{NAME, wording};
+use colony_ui::Typography;
+use colony_ui::widgets::{self, ABOUT_CATEGORY, PreferencesView, STANDARD_CATEGORIES};
+use iced::alignment::Vertical;
+use iced::widget::{Column, Row, column, container, row, space};
+use iced::{Element, Length, Padding};
+
+/// The scrollable part, for the keyboard.
+pub const PAGE: &str = "page";
+
+/// The shortcuts, as pairs of string keys: what to press, what happens.
+const KEYS: [(&str, &str); 14] = [
+    ("keys_letters", "keys_letters_do"),
+    ("keys_move", "keys_move_do"),
+    ("keys_ends", "keys_ends_do"),
+    ("keys_enter", "keys_enter_do"),
+    ("keys_paste", "keys_paste_do"),
+    ("keys_digit", "keys_digit_do"),
+    ("keys_alt_digit", "keys_alt_digit_do"),
+    ("keys_verbatim", "keys_verbatim_do"),
+    ("keys_pin", "keys_pin_do"),
+    ("keys_delete", "keys_delete_do"),
+    ("keys_word", "keys_word_do"),
+    ("keys_tab", "keys_tab_do"),
+    ("keys_preferences", "keys_preferences_do"),
+    ("keys_escape", "keys_escape_do"),
+];
+
+const HOURS: [u32; 4] = [1, 24, 7 * 24, 30 * 24];
+const ITEMS: [u32; 5] = [50, 100, 200, 500, 1000];
+const ITEM_MEGABYTES: [u32; 4] = [5, 20, 50, 100];
+const TOTAL_MEGABYTES: [u32; 4] = [100, 200, 500, 1000];
+
+pub fn view(app: &App, width: f32) -> Element<'_, Message> {
+    // The page has the sizes of the kit, whatever the screen.
+    let look = Look::current(0.0);
+    let typo = Typography {
+        bold: look.typo.bold,
+        ..Typography::current()
+    };
+    let kit = PreferencesView::new(
+        typo,
+        &app.prefs.standard,
+        &app.page.expanded,
+        |change| Message::Edit(Edit::Standard(change)),
+        section_message,
+    );
+    let page = Page {
+        app,
+        typo,
+        look,
+        ink: look.on(look.ground),
+        is_narrow: width < 760.0 * look.typo.scale,
+    };
+    let content: Element<'_, Message> = match app.page.category {
+        0 => kit
+            .general()
+            .push(page.startup())
+            .push(page.language())
+            .into(),
+        1 => kit.appearance().into(),
+        2 => kit.accessibility().into(),
+        app::HISTORY => page.history(),
+        app::PRIVACY => page.privacy(),
+        app::SHORTCUTS => page.shortcuts(),
+        _ => page.about(),
+    };
+    let own = [
+        "preferences_cat_history",
+        "preferences_cat_privacy",
+        "preferences_cat_shortcuts",
+        ABOUT_CATEGORY,
+    ];
+    let labels: Vec<&'static str> = STANDARD_CATEGORIES.into_iter().chain(own).map(t).collect();
+    let select = |index| Message::Edit(Edit::Category(index));
+
+    let content =
+        container(Reach::new(content, &look)).padding(Padding::ZERO.right(14.0).bottom(24.0));
+    let content = scroll(&look, content).id(PAGE).height(Length::Fill);
+    let head = widgets::preferences_header(&typo, Message::TogglePreferences);
+    let body: Element<'_, Message> = if width < 640.0 * look.typo.scale {
+        let categories = labels.iter().enumerate().map(|(index, label)| {
+            choice(&look, label, index == app.page.category, select(index)).into()
+        });
+        column![Row::with_children(categories).spacing(4).wrap(), content]
+            .spacing(12)
+            .into()
+    } else {
+        let categories = widgets::category_list(&typo, labels, app.page.category, select);
+        row![Reach::new(categories, &look), content].into()
+    };
+    column![Reach::new(head, &look), body]
+        .spacing(14)
+        .padding(Padding::from([0.0, look.px(MARGIN).min(width * 0.05)]))
+        .into()
+}
+
+fn section_message(key: &'static str) -> Message {
+    Message::Edit(Edit::Section(key))
+}
+
+struct Page<'a> {
+    app: &'a App,
+    typo: Typography,
+    look: Look,
+    ink: Ink,
+    is_narrow: bool,
+}
+
+impl<'a> Page<'a> {
+    fn section(
+        &self,
+        key: &'static str,
+        title: &str,
+        content: Column<'a, Message>,
+    ) -> Element<'a, Message> {
+        widgets::collapsible_section(
+            &self.typo,
+            t(title),
+            self.app.page.expanded.contains(key),
+            section_message(key),
+            content.into(),
+        )
+    }
+
+    fn heading(&self, title: &str, description: &str) -> Column<'a, Message> {
+        widgets::category_heading(&self.typo, t(title), t(description)).spacing(16)
+    }
+
+    fn title(&self, text: impl Into<String>) -> Element<'a, Message> {
+        words(&self.look, text, 13.0, self.ink.text).into()
+    }
+
+    fn say(&self, text: impl Into<String>) -> Element<'a, Message> {
+        words(&self.look, text, 12.0, self.ink.muted).into()
+    }
+
+    fn warn(&self, text: impl Into<String>) -> Element<'a, Message> {
+        words(&self.look, text, 12.0, self.look.warning).into()
+    }
+
+    /// A setting with its control on the right, or under it in a narrow
+    /// window.
+    fn setting(
+        &self,
+        title: &str,
+        description: &str,
+        control: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        let about = column![self.title(t(title)), self.say(t(description))].spacing(3);
+        if self.is_narrow {
+            column![about, control.into()].spacing(8).into()
+        } else {
+            row![about.width(Length::Fill), control.into()]
+                .spacing(20)
+                .align_y(Vertical::Center)
+                .into()
+        }
+    }
+
+    /// Lines for a terminal or a file, with a button that copies them.
+    fn sample(&self, lines: String) -> Element<'a, Message> {
+        let is_copied = self.app.copied.as_deref() == Some(&lines);
+        let label = t(if is_copied { "copied" } else { "copy" });
+        sample(&self.look, &lines, label, Message::Copy(lines.clone())).into()
+    }
+
+    fn startup(&self) -> Element<'a, Message> {
+        let app = self.app;
+        let look = &self.look;
+        let mut content = Column::new().spacing(8);
+        content = match app.service {
+            Some(Service::Unsupported) | None => {
+                let words = match app.desktop.file() {
+                    Some(file) => t_with("step_start_line", &[("file", file)]),
+                    None => t("step_start_command").to_string(),
+                };
+                content
+                    .push(self.say(words))
+                    .push(self.sample(app.start_line()))
+            }
+            Some(service) => {
+                let starts = service != Service::Missing;
+                let change = Message::Edit(Edit::StartWithSession(!starts));
+                let change = (!app.is_starting).then_some(change);
+                content
+                    .push(tick(look, t("startup_session"), starts, change))
+                    .push(self.say(t_with("startup_session_desc", &[("name", NAME)])))
+            }
+        };
+        let state = if app.is_starting {
+            self.say(t("step_starting"))
+        } else if app.status().is_some() {
+            self.say(t("startup_running"))
+        } else if app.not_offered {
+            self.warn(t_with("stop_not_offered", &[("name", NAME)]))
+        } else {
+            let start = app.can_start().then_some(Message::Start);
+            row![
+                self.warn(t("state_stopped")),
+                outline(look, t("start"), start)
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center)
+            .into()
+        };
+        self.section(
+            "startup",
+            "preferences_section_startup",
+            content.push(state),
+        )
+    }
+
+    fn language(&self) -> Element<'a, Message> {
+        let options = Language::ALL.map(|choice| (choice, t(choice.label_key()).to_string()));
+        let chosen = &self.app.prefs.language;
+        let list = widgets::dropdown(&self.typo, options, chosen, |language| {
+            Message::Edit(Edit::Language(language))
+        });
+        let content = column![
+            widgets::section_description(&self.typo, t("preferences_language_desc")),
+            self.setting(
+                "preferences_language",
+                "preferences_language_auto_desc",
+                list
+            ),
+        ];
+        self.section("language", "preferences_section_language", content)
+    }
+
+    /// How long and how much is kept.
+    fn history(&self) -> Element<'a, Message> {
+        let app = self.app;
+        let settings = &app.prefs.history;
+        let megabytes = |number: u32| wording::size(u64::from(number) * 1_000_000);
+        let limit = |title: &str,
+                     choices: &[u32],
+                     current: u32,
+                     label: &dyn Fn(u32) -> String,
+                     change: fn(&mut Settings, u32)| {
+            // One written by hand in the file is shown too.
+            let mut choices = choices.to_vec();
+            if !choices.contains(&current) {
+                choices.push(current);
+                choices.sort_unstable();
+            }
+            let options = choices.into_iter().map(|choice| (choice, label(choice)));
+            let settings = settings.clone();
+            let list = widgets::dropdown(&self.typo, options, &current, move |choice| {
+                let mut settings = settings.clone();
+                change(&mut settings, choice);
+                Message::Edit(Edit::Limits(settings))
+            });
+            self.setting(title, &format!("{title}_desc"), list)
+        };
+
+        let mut page = self
+            .heading("preferences_cat_history", "history_desc")
+            .push(limit(
+                "history_hours",
+                &HOURS,
+                settings.hours,
+                &duration,
+                |settings, hours| {
+                    settings.hours = hours;
+                },
+            ))
+            .push(limit(
+                "history_items",
+                &ITEMS,
+                settings.items,
+                &|items| items.to_string(),
+                |settings, items| settings.items = items,
+            ))
+            .push(limit(
+                "history_item_size",
+                &ITEM_MEGABYTES,
+                settings.item_megabytes,
+                &megabytes,
+                |settings, size| settings.item_megabytes = size,
+            ))
+            .push(limit(
+                "history_total_size",
+                &TOTAL_MEGABYTES,
+                settings.total_megabytes,
+                &megabytes,
+                |settings, size| settings.total_megabytes = size,
+            ));
+        if let Some(lowered) = &app.page.lowered {
+            page = page.push(self.question(
+                &cards_words("history_lowered", lowered.cards),
+                t("apply"),
+                Edit::AcceptLimits,
+                Edit::RefuseLimits,
+            ));
+        }
+        if let Some(space) = &app.page.space {
+            page = page.push(self.say(t_with(
+                "history_space",
+                &[
+                    ("history", &wording::size(space.history)),
+                    ("pins", &wording::size(space.pins)),
+                ],
+            )));
+        }
+        page.into()
+    }
+
+    /// A choice that cannot be undone waits for a yes.
+    fn question(&self, words: &str, yes: &str, accept: Edit, refuse: Edit) -> Element<'a, Message> {
+        let look = &self.look;
+        row![
+            container(self.warn(words)).width(Length::FillPortion(3)),
+            pill(look, yes, Some(Message::Edit(accept))),
+            outline(look, t("cancel"), Some(Message::Edit(refuse))),
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center)
+        .into()
+    }
+
+    fn privacy(&self) -> Element<'a, Message> {
+        let app = self.app;
+        let look = &self.look;
+        let status = app.status();
+        let clears = app.prefs.history.clear_on_lock;
+        let lock_unknown = status.is_some_and(|status| status.lock_unknown);
+
+        let (label, words, request) = if status.is_some_and(|status| status.paused) {
+            ("resume", "privacy_paused", Request::Resume)
+        } else {
+            ("pause", "privacy_pause_desc", Request::Pause)
+        };
+        let pause = outline(look, t(label), status.map(|_| Message::Ask(request)));
+
+        let loose = app.deck.loose();
+        let clear: Element<'a, Message> = if app.page.clears {
+            self.question(
+                &cards_words("privacy_clear_sure", loose),
+                t("delete"),
+                Edit::AcceptClear,
+                Edit::RefuseClear,
+            )
+        } else {
+            let can_clear = loose > 0 && status.is_some();
+            let clear = can_clear.then_some(Message::Edit(Edit::Clear));
+            self.setting(
+                "privacy_clear",
+                "privacy_clear_desc",
+                outline(look, t("clear"), clear),
+            )
+        };
+        let paragraph =
+            |title: &str, text: String| column![self.title(t(title)), self.say(text)].spacing(3);
+
+        self.heading("preferences_cat_privacy", "privacy_desc")
+            .push(
+                column![
+                    tick(
+                        look,
+                        t("privacy_lock"),
+                        clears,
+                        Some(Message::Edit(Edit::ClearOnLock(!clears)))
+                    ),
+                    self.say(t("privacy_lock_desc")),
+                ]
+                .push(lock_unknown.then(|| self.warn(t("state_lock_unknown"))))
+                .spacing(3),
+            )
+            .push(self.setting("privacy_pause", words, pause))
+            .push(clear)
+            .push(paragraph(
+                "step_secrets",
+                t_with("privacy_secrets", &[("name", NAME)]),
+            ))
+            .push(paragraph(
+                "privacy_disk",
+                t_with("privacy_disk_desc", &[("name", NAME)]),
+            ))
+            .into()
+    }
+
+    fn shortcuts(&self) -> Element<'a, Message> {
+        let app = self.app;
+        let look = &self.look;
+        let toggle = match app.desktop.file() {
+            Some(file) => t_with("shortcut_line", &[("keys", &keys_label()), ("file", file)]),
+            None => t_with("shortcut_command", &[("keys", &keys_label())]),
+        };
+        let mut page = self
+            .heading("preferences_cat_shortcuts", "shortcuts_desc")
+            .push(
+                column![
+                    self.title(t("shortcut_open")),
+                    self.say(toggle),
+                    self.sample(app.toggle_line()),
+                ]
+                .spacing(6),
+            );
+        if let Some(rule) = app.desktop.hide_from_sharing() {
+            page = page.push(
+                column![
+                    self.title(t("shortcut_sharing")),
+                    self.say(t("shortcut_sharing_desc")),
+                    self.sample(rule),
+                ]
+                .spacing(6),
+            );
+        }
+        let lines = KEYS
+            .iter()
+            .filter(|(keys, _)| *keys != "keys_paste" || app.can_paste)
+            .map(|(keys, action)| {
+                row![
+                    words(look, t(keys), 13.0, self.ink.text).width(210.0 * self.typo.scale),
+                    words(look, t(action), 13.0, self.ink.muted).width(Length::Fill),
+                ]
+                .spacing(10)
+                .into()
+            });
+        page.push(self.title(t("shortcut_keys")))
+            .push(Column::with_children(lines).spacing(8))
+            .into()
+    }
+
+    fn about(&self) -> Element<'a, Message> {
+        let line = |value: String| words(&self.look, value, 13.0, self.ink.text);
+        let path_line = |key, path: Option<String>| {
+            let path = path.unwrap_or_else(|| t("preferences_about_no_folder").to_string());
+            line(t_with(key, &[("path", &path)]))
+        };
+        let shown = |path: std::path::PathBuf| path.display().to_string();
+        let data = colony_ui::paths::locate::data_dir(NAME).ok();
+        self.heading(ABOUT_CATEGORY, "preferences_about_desc")
+            .push(
+                column![
+                    line(t_with(
+                        "preferences_about_version",
+                        &[("version", env!("CARGO_PKG_VERSION"))],
+                    )),
+                    line(t("preferences_about_license").to_string()),
+                    line(t_with(
+                        "preferences_about_source",
+                        &[("url", env!("CARGO_PKG_REPOSITORY"))],
+                    )),
+                    space().height(4),
+                    path_line(
+                        "preferences_about_file",
+                        self.app
+                            .prefs_path
+                            .as_deref()
+                            .map(|path| path.display().to_string()),
+                    ),
+                    path_line("preferences_about_data", data.map(shown)),
+                    path_line("preferences_about_log", Log::Window.path().map(shown)),
+                ]
+                .spacing(8),
+            )
+            .into()
+    }
+}
+
+/// "1 card" or "12 cards", in a sentence.
+fn cards_words(key: &str, cards: usize) -> String {
+    if cards == 1 {
+        t(&format!("{key}_one")).to_string()
+    } else {
+        t_with(key, &[("count", &cards.to_string())])
+    }
+}
+
+fn duration(hours: u32) -> String {
+    let (key, count) = if hours.is_multiple_of(24) {
+        ("duration_days", hours / 24)
+    } else {
+        ("duration_hours", hours)
+    };
+    if count == 1 {
+        t(&format!("{key}_one")).to_string()
+    } else {
+        t_with(key, &[("count", &count.to_string())])
+    }
+}

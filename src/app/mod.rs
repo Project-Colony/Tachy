@@ -1,49 +1,182 @@
-//! The window: its state, what each message does, and how it is drawn.
+//! The hand: its state, and what each message does. It opens over the other
+//! windows, gives a card back and closes; Preferences open in its place.
 
-use crate::NAME;
-use crate::i18n::{self, t, t_with};
-use crate::preferences::{self, Language, Prefs};
-use colony_ui::Typography;
-use colony_ui::preferences::Change;
+mod deck;
+#[cfg(test)]
+pub mod demo;
+#[cfg(test)]
+mod driver;
+mod errands;
+mod keys;
+mod leaves;
+mod page;
+#[cfg(test)]
+mod pictures;
+#[cfg(test)]
+mod tests;
+
+pub use leaves::keys_label;
+pub use page::{Edit, HISTORY, PRIVACY, Page, SHORTCUTS};
+
+use crate::desktop::shortcuts::Desktop;
+use crate::engine::control::{Answer, Refusal, Request, Status};
+use crate::engine::history::Space;
+use crate::engine::search::Index;
+use crate::engine::service::State as Service;
+use crate::engine::{Card, CardId, Face, Places, StorageProblem};
+use crate::i18n::{t, t_with};
+use crate::preferences::{self, Prefs};
+use crate::ui::glide::{self, Clock};
+use crate::ui::hand::Touch;
+use crate::{screens, wording};
 use colony_ui::theme::{Palette, active_palette, effective_accent};
-use colony_ui::widgets;
-use iced::keyboard::{self, Key, key::Named};
-use iced::widget::{column, container, row, space, stack, text};
-use iced::{Element, Length, Subscription, Theme};
-use std::collections::HashSet;
+use deck::{Deck, Detail};
+use iced::time::{Duration, Instant};
+use iced::{Color, Element, Subscription, Task, Theme, keyboard, theme, window};
+use leaves::{STEPS, Step};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
-#[derive(Default)]
+/// Where the hand is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Surface {
+    /// Over the whole screen, transparent above the band.
+    Overlay,
+    /// An ordinary window, which the hand fills.
+    #[default]
+    Window,
+}
+
+/// What is left to do once the hand is closed.
+#[derive(Debug, Default)]
+pub struct Ending {
+    /// The card to paste.
+    pub paste: Option<Face>,
+    /// A line that the user copied here. It has to outlive the window.
+    pub copied: Option<String>,
+}
+
+pub type SharedEnding = Arc<Mutex<Ending>>;
+
+/// The cards on the disk, as far as they are known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Reading {
+    Coming,
+    Here,
+    Failed(StorageProblem),
+}
+
+/// What the line on the right says.
+#[derive(Debug, Clone)]
+pub struct Notice {
+    pub words: String,
+    pub tone: Tone,
+    pub action: Option<(&'static str, Message)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// A hint, or something that went well.
+    Quiet,
+    Warning,
+    Error,
+}
+
 pub struct App {
-    prefs: Prefs,
+    pub(crate) prefs: Prefs,
     /// Where preferences are saved. `None` keeps them in memory: in the tests,
     /// and on a system without a configuration folder.
-    prefs_path: Option<PathBuf>,
-    preferences_open: bool,
-    /// The selected Preferences category, an index into the category list.
-    category: usize,
-    /// The open sections of the Preferences page, by key.
-    expanded: HashSet<String>,
-    /// The toast over the bottom of the page.
-    notice: Option<String>,
+    pub(crate) prefs_path: Option<PathBuf>,
+    places: Option<Places>,
+    pub(crate) surface: Surface,
+    pub(crate) desktop: Desktop,
+    program: PathBuf,
+    pub(crate) can_paste: bool,
+
+    reading: Reading,
+    pub(crate) deck: Deck,
+    /// Nothing was ever copied here: the first steps show.
+    is_new: bool,
+    /// The step that Enter does, while there are no cards.
+    chosen_step: usize,
+    /// The user moved in the hand: no card rises by itself any more.
+    has_moved: bool,
+
+    /// The last word of the daemon. `None` before the first one.
+    pub(crate) daemon: Option<Answer>,
+    pub(crate) service: Option<Service>,
+    pub(crate) is_starting: bool,
+    pub(crate) not_offered: bool,
+
+    /// What just happened. The next key or click takes it away.
+    pub(crate) notice: Option<Notice>,
+    /// The next key goes to the search, whatever it is.
+    pub(crate) verbatim: bool,
+    /// A pinned card that Delete was pressed on once.
+    about_to_delete: Option<CardId>,
+    /// The card that was asked for goes into the window below.
+    pastes: bool,
+    pub(crate) copied: Option<String>,
+
+    pub(crate) page: Page,
+
+    /// From 0, under the edge of the screen, to 1.
+    pub(crate) risen: f32,
+    /// From 0, the hand, to 1, Preferences, which are higher.
+    pub(crate) grown: f32,
+    clock: Clock,
+    is_leaving: bool,
+    ending: SharedEnding,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Home,
+    Frame(Instant),
+    Key(keyboard::Event),
+    Touch(Touch),
+    /// A click beside the hand.
+    Leave,
+    /// The same shortcut again.
+    CloseAsked,
+
+    /// `None` when nothing was ever kept.
+    Read(Result<Option<Vec<Card>>, StorageProblem>),
+    Indexed(Result<Index, StorageProblem>),
+    Detailed(Vec<(CardId, Detail)>),
+    Answered(Request, Answer),
+    /// The state of the daemon, asked for again and again.
+    Heard(Answer),
+    Service(Result<Service, String>),
+    /// Whether the desktop lets a program follow the clipboard.
+    Support(bool),
+    Measured(Option<Space>),
+
+    ClearSearch,
+    Start,
+    Ask(Request),
+    Copy(String),
+    DismissNotice,
+
     /// Sent by the program's name, by the page's Close button and by Escape.
     TogglePreferences,
-    Category(usize),
-    ToggleSection(&'static str),
-    Preference(Change),
-    Language(Language),
-    DismissNotice,
+    Edit(Edit),
 }
+
+/// What the program knows before the hand opens.
+pub struct Setup {
+    pub places: Option<Places>,
+    pub surface: Surface,
+    pub can_paste: bool,
+    pub ending: SharedEnding,
+}
+
+const RISE: Duration = Duration::from_millis(210);
+const FALL: Duration = Duration::from_millis(120);
 
 impl App {
     /// The state at launch, with the saved preferences in effect before the
     /// first frame is drawn.
-    pub fn boot() -> Self {
+    pub fn boot(setup: Setup) -> (Self, Task<Message>) {
         let prefs_path = preferences::file_path();
         let loaded = prefs_path
             .as_deref()
@@ -55,74 +188,498 @@ impl App {
         // Before the notice below, so it is written in the chosen language.
         prefs.apply();
 
-        Self {
-            notice: error.map(|error| {
-                tracing::warn!("cannot read the preferences: {error}");
-                t_with("preferences_load_failed", &[("error", &error)])
-            }),
-            prefs,
+        let mut app = Self {
             prefs_path,
-            ..Self::default()
+            desktop: Desktop::current(),
+            program: crate::engine::program::path().unwrap_or_else(|_| crate::cli::BINARY.into()),
+            ..Self::new(prefs, setup)
+        };
+        if let Some(error) = error {
+            tracing::warn!("cannot read the preferences: {error}");
+            app.say(
+                Tone::Warning,
+                t_with("preferences_load_failed", &[("error", &error)]),
+            );
+        }
+        let first = match &app.places {
+            Some(places) => Task::batch([
+                errands::read_cards(places),
+                errands::listen(places),
+                errands::look_at_service(),
+            ]),
+            None => errands::nowhere(),
+        };
+        (app, first)
+    }
+
+    fn new(prefs: Prefs, setup: Setup) -> Self {
+        Self {
+            prefs,
+            prefs_path: None,
+            places: setup.places,
+            surface: setup.surface,
+            desktop: Desktop::Other,
+            program: PathBuf::new(),
+            can_paste: setup.can_paste,
+            reading: Reading::Coming,
+            deck: Deck::default(),
+            is_new: false,
+            chosen_step: 0,
+            has_moved: false,
+            daemon: None,
+            service: None,
+            is_starting: false,
+            not_offered: false,
+            notice: None,
+            verbatim: false,
+            about_to_delete: None,
+            pastes: false,
+            copied: None,
+            page: Page::default(),
+            risen: match setup.surface {
+                Surface::Overlay => 0.0,
+                Surface::Window => 1.0,
+            },
+            grown: 0.0,
+            clock: Clock::default(),
+            is_leaving: false,
+            ending: setup.ending,
         }
     }
 
-    pub fn update(&mut self, message: Message) {
+    pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Home => self.preferences_open = false,
-            Message::TogglePreferences => {
-                self.preferences_open = !self.preferences_open;
-                self.category = 0;
-                self.expanded.clear();
-                self.notice = None;
+            Message::Frame(now) => return self.frame(now),
+            Message::Key(event) => return self.key(event),
+            Message::Touch(touch) => return self.touch(touch),
+            Message::Leave | Message::CloseAsked => return self.leave(),
+
+            Message::Read(Ok(cards)) => return self.take_in(cards),
+            Message::Read(Err(problem)) => {
+                tracing::error!("cannot read the cards: {problem:?}");
+                self.reading = Reading::Failed(problem);
             }
-            Message::Category(index) => self.category = index,
-            Message::ToggleSection(key) => {
-                if !self.expanded.remove(key) {
-                    self.expanded.insert(key.to_string());
-                }
+            Message::Indexed(Ok(index)) => {
+                self.deck.set_index(index);
+                return self.read_details();
             }
-            Message::Preference(change) => {
-                self.prefs.standard.update(change);
-                if matches!(change, Change::Theme { .. }) {
-                    self.notice = Some(t("theme_applied").to_string());
-                }
-                self.save_preferences();
+            Message::Indexed(Err(problem)) => {
+                tracing::error!("cannot read the texts: {problem:?}");
+                self.say(Tone::Error, wording::storage(&problem));
             }
-            Message::Language(language) => {
-                self.prefs.language = language;
-                i18n::set_locale(language.locale());
-                self.save_preferences();
+            Message::Detailed(details) => self.deck.set_details(details),
+            Message::Answered(request, answer) => return self.answered(request, answer),
+            Message::Heard(answer) => {
+                let next = self.places.as_ref().map(errands::listen_later);
+                return Task::batch([
+                    self.answered(Request::Status, answer),
+                    next.unwrap_or(Task::none()),
+                ]);
+            }
+            Message::Service(state) => return self.service_said(state),
+            Message::Support(is_offered) => self.not_offered = !is_offered,
+            Message::Measured(space) => self.page.space = space,
+
+            Message::ClearSearch => return self.search(String::new()),
+            Message::Start => return self.start(),
+            Message::Ask(request) => return self.ask(request),
+            Message::Copy(text) => {
+                self.say(Tone::Quiet, t("copied_line").to_string());
+                self.copied = Some(text.clone());
+                return iced::clipboard::write(text);
             }
             Message::DismissNotice => self.notice = None,
+
+            Message::TogglePreferences => return self.toggle_page(),
+            Message::Edit(edit) => return self.edit(edit),
+        }
+        Task::none()
+    }
+
+    fn say(&mut self, tone: Tone, words: String) {
+        self.notice = Some(Notice {
+            words,
+            tone,
+            action: None,
+        });
+    }
+
+    /// Everything that reaches the engine goes through a place on the disk.
+    fn ask(&self, request: Request) -> Task<Message> {
+        match &self.places {
+            Some(places) => errands::ask(places, request),
+            None => errands::nowhere(),
         }
     }
 
-    /// Writes the preferences after a change; there is no Save button. A
-    /// failure is shown, and the change still applies until the window closes.
-    fn save_preferences(&mut self) {
-        let Some(path) = &self.prefs_path else {
+    fn read_again(&self) -> Task<Message> {
+        self.places
+            .as_ref()
+            .map_or(Task::none(), errands::read_cards)
+    }
+
+    fn read_details(&mut self) -> Task<Message> {
+        let wanted = self.deck.wanted();
+        self.places
+            .as_ref()
+            .map_or(Task::none(), |places| errands::read_details(places, wanted))
+    }
+
+    fn take_in(&mut self, cards: Option<Vec<Card>>) -> Task<Message> {
+        let is_first = self.reading == Reading::Coming;
+        self.reading = Reading::Here;
+        self.is_new |= is_first && cards.is_none();
+        self.deck.replace(cards.unwrap_or_default());
+        self.raise_the_second();
+        self.read_details()
+    }
+
+    /// The hand opens on the second card when the first one is what a paste
+    /// gives already, as Alt+Tab opens on the second window.
+    fn raise_the_second(&mut self) {
+        if self.has_moved || !self.deck.query().is_empty() {
+            return;
+        }
+        let Some(Ok(status)) = &self.daemon else {
             return;
         };
-        if let Err(error) = preferences::save(path, &self.prefs) {
-            tracing::warn!("cannot save the preferences: {error}");
-            self.notice = Some(t_with(
-                "preferences_save_failed",
-                &[("error", &error.to_string())],
-            ));
+        let first = self.deck.card(0).map(|card| card.id);
+        if first.is_some() {
+            self.deck.choose(usize::from(first == status.on_clipboard));
         }
+    }
+
+    fn answered(&mut self, request: Request, answer: Answer) -> Task<Message> {
+        let before = self.daemon.take();
+        let is_known = !matches!(answer, Err(Refusal::NoCard));
+        let mut next = Vec::new();
+
+        if before.is_none() && answer == Err(Refusal::NotRunning) {
+            next.push(errands::look_at_desktop());
+        }
+
+        match (&request, &answer) {
+            (Request::Take(card), Ok(_)) => {
+                self.daemon = Some(answer);
+                return self.taken(*card);
+            }
+            // Asked by itself, so nobody waits for the answer.
+            (Request::Status, _) => {}
+            (Request::Clear, Ok(_)) => self.say(Tone::Quiet, t("cli_cleared").to_string()),
+            (_, Err(refusal)) => {
+                self.pastes = false;
+                self.notice = Some(Notice {
+                    words: wording::refusal(refusal),
+                    tone: Tone::Error,
+                    action: (*refusal == Refusal::NotRunning && self.can_start())
+                        .then_some(("start", Message::Start)),
+                });
+            }
+            _ => {}
+        }
+
+        let is_news = match (&before, &answer) {
+            (Some(Ok(before)), Ok(now)) => before != now,
+            (Some(Err(_)), Ok(_)) => true,
+            _ => false,
+        };
+        let is_unknown =
+            |status: &Status| status.on_clipboard.is_some_and(|card| !self.deck.has(card));
+        let changes = !matches!(request, Request::Status | Request::Take(_));
+        if self.reading != Reading::Coming
+            && (is_news || changes || !is_known || answer.as_ref().is_ok_and(is_unknown))
+        {
+            next.push(self.read_again());
+            if self.page.open {
+                next.push(self.measure());
+            }
+        }
+        // A card that is gone says nothing of the daemon.
+        self.daemon = if is_known { Some(answer) } else { before };
+        self.raise_the_second();
+        next.push(self.read_details());
+        Task::batch(next)
+    }
+
+    /// The card is on the clipboard.
+    fn taken(&mut self, id: CardId) -> Task<Message> {
+        if self.pastes {
+            let card = self.deck.found().find(|card| card.id == id);
+            self.ending().paste = card.map(|card| card.face.clone());
+        }
+        self.leave()
+    }
+
+    fn ending(&self) -> std::sync::MutexGuard<'_, Ending> {
+        self.ending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn service_said(&mut self, state: Result<Service, String>) -> Task<Message> {
+        let was_starting = std::mem::take(&mut self.is_starting);
+        match state {
+            Ok(state) => {
+                self.service = Some(state);
+                if was_starting && state != Service::Active && state != Service::Missing {
+                    self.say(Tone::Error, t("start_failed").to_string());
+                }
+            }
+            Err(error) => {
+                self.say(Tone::Error, t_with("service_failed", &[("error", &error)]));
+            }
+        }
+        if was_starting {
+            // A daemon that has just started has something new to say.
+            return Task::batch([self.ask(Request::Status), self.read_again()]);
+        }
+        Task::none()
+    }
+
+    /// Whether a button can start the daemon.
+    pub fn can_start(&self) -> bool {
+        !self.not_offered
+            && !self.is_starting
+            && self.places.is_some()
+            && !matches!(self.daemon, Some(Err(Refusal::NotOnThisSystem)))
+            && !matches!(self.service, None | Some(Service::Unsupported))
+    }
+
+    fn start(&mut self) -> Task<Message> {
+        self.is_starting = true;
+        self.notice = None;
+        errands::start_service()
+    }
+
+    fn touch(&mut self, touch: Touch) -> Task<Message> {
+        self.clear_notice();
+        match touch {
+            Touch::Step(steps) => self.step_by(steps),
+            Touch::Take { card, paste } => {
+                self.raise(card);
+                self.take(paste)
+            }
+            Touch::Pin(card) => {
+                self.raise(card);
+                self.pin()
+            }
+            Touch::Delete(card) => {
+                self.raise(card);
+                self.delete()
+            }
+        }
+    }
+
+    fn clear_notice(&mut self) {
+        self.notice = None;
+        // Another card than the one that was asked about.
+        let chosen = self.deck.chosen_card().map(|card| card.id);
+        if chosen != self.about_to_delete {
+            self.about_to_delete = None;
+        }
+    }
+
+    fn step_by(&mut self, steps: i32) -> Task<Message> {
+        let chosen = self.chosen();
+        self.raise(chosen.saturating_add_signed(steps as isize));
+        self.read_details()
+    }
+
+    fn raise(&mut self, place: usize) {
+        self.has_moved = true;
+        if self.shows_steps() {
+            self.chosen_step = place.min(STEPS.len() - 1);
+        } else {
+            self.deck.choose(place);
+        }
+        let chosen = self.deck.chosen_card().map(|card| card.id);
+        if chosen != self.about_to_delete {
+            self.about_to_delete = None;
+        }
+    }
+
+    /// The place of the raised card, or step.
+    pub fn chosen(&self) -> usize {
+        if self.shows_steps() {
+            self.chosen_step
+        } else {
+            self.deck.chosen()
+        }
+    }
+
+    /// How many cards, or steps, can be taken.
+    fn count(&self) -> usize {
+        if self.shows_steps() {
+            STEPS.len()
+        } else {
+            self.deck.found().len()
+        }
+    }
+
+    /// Puts the raised card on the clipboard, or does the raised step.
+    fn take(&mut self, paste: bool) -> Task<Message> {
+        if self.shows_steps() {
+            return self.do_step(STEPS[self.chosen_step]);
+        }
+        let Some(card) = self.deck.chosen_card() else {
+            return Task::none();
+        };
+        self.pastes = paste && self.can_paste;
+        self.ask(Request::Take(card.id))
+    }
+
+    fn do_step(&mut self, step: Step) -> Task<Message> {
+        match step {
+            Step::Start if matches!(self.daemon, Some(Ok(_))) => Task::none(),
+            Step::Start if self.can_start() => self.start(),
+            Step::Start if self.service == Some(Service::Unsupported) => {
+                self.update(Message::Copy(self.start_line()))
+            }
+            Step::Start => Task::none(),
+            Step::Shortcut => self.update(Message::Copy(self.toggle_line())),
+            Step::Secrets => {
+                self.page.category = page::PRIVACY;
+                self.toggle_page()
+            }
+        }
+    }
+
+    fn pin(&mut self) -> Task<Message> {
+        match self.deck.chosen_card() {
+            Some(card) if card.pinned => self.ask(Request::Unpin(card.id)),
+            Some(card) => self.ask(Request::Pin(card.id)),
+            None => Task::none(),
+        }
+    }
+
+    /// A pinned card is one that someone wanted to keep: it takes two times.
+    fn delete(&mut self) -> Task<Message> {
+        let Some(card) = self.deck.chosen_card() else {
+            return Task::none();
+        };
+        let (id, is_pinned) = (card.id, card.pinned);
+        if is_pinned && self.about_to_delete != Some(id) {
+            self.about_to_delete = Some(id);
+            self.say(Tone::Warning, t("delete_pinned").to_string());
+            return Task::none();
+        }
+        self.about_to_delete = None;
+        self.ask(Request::Delete(id))
+    }
+
+    fn search(&mut self, query: String) -> Task<Message> {
+        self.has_moved = true;
+        self.deck.search(query);
+        self.read_details()
+    }
+
+    fn leave(&mut self) -> Task<Message> {
+        self.is_leaving = true;
+        let copied = self.copied.take();
+        // The daemon gives the line back by itself when it runs.
+        if !matches!(self.daemon, Some(Ok(_))) {
+            self.ending().copied = copied;
+        }
+        // A paste waits for the window below to have the keyboard again.
+        let pastes = self.ending().paste.is_some();
+        if self.surface == Surface::Window || pastes || !colony_ui::effects_enabled() {
+            return iced::exit();
+        }
+        Task::none()
+    }
+
+    fn frame(&mut self, now: Instant) -> Task<Message> {
+        let past = self.clock.tick(now);
+        let (end, lasts) = if self.is_leaving {
+            (0.0, FALL)
+        } else {
+            (1.0, RISE)
+        };
+        let moves = glide::step(&mut self.risen, end, glide::part(past, lasts), 0.004);
+        if self.is_leaving && !moves {
+            return iced::exit();
+        }
+        let end = f32::from(u8::from(self.page.open));
+        glide::step(&mut self.grown, end, glide::part(past, RISE), 0.004);
+        Task::none()
+    }
+
+    /// What the daemon said last, when it runs.
+    pub fn status(&self) -> Option<&Status> {
+        self.daemon.as_ref()?.as_ref().ok()
+    }
+
+    fn is_moving(&self) -> bool {
+        let page = f32::from(u8::from(self.page.open));
+        self.is_leaving || self.risen < 1.0 || self.grown != page
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        if !self.preferences_open {
-            return Subscription::none();
+        let frames = if self.is_moving() {
+            window::frames().map(Message::Frame)
+        } else {
+            Subscription::none()
+        };
+        Subscription::batch([keyboard::listen().map(Message::Key), frames])
+    }
+
+    /// What the line on the right says: what just happened, or else what is
+    /// wrong, or else what the keys do.
+    pub fn state_line(&self) -> Notice {
+        if let Some(notice) = &self.notice {
+            return notice.clone();
         }
-        keyboard::listen().filter_map(|event| match event {
-            keyboard::Event::KeyPressed {
-                key: Key::Named(Named::Escape),
-                ..
-            } => Some(Message::TogglePreferences),
-            _ => None,
-        })
+        let warn = |words: String, action| Notice {
+            words,
+            tone: Tone::Warning,
+            action,
+        };
+        match &self.daemon {
+            // The first step says it already.
+            Some(Err(_)) if self.shows_steps() => {}
+            Some(Err(Refusal::NotRunning)) if self.not_offered => {
+                let words = t("state_not_offered").to_string();
+                return warn(words, None);
+            }
+            Some(Err(Refusal::NotRunning)) => {
+                let start = self.can_start().then_some(("start", Message::Start));
+                return warn(t("state_stopped").to_string(), start);
+            }
+            Some(Err(refusal)) => return warn(wording::refusal(refusal), None),
+            Some(Ok(status)) if status.paused => {
+                let resume = Some(("resume", Message::Ask(Request::Resume)));
+                return warn(t("state_paused").to_string(), resume);
+            }
+            Some(Ok(status)) => {
+                let not_kept = status.last_refused.as_ref().and_then(wording::not_kept);
+                if let Some(words) = not_kept {
+                    return warn(words, None);
+                }
+                if status.preferences_unread {
+                    return warn(t("state_preferences_unread").to_string(), None);
+                }
+                if status.lock_unknown {
+                    return warn(t("state_lock_unknown").to_string(), None);
+                }
+            }
+            None => {}
+        }
+        let key = if self.page.open {
+            "hint_page"
+        } else if self.shows_steps() {
+            "hint_steps"
+        } else if self.can_paste {
+            "hint_paste"
+        } else {
+            "hint_copy"
+        };
+        Notice {
+            words: t(key).to_string(),
+            tone: Tone::Quiet,
+            action: None,
+        }
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        iced::widget::responsive(move |size| screens::view(self, size)).into()
     }
 
     /// The iced theme built from the active palette, so the widgets colony-ui
@@ -131,7 +688,7 @@ impl App {
         let palette = active_palette();
         Theme::custom(
             "Colony",
-            iced::theme::Palette {
+            theme::Palette {
                 background: palette.bg_primary,
                 text: palette.text_primary,
                 primary: effective_accent(),
@@ -142,127 +699,13 @@ impl App {
         )
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
-        // Read once per frame: both text-size preferences, and OpenDyslexic
-        // while the dyslexia font is on.
-        let typo = Typography::current();
-
-        let content = if self.preferences_open {
-            preferences::page(
-                &typo,
-                &self.prefs,
-                &self.expanded,
-                self.category,
-                self.prefs_path.as_deref(),
-            )
-        } else {
-            home(&typo)
-        };
-        let toast = self.notice.as_ref().map(|notice| {
-            container(widgets::toast(&typo, notice, Message::DismissNotice))
-                .padding(16)
-                .align_bottom(Length::Fill)
-        });
-
-        row![
-            sidebar(&typo, self.preferences_open),
-            stack![content].push(toast),
-        ]
-        .into()
-    }
-}
-
-/// The program's name, which opens and closes Preferences, then its sections.
-fn sidebar<'a>(typo: &Typography, preferences_open: bool) -> Element<'a, Message> {
-    let content = column![
-        widgets::identity_button(typo, NAME, 24, preferences_open, Message::TogglePreferences),
-        space().height(14),
-        widgets::nav_label(typo, t("nav_sections")),
-        widgets::nav_item(typo, t("nav_home"), !preferences_open, Message::Home),
-        space().height(Length::Fill),
-        widgets::nav_hint(typo, &t_with("nav_hint", &[("name", NAME)])),
-    ]
-    .spacing(10)
-    .padding(16)
-    // Grows with the text, so a ten-letter name still fits at 1.68x.
-    .width(240.0 * typo.scale);
-
-    container(content)
-        .height(Length::Fill)
-        .style(|_theme| container::background(Palette::BG_SIDEBAR()))
-        .into()
-}
-
-fn home<'a>(typo: &Typography) -> Element<'a, Message> {
-    let line = |value: String| {
-        text(value)
-            .size(typo.sz(14))
-            .font(typo.regular)
-            .color(Palette::TEXT_MUTED())
-    };
-
-    container(
-        column![
-            text(NAME)
-                .size(typo.sz(30))
-                .font(typo.bold)
-                .color(Palette::TEXT_PRIMARY()),
-            line(t("home_empty").to_string()),
-            line(t_with("home_empty_desc", &[("name", NAME)])),
-        ]
-        .spacing(10),
-    )
-    .padding(24)
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::preferences::tests::Folder;
-    use colony_ui::FontSize;
-
-    #[test]
-    fn the_same_message_opens_and_closes_preferences() {
-        let mut app = App::default();
-
-        app.update(Message::TogglePreferences);
-        assert!(app.preferences_open);
-        app.update(Message::Category(2));
-        app.update(Message::ToggleSection("vision"));
-
-        app.update(Message::TogglePreferences);
-        assert!(!app.preferences_open);
-
-        app.update(Message::TogglePreferences);
-        assert_eq!(app.category, 0, "the page reopens on General");
-        assert!(app.expanded.is_empty(), "its sections reopen collapsed");
-
-        app.update(Message::Home);
-        assert!(!app.preferences_open, "a section replaces the page");
-    }
-
-    #[test]
-    fn a_preference_change_is_saved_at_once() {
-        let folder = Folder::new("app-save");
-        let path = folder.0.join("preferences").join("preferences.json");
-        let mut app = App {
-            prefs_path: Some(path.clone()),
-            ..App::default()
-        };
-
-        app.update(Message::Preference(Change::FontSize(FontSize::Large)));
-        assert_eq!(app.notice, None);
-        app.update(Message::Preference(Change::Theme {
-            family: "gruvbox",
-            variant: "dark",
-        }));
-        assert!(app.notice.is_some(), "a theme change raises the toast");
-
-        let saved = preferences::load(&path).unwrap();
-        assert_eq!(saved, app.prefs);
-        assert_eq!(saved.standard.font_size, FontSize::Large);
+    pub fn style(&self, _theme: &Theme) -> theme::Style {
+        theme::Style {
+            background_color: match self.surface {
+                Surface::Overlay => Color::TRANSPARENT,
+                Surface::Window => Palette::BG_PRIMARY(),
+            },
+            text_color: Palette::TEXT_PRIMARY(),
+        }
     }
 }
