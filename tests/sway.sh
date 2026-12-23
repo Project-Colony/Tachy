@@ -127,6 +127,35 @@ until_true "the card comes back" '[ "$(cards length)" = 5 ]'
 closed
 "$tachy" status
 
+# Two copies in a pile come back in their order. Sway has no way to paste, so the
+# clipboard tells it.
+left() { "$tachy" status --json | jq '.pile.left'; }
+"$tachy" collect
+printf 'one' | wl-copy
+until_true "the first copy joins the pile" '[ "$(left)" = 1 ]'
+printf 'two' | wl-copy
+until_true "the second copy joins the pile" '[ "$(left)" = 2 ]'
+sleep 1
+picture sway-pile
+"$tachy" next
+[ "$(wl-paste --no-newline)" = one ] || fail "the pile gave $(wl-paste)"
+"$tachy" next
+[ "$(wl-paste --no-newline)" = two ] || fail "the pile gave $(wl-paste)"
+[ "$(left)" = null ] || fail "the pile is not over"
+
+# Both are lifted and joined: the last copy, then the one before.
+"$tachy" toggle 2> /dev/null &
+hand=$!
+until_true "the hand opens for two cards" '[ "$("$tachy" status --json | jq ".openings_ms | length")" = 4 ]'
+sleep 1
+wtype -k Home
+wtype -M shift -k Right -m shift
+sleep 1
+picture sway-lifted
+wtype -k Return
+closed
+[ "$(wl-paste --no-newline)" = "$(printf 'two\none')" ] || fail "the lifted cards gave $(wl-paste)"
+
 "$tachy" forget 10m
 [ "$(cards length)" = 0 ] || fail "cards of the last minutes are left"
 until_true "the clipboard is empty" '! wl-paste --list-types > /dev/null 2>&1'

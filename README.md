@@ -58,6 +58,10 @@ it too.
 | Home, End | the last copy, the oldest one |
 | Enter | put the raised card on the clipboard and close |
 | Shift+Enter | the same, then paste it in the window below (Hyprland only) |
+| Ctrl+Enter | copy the text without its formatting. Ctrl+Shift+Enter pastes it that way |
+| Shift+Left, Shift+Right | lift the raised card and the next one, to take them together. Going back puts them back |
+| Ctrl+Space, Ctrl+click | lift one card, or put it back |
+| Ctrl+J | join the lifted texts another way |
 | 1 to 9 | take that card. The place of the key counts, so an AZERTY keyboard needs no Shift |
 | Alt+1 to Alt+9 | the same during a search |
 | Ctrl+F | write the next key in the search, even a digit |
@@ -65,14 +69,18 @@ it too.
 | Ctrl+E | edit a text |
 | Ctrl+S | save the card as a file |
 | Ctrl+O | open the link, or the page that the copy comes from |
-| Ctrl+P | pin the raised card, or unpin it |
+| Ctrl+T | make a card of the text in a picture (needs tesseract) |
+| Ctrl+A | annotate a picture in Photogenic |
+| Ctrl+D | send to another device with Tetrapod |
+| Ctrl+R | show copied files in the file manager |
+| Ctrl+P | pin the raised card or the lifted ones, or unpin them |
 | Ctrl+Shift+Left, Ctrl+Shift+Right | move a pinned card among the others |
 | F2 | name the raised card. Seen from close, a card has buttons for its name and its place |
-| Shift+Delete | delete it; a pinned card asks for the keys twice |
-| Ctrl+Z | bring back the card deleted last, for 10 seconds |
+| Shift+Delete | delete the raised card or the lifted ones; a pinned card asks for the keys twice |
+| Ctrl+Z | bring back what was deleted last, for 10 seconds |
 | Ctrl+H | erase the last minutes for good |
 | Ctrl+, | open Preferences, as a click on the program's name does |
-| Escape | put the card back, then end the search, then close |
+| Escape | put the card back, then end the search, then put down the lifted cards, then close |
 
 The hand opens on the second card, because the first one is what a paste gives
 already. It needs the `wlr-layer-shell` protocol to stand over the windows.
@@ -111,6 +119,60 @@ can be read and not edited.
 
 Saving writes in a `Tachy` folder of your pictures or your documents, and never
 over a file that exists.
+
+### Several cards at once
+
+![Three lifted cards, numbered in the order in which they were chosen](assets/screenshots/lifted.png)
+
+Lifted cards stand out and carry the order in which you chose them. A search
+hides some of them without putting them down. Enter then takes them all:
+
+- Texts, links and colours become one text, which has a card of its own. Ctrl+J
+  changes what stands between them: a new line, a space, a comma or a tab. Tachy
+  remembers the choice. The fifth choice keeps them apart and makes a pile.
+- Lists of files become one list. Files that are gone are counted and left out.
+- Anything else, two pictures for example, becomes a pile.
+
+### A pile, to paste one by one
+
+![The tab of a pile: three cards are left, and the next one is shown](assets/screenshots/pile.png)
+
+`tachy collect` opens a pile and every copy joins it, in order, a text copied twice
+included. `tachy next` pastes the next one in the window that has the keyboard. It
+is made for a form with several fields: copy five times, then paste five times.
+Preferences show the lines that bind both commands to Super+Ctrl+B and
+Super+Ctrl+N.
+
+A tab at the bottom of the screen shows the next card and how many are left. It takes
+neither the keyboard nor clicks. It also counts the copies that could not join the
+pile, such as a secret. The tab needs `wlr-layer-shell`, as the hand does.
+
+If the window closes before the card is there, the pile does not move on. `tachy
+back` goes one step back, after the last card too. The pile ends when it is empty,
+after 5 minutes without use, when the session is locked or with `tachy collect
+--stop`. The last card stays on the clipboard. Tachy pastes by itself on Hyprland
+only; elsewhere `next` puts the card on the clipboard and you paste it.
+
+### With other programs
+
+These actions are buttons on a card seen from close, and keys everywhere else.
+
+- The text of a picture: [tesseract](https://github.com/tesseract-ocr/tesseract)
+  reads it with the languages you have installed, five at most, yours first. It has
+  20 seconds and a low priority, and Escape stops it. The result is a new card. When
+  tesseract is missing, Tachy shows the command that installs it on Arch, Debian,
+  Ubuntu or Fedora.
+- Annotate: the picture opens in
+  [Photogenic](https://github.com/Project-Colony/Photogenic). What you make of it
+  comes back as an ordinary copy.
+- Send: [Tetrapod](https://github.com/Project-Colony/Tetrapod) opens with the files of
+  the card. A text or a picture is written in a file first, in the folder of the
+  session.
+- Show in its folder: the file manager of the desktop opens with the copied files
+  selected.
+
+Photogenic and Tetrapod are found in `PATH` or where Colony installs them. Their
+buttons are not there without them.
 
 ### Pinned cards
 
@@ -167,6 +229,9 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
   type, as `wl-copy` does for a screenshot, names no program: the window behind
   did not make it.
 - The same content copied twice is one card, moved to the front.
+- The formatting of a text (`text/html` and `text/rtf`) is kept beside it, up to 1 MB
+  each, and given back with it. A small letter near the number of the card says so.
+  Tachy never draws the HTML.
 - A copy that carries `x-kde-passwordManagerHint` is not read at all. KeePassXC
   sets this mark, and so do the private windows of Firefox. A program that does
   not mark its secrets cannot be told from another one: its copies are kept.
@@ -222,12 +287,16 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
 | `tachy status` | what is followed, what became of the last copy, the space used, how long the last 20 openings took |
 | `tachy list` | the cards with their number, age, size, kind and program. What they hold is left out unless you add `--content` |
 | `tachy show ID` | write what a card holds, byte for byte; a terminal gets a text without its control characters |
-| `tachy take ID` | put a card on the clipboard |
+| `tachy take ID` | put a card on the clipboard. `--plain` leaves the formatting of the text out |
+| `tachy collect`, `tachy collect --stop` | open a pile that every copy joins, or end it |
+| `tachy next` | paste the next card of the pile |
+| `tachy back` | go one step back in the pile |
 | `tachy clear` | delete everything but the pinned cards. The clipboard keeps its copy if another program made it |
 | `tachy forget 15m` | erase what was copied in that time, and the clipboard if its copy is of that time. `--pins` takes the pinned cards of that time too. Without the daemon the clipboard stays as it is, and the answer says so |
 
 `pause`, `skip`, `resume` and `forget` also answer with a notification when you add
-`--notify`, for a shortcut that has no terminal. Preferences show the lines that
+`--notify`, for a shortcut that has no terminal. `collect`, `next` and `back` do it only
+when they fail, since the tab shows the rest. Preferences show the lines that
 bind Super+Ctrl+V to `skip` and Super+Alt+V to `pause 10m`.
 
 `status` and `list` write JSON with `--json`. `status` exits with code 1 when
@@ -246,8 +315,10 @@ Limits:
 
 - On Windows and macOS the program starts, and says that it does not follow the
   clipboard there yet.
-- Only plain text is kept. The formatting of a web page or a document is lost
-  when you take its card later.
+- Of the formatting, only HTML and RTF are kept. The own types of an office program
+  are not, so a range of cells comes back as a table and not as a formula.
+- Texts that are joined lose their formatting.
+- A text goes to Tetrapod as a `.txt` file.
 - The search reads texts to their end up to 20 MB of long texts in all, the last
   copied first. After that it reads the first 100 000 bytes of each one. When it
   finds nothing and left something out, it says so.
@@ -336,17 +407,21 @@ How releases are built, signed and published:
 
 Tachy sends no telemetry, no analytics and no crash reports. It has no
 network code and connects to no server. Ctrl+O gives an address to `xdg-open`, and
-your browser does the rest.
+your browser does the rest. Ctrl+D gives files to Tetrapod, which sends them to the
+device that you choose there.
 
 | Data | Stored or sent | Where, and why |
 |---|---|---|
 | What you copy | stored on this computer | `history/history.db` in the data folder, until it passes the limits or you delete it. With "in memory only": `$XDG_RUNTIME_DIR/tachy/history.db`, until the session ends |
+| The formatting of a text | stored on this computer | with the card. The HTML of a web page can hold things that the page does not show |
 | Pinned cards | stored on this computer | `pins.db` in the data folder, until you delete them. The names that you give to cards are stored with them |
 | The program that had the keyboard when you copied | stored on this computer | with the card, on Hyprland only: its name and the class of its window, never its title |
 | The page of a browser | stored on this computer | with the card, when the browser gives it: its full address, and the words of a copied link. The card shows it from close, and your browser opens it when you press Ctrl+O |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
 | A pause, whether the shortcut is known, how long the last 20 openings took | stored on this computer | three small files named `paused`, `shortcut` and `openings` in the data folder |
 | Why the present copy must not be read | stored in memory | `$XDG_RUNTIME_DIR/tachy/left-out`, until the next copy: one word such as `"skipped"` |
+| A pile | stored in memory | `$XDG_RUNTIME_DIR/tachy/pile`, until it ends: the numbers of its cards |
+| A text or a picture that you send with Tetrapod | stored in memory | a file in `$XDG_RUNTIME_DIR/tachy/outbox` that only you can read. It is removed when Tetrapod ends, or after an hour when Tetrapod was running already, or when you clear or forget cards |
 | A card that you save | stored on this computer | in the `Tachy` folder of your pictures or documents, until you delete it |
 | The service | stored on this computer | `~/.config/systemd/user/tachy.service`, written when you start it from Tachy and removed when you turn it off |
 | Logs | stored on this computer | `tachy.log` and `daemon.log` in the data folder: the version, then warnings and errors. What you copy is never written there. Each launch starts its file over |
