@@ -5,7 +5,7 @@ use super::faces::{self, Leaf, Part, Pose};
 use super::glide::{self, Clock};
 use super::look::Look;
 use super::plan::Plan;
-use colony_ui::effects_enabled;
+use colony_ui::{effects_enabled, is_dyslexia_font};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget, mouse, renderer};
@@ -50,8 +50,18 @@ impl<'a, Message> Hand<'a, Message> {
     }
 
     fn plan(&self, area: Size) -> Plan {
-        Plan::new(&self.look, area, self.leaves.len(), self.chosen)
+        let plan = Plan::new(&self.look, area, self.leaves.len(), self.chosen);
+        // The letters of this font are wide, and a step has a sentence to show.
+        if is_dyslexia_font() && self.leaves.iter().any(is_step) {
+            plan.with_wide_cards()
+        } else {
+            plan
+        }
     }
+}
+
+fn is_step(leaf: &Leaf<'_>) -> bool {
+    matches!(leaf.face, faces::Face::Step { .. })
 }
 
 /// How long a card takes to reach its place.
@@ -302,8 +312,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Hand<'_, Message> {
         let area = layout.bounds();
         let plan = self.plan(area.size());
         // One that is alone is always raised, and has more room.
-        let is_step = |leaf: &&Leaf<'_>| matches!(leaf.face, faces::Face::Step { .. });
-        let is_alone = self.leaves.iter().filter(is_step).count() == 1;
+        let is_alone = self.leaves.iter().filter(|leaf| is_step(leaf)).count() == 1;
         let least = plan.size(if is_alone { 1.0 } else { 0.0 });
         let words = faces::words_of_steps(&self.look, &self.leaves, least);
         let pose = |(index, leaf)| {

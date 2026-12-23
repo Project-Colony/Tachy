@@ -57,6 +57,12 @@ impl Plan {
         }
     }
 
+    /// Every card as wide as the raised one.
+    pub fn with_wide_cards(mut self) -> Self {
+        self.card.width = self.raised.width;
+        self
+    }
+
     pub fn chosen(&self) -> usize {
         self.chosen
     }
