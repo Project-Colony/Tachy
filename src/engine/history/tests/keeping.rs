@@ -169,6 +169,8 @@ fn nothing_but_the_user_takes_a_pinned_card() {
     assert_eq!(History::forget_closed(&places, Some(0), false).unwrap(), 0);
     let read = History::read(&places).unwrap().unwrap();
     assert_eq!(ids(&read), [pinned]);
+    // Windows erases no file that is open.
+    drop(read);
     // And then, asked for by name.
     assert_eq!(History::forget_closed(&places, Some(0), true).unwrap(), 1);
 }
