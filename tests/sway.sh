@@ -71,16 +71,16 @@ picture sway-hand
 # The picture is the first card. The next one is the text.
 wtype -k Right
 sleep 0.5
-band() {
-  swaymsg -t get_outputs | jq '[.[0].layer_shell_surfaces[] | select(.namespace == "tachy") | .extent.height] | first'
-}
-low=$(band)
+# Whether the band covers the middle of the screen, which has the colour of the
+# background when it does not.
+is_high() { [ "$(grim -g '10,400 1x1' -t ppm - | tail -c 3 | od -An -tx1 | tr -d ' ')" != 1d2433 ]; }
+if is_high; then fail "the band is high from the start"; fi
 wtype -k Up
-until_true "the band is higher" '[ "$(band)" -gt "$low" ]'
+until_true "the band is higher" is_high
 sleep 1
 picture sway-close-up
 wtype -k Down
-until_true "the band is low again" '[ "$(band)" = "$low" ]'
+until_true "the band is low again" '! is_high'
 picture sway-hand-again
 wtype -k Return
 closed

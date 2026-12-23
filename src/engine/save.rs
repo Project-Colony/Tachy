@@ -210,7 +210,9 @@ mod tests {
 
     #[test]
     fn the_folders_have_the_names_that_the_user_gave_them() {
-        let home = Path::new("/home/ada");
+        // On Windows a path needs a drive to be absolute.
+        let home = std::env::temp_dir();
+        let home = home.as_path();
         let file = "# XDG_PICTURES_DIR=\"$HOME/Old\"\nXDG_PICTURES_DIR=\"$HOME/Images\"\n\
                     XDG_DOCUMENTS_DIR=\"/mnt/docs\"\nXDG_MUSIC_DIR=\"relative\"\n";
         let named = |variable| named_folder(file, variable, home);
