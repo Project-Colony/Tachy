@@ -182,10 +182,15 @@ impl World {
 
     /// Copies something that must not be kept, and waits for the reason.
     fn copy_in_vain(&self, copy: Copy) -> NotKept {
+        let before = self.last_refused();
         self.desktop.copy(copy);
-        // The reason of the copy before it may still be there.
-        thread::sleep(Duration::from_millis(50));
-        until("the copy is refused", || self.last_refused())
+        let start = Instant::now();
+        until("the copy is refused", || {
+            // The same reason can still be the one of the copy before.
+            let is_late = start.elapsed() > Duration::from_secs(1);
+            self.last_refused()
+                .filter(|reason| is_late || Some(reason) != before.as_ref())
+        })
     }
 
     fn is_on_the_disk(&self, sample: &str) -> bool {
