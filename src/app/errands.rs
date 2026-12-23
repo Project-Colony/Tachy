@@ -18,8 +18,9 @@ use crate::{background, cli, wording};
 use iced::widget::image::Handle;
 use iced::{Size, Task};
 use std::io;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -172,15 +173,61 @@ fn small(file: &[u8]) -> Option<Small> {
     })
 }
 
+/// The cards that are brought closer, one after the other. A large picture takes
+/// hundreds of megabytes while it is decoded, and an arrow that is held down goes
+/// over many of them.
+#[derive(Debug, Clone, Default)]
+pub struct Queue(Arc<Line>);
+
+#[derive(Debug, Default)]
+struct Line {
+    /// The number of the last one that was asked for.
+    last: AtomicU64,
+    decodes: Mutex<()>,
+}
+
+/// The place of one card in it.
+struct Ticket {
+    line: Arc<Line>,
+    number: u64,
+}
+
+impl Queue {
+    /// Nobody waits any more for those that came before.
+    fn join(&self) -> Ticket {
+        Ticket {
+            line: self.0.clone(),
+            number: self.0.last.fetch_add(1, Ordering::Relaxed) + 1,
+        }
+    }
+}
+
+impl Ticket {
+    /// Waits until no other picture is decoded. `None` when another card was asked
+    /// for meanwhile.
+    fn turn(&self) -> Option<MutexGuard<'_, ()>> {
+        let turn = self.line.decodes.lock();
+        let turn = turn.unwrap_or_else(PoisonError::into_inner);
+        (self.line.last.load(Ordering::Relaxed) == self.number).then_some(turn)
+    }
+}
+
 /// All that a card holds, with the first place of what was searched for.
-pub fn read_whole(places: &Places, card: CardId, query: Query) -> Task<Message> {
-    let places = places.clone();
-    background::run(move || {
-        let content = History::look(&places, |history| history.content(card));
-        // Out of the history: a list of files can wait for a network folder.
+pub fn read_whole(places: &Places, queue: &Queue, card: &Card, query: Query) -> Task<Message> {
+    let (places, ticket, id) = (places.clone(), queue.join(), card.id);
+    let is_picture = matches!(card.face, Face::Picture { .. });
+    let read = background::run(move || {
+        // The others are small, and a list of files can wait for a network folder.
+        let _turn = if is_picture {
+            Some(ticket.turn()?)
+        } else {
+            None
+        };
+        let content = History::look(&places, |history| history.content(id));
         let content = content.map(|content| content.flatten().map(|it| opened(it, &query)));
-        Message::Opened(card, content)
-    })
+        Some(Message::Opened(id, content))
+    });
+    read.and_then(Task::done)
 }
 
 fn opened(content: Content, query: &Query) -> close_up::Content {
@@ -229,7 +276,7 @@ pub fn save(places: &Places, card: CardId, name: String) -> Task<Message> {
             Ok(path) => Ok(save::shown(&path)),
             Err(error) => {
                 tracing::error!("a card is not saved: {error}");
-                Err(error.to_string())
+                Err(wording::unwritten(&error))
             }
         })
     })
@@ -368,4 +415,31 @@ pub fn measure(places: &Places) -> Task<Message> {
 pub fn nowhere() -> Task<Message> {
     let nothing = StorageProblem::Other(t("no_data_folder").to_string());
     Task::done(Message::Read(Err(nothing)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_are_decoded_one_at_a_time_and_only_the_last_one() {
+        let queue = Queue::default();
+        let first = queue.join();
+        let turn = first.turn();
+        assert!(turn.is_some());
+        // The arrow is held while the first one is decoded.
+        let others: Vec<Ticket> = (0..5).map(|_| queue.join()).collect();
+        assert!(first.line.decodes.try_lock().is_err());
+        let waiting: Vec<_> = others
+            .into_iter()
+            .map(|ticket| thread::spawn(move || ticket.turn().is_some()))
+            .collect();
+        drop(turn);
+        let decoded = waiting.into_iter().map(|thread| thread.join().unwrap());
+        assert_eq!(
+            decoded.collect::<Vec<_>>(),
+            [false, false, false, false, true]
+        );
+        assert!(first.turn().is_none());
+    }
 }

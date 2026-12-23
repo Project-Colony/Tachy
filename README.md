@@ -97,8 +97,9 @@ Small changes make a new card, on the clipboard, and leave the first one as it
 is: a text on one line, without blanks at its ends, or quoted for a shell, a link
 without its tracking parameters (a fixed list, such as `utm_source` and
 `fbclid`), a colour in another notation. Editing does the same: Ctrl+Enter makes
-the card, and Escape asks once before it drops what you wrote. A click beside the
-hand asks nothing and makes the card. Undo and redo are there. A text over 1 MB
+the card, and Escape asks once before it drops what you wrote. The wheel or a
+click on another card never drops it. A click beside the hand asks nothing and
+makes the card. Undo and redo are there. A text over 1 MB
 can be read and not edited.
 
 Saving writes in a `Tachy` folder of your pictures or your documents, and never
@@ -192,7 +193,9 @@ Limits:
   clipboard there yet.
 - Only plain text is kept. The formatting of a web page or a document is lost
   when you take its card later.
-- The search reads the first 100 000 bytes of each text.
+- The search reads texts to their end up to 20 MB of long texts in all, the last
+  copied first. After that it reads the first 100 000 bytes of each one. When it
+  finds nothing and left something out, it says so.
 - A deleted card cannot be brought back.
 
 ## Installation

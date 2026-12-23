@@ -171,6 +171,8 @@ pub struct App {
     pastes: bool,
     /// The raised card, when it is seen from close.
     pub(crate) close_up: Option<CloseUp>,
+    /// The cards that are read to be seen from close.
+    queue: errands::Queue,
     /// The band has the height that such a card needs. It keeps it until the card
     /// is back among the others.
     pub(crate) is_high: bool,
@@ -357,6 +359,7 @@ impl App {
             wanted: None,
             pastes: false,
             close_up: None,
+            queue: errands::Queue::default(),
             is_high: false,
             awaited: None,
             leaves_after: false,
@@ -483,7 +486,7 @@ impl App {
             Message::Redo => self.redo(),
             Message::CopyPart { cuts } => return self.copy_selection(cuts),
             Message::KeepDraft => return self.keep_draft(),
-            Message::LeaveDraft => self.leave_draft(),
+            Message::LeaveDraft => return self.leave_draft(close_up::DOUBLE_CLICK),
             Message::Change(change) => return self.change(change),
             Message::Make(text) => return self.ask_or_wait(Request::Make(text)),
             Message::Save => return self.save_card(),
@@ -627,8 +630,8 @@ impl App {
                 self.daemon = Some(answer);
                 return self.taken(*card);
             }
-            (Request::Make(_), Ok(status)) => {
-                next.push(self.made(status.on_clipboard));
+            (Request::Make(text), Ok(status)) => {
+                next.push(self.made(text, status.on_clipboard));
             }
             // Asked by itself, so nobody waits for the answer.
             (Request::Status, _) => {}
@@ -718,7 +721,9 @@ impl App {
         // A daemon that has just started has something new to say.
         let mut next = vec![self.ask(Request::Status), self.read_again()];
         if let Some(Wanted::Request(request)) = wanted {
-            next.push(self.ask(request));
+            let is_text = matches!(request, Request::Make(_));
+            let draft = is_text.then(|| self.send_draft_again()).flatten();
+            next.push(draft.unwrap_or_else(|| self.ask(request)));
         }
         Task::batch(next)
     }
@@ -797,10 +802,11 @@ impl App {
     }
 
     fn touch(&mut self, touch: Touch) -> Task<Message> {
-        // A click beside the text that is being written asks what Escape asks.
-        self.leave_draft();
         if self.is_editing() {
-            return Task::none();
+            // A wheel turns by itself, and never means to leave a text.
+            if matches!(touch, Touch::Step(_)) || !self.may_leave_draft() {
+                return Task::none();
+            }
         }
         self.clear_notice();
         let key = match touch {

@@ -30,6 +30,7 @@ const SIDE: f32 = 20.0;
 const TOP: f32 = 15.0;
 const CORNER: f32 = 40.0;
 const NOTE: f32 = 34.0;
+const TITLE: f32 = 24.0;
 const GAP: f32 = 9.0;
 /// The size of a text to read.
 const BODY: f32 = 14.0;
@@ -106,7 +107,7 @@ impl<'a> Sheet<'a> {
         ]
         .spacing(look.px(12.0))
         .align_y(Vertical::Center)
-        .height(look.px(24.0))
+        .height(look.px(TITLE))
     }
 
     /// One line of small words, shortened in the middle.
@@ -132,12 +133,12 @@ impl<'a> Sheet<'a> {
                         .push(self.title(text, t("kind_colour").to_string()))
                         .push(self.colour(*rgba))
                 } else {
-                    let is_short = text.len() <= SHORT && text.lines().count() <= 3;
+                    let is_short = text.len() <= SHORT && paper.count() <= 3;
                     let size = if is_short { LARGE_BODY } else { BODY };
                     let written = Written::new(paper, look, query, size);
                     let reel = Reel::new(look, written, open.card.id.number() as u64);
                     lines
-                        .push(self.title_of_text(text))
+                        .push(self.title_of_text(text, paper.count()))
                         .push(reel.starting_at(*first))
                 }
             }
@@ -174,10 +175,10 @@ impl<'a> Sheet<'a> {
             .push(self.actions())
     }
 
-    fn title_of_text(&self, text: &str) -> Row<'a, Message> {
+    fn title_of_text(&self, text: &str, lines: usize) -> Row<'a, Message> {
         let letters = wording::number(text.chars().count());
         let letters = t_with("close_letters", &[("count", &letters)]);
-        let about = match text.lines().count() {
+        let about = match lines {
             0 | 1 => letters,
             lines => {
                 let lines = t_with("kind_lines", &[("count", &wording::number(lines))]);
@@ -286,21 +287,31 @@ impl<'a> Sheet<'a> {
         let Face::Colour { text, .. } = &self.card.face else {
             return swatch.into();
         };
+        let (swatch_room, gap) = if is_narrow {
+            (look.px(36.0), look.px(6.0))
+        } else {
+            (self.room * 0.4, look.px(18.0))
+        };
+        // Five of them on a low card too.
+        let between = if self.is_low() { 3.0 } else { 6.0 };
+        let left = self.height - TOP - TITLE - GAP - NOTE;
+        let height = ((left - 4.0 * between) / 5.0).clamp(1.0, 28.0);
+        let room = Size::new(self.room - swatch_room - gap, look.px(height));
         let rows = notation::all(rgba).map(|(name, code)| {
             let is_this = code == *text;
-            let make = (!is_this).then(|| Message::Make(code.clone()));
             let note = (is_this && !is_narrow).then(|| t("notation_this"));
-            notation_row(look, name, &code, note, make).into()
+            let make = (!is_this).then(|| Message::Make(code.clone()));
+            notation_row(look, (!is_narrow).then_some(name), &code, note, room, make).into()
         });
-        let gap = if self.is_low() { 0.0 } else { 4.0 };
-        let rows = Column::with_children(rows).spacing(look.px(gap));
+        let lead = words(look, t("close_changes"), 12.0, look.on(look.ground).muted);
+        let rows = Column::new()
+            .push((!self.is_low()).then_some(lead))
+            .extend(rows)
+            .spacing(look.px(between));
         let rows = container(rows)
             .width(Length::FillPortion(3))
             .center_y(Length::Fill);
-        row![swatch, rows]
-            .spacing(look.px(if is_narrow { 6.0 } else { 18.0 }))
-            .height(Length::Fill)
-            .into()
+        row![swatch, rows].spacing(gap).height(Length::Fill).into()
     }
 
     /// The small changes that would do something.

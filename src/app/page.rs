@@ -6,7 +6,7 @@ use crate::engine::history::{self, Space};
 use crate::engine::{Card, Settings};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language};
-use crate::screens;
+use crate::{screens, wording};
 use colony_ui::preferences::Change;
 use iced::Task;
 use iced::widget::operation::{self, RelativeOffset};
@@ -174,7 +174,9 @@ impl App {
                 change(&mut prefs, &self.prefs);
                 prefs
             })
-            .and_then(|prefs| preferences::save(path, &prefs).map_err(|error| error.to_string()));
+            .and_then(|prefs| {
+                preferences::save(path, &prefs).map_err(|error| wording::unwritten(&error))
+            });
         if let Err(error) = saved {
             tracing::warn!("cannot save the preferences: {error}");
             self.say(

@@ -33,7 +33,15 @@ impl App {
         if let Some(card) = self.close_up.as_ref().map(|open| &open.card)
             && let Some(leaf) = leaves.get_mut(self.chosen())
         {
-            leaf.long_note = whence(card, now);
+            let is_gone = leaf.key != card.id.number() as u64;
+            leaf.long_note = if is_gone {
+                // It is still being written. The next card has its place, and
+                // must not be taken for it.
+                leaf.pinned = None;
+                t("refusal_no_card").to_string()
+            } else {
+                whence(card, now)
+            };
         }
         let Some(absent) = self.absent(now) else {
             return (leaves, self.chosen());
@@ -80,10 +88,14 @@ impl App {
             {
                 ghosts(Some(t("hand_nothing_of_kind").to_string()))
             }
-            Reading::Here if self.deck.found().len() == 0 => ghosts(Some(t_with(
-                "hand_nothing_found",
-                &[("words", self.deck.typed())],
-            ))),
+            Reading::Here if self.deck.found().len() == 0 => {
+                let key = if self.deck.has_unread_ends() {
+                    "hand_nothing_found_in_starts"
+                } else {
+                    "hand_nothing_found"
+                };
+                ghosts(Some(t_with(key, &[("words", self.deck.typed())])))
+            }
             Reading::Here => self.cards(now).collect(),
         }
     }
@@ -364,10 +376,11 @@ impl App {
 
 /// The last line of a card that is seen from close.
 fn whence(card: &Card, now: i64) -> String {
-    let mut words = vec![
-        wording::age(now - card.copied_at),
-        wording::size(card.bytes),
-    ];
+    let mut words = vec![wording::age(now - card.copied_at)];
+    // Of files, only their names are kept. How large they are is said above.
+    if !matches!(card.face, Face::Files { .. }) {
+        words.push(wording::size(card.bytes));
+    }
     if let Some(source) = &card.source {
         // The window that had the keyboard: a good guess.
         words.insert(0, t_with("close_from", &[("source", &source.name)]));

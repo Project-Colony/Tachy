@@ -612,6 +612,24 @@ fn version(file: &Path) -> i64 {
 }
 
 #[test]
+fn a_search_reads_long_texts_to_their_end_or_says_that_it_did_not() {
+    let mut bench = Bench::new();
+    let long = |megabytes: usize, end: &str| ".".repeat(megabytes * 1_000_000) + end;
+    let first = bench.copy(&long(11, "oldest"));
+    let second = bench.copy(&long(1, "newest"));
+    let has = |bench: &Bench, card, word| {
+        let index = bench.history.index().unwrap();
+        (index.has(card, &Query::read(word)), index.has_unread_ends())
+    };
+    assert_eq!(has(&bench, first, "oldest"), (true, false));
+    assert_eq!(has(&bench, second, "newest"), (true, false));
+
+    let third = bench.copy(&long(11, "last"));
+    assert_eq!(has(&bench, third, "last"), (true, true));
+    assert_eq!(has(&bench, first, "oldest"), (false, true));
+}
+
+#[test]
 fn a_user_of_0_1_0_keeps_every_card() {
     let folder = tempfile::tempdir().unwrap();
     let places = Places::new(folder.path().join("data"), None);

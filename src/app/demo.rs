@@ -56,11 +56,22 @@ pub fn id(number: i64) -> CardId {
 
 /// A card copied `ago` seconds ago.
 pub fn card(number: i64, ago: i64, source: Option<&str>, face: Face) -> Card {
+    let bytes = match &face {
+        Face::Text { cut: true, .. } => POEM.len() * 40,
+        Face::Text { start, .. } => start.len(),
+        Face::Colour { text, .. } => text.len(),
+        Face::Link { host, path } => "https://".len() + host.len() + 1 + path.len(),
+        Face::Picture { size, .. } => size.map_or(4000, |(width, height)| {
+            // What a PNG of such a picture takes.
+            300 + width as usize * height as usize / 6
+        }),
+        Face::Files { count, .. } => 60 * count,
+    };
     Card {
         id: id(number),
         copied_at: history::now() - ago,
         pinned: false,
-        bytes: 1000,
+        bytes: bytes as u64,
         source: source.map(|name| Source {
             name: name.into(),
             class: name.into(),
@@ -116,6 +127,7 @@ pub fn index_of(cards: &[Card]) -> Index {
         let page = card.page.clone().unwrap_or_default();
         let words = Words {
             content: &content,
+            is_cut: false,
             title: page.title.as_deref().unwrap_or_default(),
             address: page.address.as_deref().unwrap_or_default(),
             source: card.source.as_ref().map_or("", |source| &source.name),
@@ -161,7 +173,7 @@ pub fn refused_copy(reason: NotKept) -> Option<LastCopy> {
     })
 }
 
-const POEM: &str = "La cigale, ayant chanté\ntout l’été,\nse trouva fort dépourvue\nquand la bise fut venue.\nPas un seul petit morceau\nde mouche ou de vermisseau.\nElle alla crier famine\nchez la fourmi sa voisine,\nla priant de lui prêter\nquelque grain pour subsister";
+const POEM: &str = "La cigale, ayant chanté\ntout l’été,\nse trouva fort dépourvue\nquand la bise fut venue.\nPas un seul petit morceau\nde mouche ou de vermisseau.\nElle alla crier famine\nchez la fourmi sa voisine,\nla priant de lui prêter\nquelque grain pour subsister.\n\n";
 const CODE: &str = "fn main() -> ExitCode {\n    i18n::set_locale(system_locale());\n    if let Some(code) = cli::answer() {\n        return code;\n    }\n    open::hand()\n}\n";
 
 /// Everything that a hand can hold, and what is too long for it.
@@ -324,7 +336,7 @@ pub fn whole(card: &Card) -> Content {
             let names = std::iter::once(first.clone()).chain(names);
             return Content::Files(names.enumerate().map(file).collect());
         }
-        Face::Text { start, lines, .. } if *lines > 100 => POEM.repeat(40) + start,
+        Face::Text { cut: true, .. } => POEM.repeat(40),
         Face::Text { start, .. } => start.clone(),
         Face::Link { host, path } => format!("https://{host}/{path}?id=4&utm_source=lettre"),
         Face::Colour { text, .. } => text.clone(),

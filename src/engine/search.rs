@@ -153,6 +153,8 @@ fn without_a_started_filter(typed: &str) -> Option<&str> {
 pub struct Words<'a> {
     /// The text, or the names of the files.
     pub content: &'a str,
+    /// It goes on after that.
+    pub is_cut: bool,
     /// Of the page of a browser.
     pub title: &'a str,
     pub address: &'a str,
@@ -181,7 +183,10 @@ impl Entry {
 
 /// The words of every card, kept in memory while the hand is open.
 #[derive(Debug, Clone, Default)]
-pub struct Index(HashMap<CardId, Entry>);
+pub struct Index {
+    entries: HashMap<CardId, Entry>,
+    has_unread_ends: bool,
+}
 
 /// Around a match, in bytes: what an extract shows before it on its line, and in
 /// all.
@@ -200,7 +205,13 @@ impl Index {
             original: words.content.into(),
             others: [part(words.title), part(words.address), part(words.source)],
         };
-        self.0.insert(card, entry);
+        self.entries.insert(card, entry);
+        self.has_unread_ends |= words.is_cut;
+    }
+
+    /// Whether the end of a text was left out.
+    pub fn has_unread_ends(&self) -> bool {
+        self.has_unread_ends
     }
 
     /// Whether the card has every word. One that is not known yet is new, and
@@ -208,7 +219,7 @@ impl Index {
     pub fn has(&self, card: CardId, query: &Query) -> bool {
         query.words.is_empty()
             || self
-                .0
+                .entries
                 .get(&card)
                 .is_some_and(|entry| query.words.iter().all(|word| entry.has(word)))
     }
@@ -216,7 +227,7 @@ impl Index {
     /// The part of a text around the first word that is found in it. `None` when
     /// the start of the text shows it.
     pub fn extract(&self, card: CardId, query: &Query) -> Option<String> {
-        let entry = self.0.get(&card)?;
+        let entry = self.entries.get(&card)?;
         let first = query
             .words
             .iter()
@@ -258,7 +269,7 @@ impl Index {
     /// The line that has the first of these words, in anything that is known of
     /// the card.
     pub fn line_with(&self, card: CardId, word: &str) -> Option<&str> {
-        let entry = self.0.get(&card)?;
+        let entry = self.entries.get(&card)?;
         let whole = [(&entry.content, &entry.original)];
         let others = entry.others.iter().map(|(folded, text)| (folded, text));
         whole.into_iter().chain(others).find_map(|(folded, text)| {
@@ -402,6 +413,7 @@ mod tests {
             title: "La Forêt",
             address: "https://example.org/chemin?q=clé",
             source: "Firefox",
+            ..Words::default()
         };
         index.add(CardId(1), &words);
         let has = |typed| index.has(CardId(1), &Query::read(typed));

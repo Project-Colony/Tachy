@@ -8,15 +8,17 @@ use crate::engine::Places;
 use crate::engine::StorageProblem;
 use crate::engine::control::{Became, LastCopy, NotKept, Refusal, Request, Status, TakenBack};
 use crate::engine::history;
+use crate::engine::search::Words;
 use crate::engine::service::State as Service;
 use crate::i18n::t;
 use crate::preferences;
 use crate::preferences::tests::Folder;
 use crate::ui::faces::Face;
+use crate::ui::zoom::Move;
 use colony_ui::preferences::Change;
 use colony_ui::{FontSize, set_reduced_motion};
-use iced::keyboard::key::{Code, Named};
-use iced::keyboard::{Key, Modifiers};
+use iced::keyboard::key::{Code, Named, Physical};
+use iced::keyboard::{self, Key, Location, Modifiers};
 
 /// Without motion, everything is in its place after a few frames.
 fn on_screen(app: App) -> Driver {
@@ -832,6 +834,28 @@ mod with_a_daemon {
     }
 
     #[test]
+    fn what_is_written_while_the_service_starts_is_in_the_card() {
+        with_globals(|| {
+            for leaves in [false, true] {
+                let mut driver = waiting_for_the_service();
+                let folder = tempfile::tempdir().unwrap();
+                let places = Places::new(folder.path().join("data"), Some(folder.path().into()));
+                let asked = daemon(&places, Ok(current(Status::default())));
+                driver.app.places = Some(places);
+                driver.app.leaves_after = leaves;
+                driver.write("bc");
+                let whole = written(&driver).to_string();
+                assert!(whole.starts_with("abcfn main"));
+
+                let started = driver.app.update(Message::Service(Ok(Service::Active)));
+                assert_eq!(run(&mut driver.app, started), leaves);
+                assert!(asked.lock().unwrap().contains(&Request::Make(whole)));
+                assert!(!driver.app.is_editing());
+            }
+        });
+    }
+
+    #[test]
     fn each_control_asks_the_daemon_for_what_it_says() {
         with_globals(|| {
             set_reduced_motion(true);
@@ -1071,12 +1095,226 @@ fn a_text_is_changed_and_nothing_is_lost_without_a_question() {
         let mut driver = editing();
         escape(&mut driver);
         assert!(!driver.app.is_editing());
-        // A click on another card would lose the text too.
+    });
+}
+
+#[test]
+fn neither_the_wheel_nor_a_click_drops_a_text() {
+    with_globals(|| {
+        // On the next card, in the editor, on its buttons, on the first line.
+        for (x, y) in [
+            (20.0, 480.0),
+            (600.0, 300.0),
+            (600.0, 480.0),
+            (700.0, 110.0),
+        ] {
+            let mut driver = editing();
+            driver.write("precious");
+            let text = written(&driver).to_string();
+            driver.point_at(x, y);
+            for _ in 0..5 {
+                driver.wheel(-1.0);
+            }
+            assert_eq!(words(&driver.app), t("hint_edit"), "nothing to answer");
+            for _ in 0..2 {
+                driver.right_click(x, y);
+            }
+            assert_eq!(written(&driver), text, "{x}, {y}");
+        }
         let mut driver = editing();
-        driver.write("x");
-        driver.click(20.0, 480.0);
+        driver.write("precious");
+        for _ in 0..3 {
+            driver.click(20.0, 480.0);
+            assert_eq!(words(&driver.app), t("edit_leaves"));
+        }
+        assert!(written(&driver).starts_with("precious"));
+        assert!(!driver.app.is_renewed, "no card was taken");
+        // Escape is the answer.
+        driver.named(Named::Escape, Code::Escape);
+        assert!(!driver.app.is_editing());
+
+        // Nothing was written: a click does what it says, the wheel still nothing.
+        let mut driver = editing();
+        driver.point_at(20.0, 480.0);
+        driver.wheel(-1.0);
+        assert!(driver.app.is_editing());
+        driver.right_click(20.0, 480.0);
+        assert!(!driver.app.is_editing());
+        assert_eq!(seen_from_close(&driver), Some(5));
+    });
+}
+
+#[test]
+fn only_a_question_that_was_seen_has_an_answer() {
+    with_globals(|| {
+        let mut driver = editing();
+        driver.write("precious");
+        let quit = |driver: &mut Driver| {
+            let _ = driver.app.update(Message::LeaveDraft);
+        };
+        // A double click on the button.
+        quit(&mut driver);
+        quit(&mut driver);
+        assert!(driver.app.is_editing());
+        let long_ago = super::close_up::DOUBLE_CLICK;
+        let draft = driver.app.close_up.as_mut().unwrap().draft.as_mut();
+        draft.unwrap().asked = iced::time::Instant::now().checked_sub(long_ago);
+        // Something else took the place of the question.
+        let _ = driver.app.update(Message::Saved(Ok("~/a.txt".into())));
+        quit(&mut driver);
         assert_eq!(words(&driver.app), t("edit_leaves"));
         assert!(driver.app.is_editing());
+        let draft = driver.app.close_up.as_mut().unwrap().draft.as_mut();
+        draft.unwrap().asked = iced::time::Instant::now().checked_sub(long_ago);
+        quit(&mut driver);
+        assert!(!driver.app.is_editing());
+
+        // A move in the text takes the question away, and a key held down is not
+        // two keys.
+        let mut driver = editing();
+        driver.write("precious");
+        driver.named(Named::Escape, Code::Escape);
+        driver.named(Named::ArrowRight, Code::ArrowRight);
+        assert_eq!(words(&driver.app), t("hint_edit"));
+        driver.named(Named::Escape, Code::Escape);
+        let held = keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            modified_key: Key::Named(Named::Escape),
+            physical_key: Physical::Code(Code::Escape),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: None,
+            repeat: true,
+        };
+        let _ = driver.app.update(Message::Key(held));
+        assert!(driver.app.is_editing());
+    });
+}
+
+/// The daemon made a card of this text.
+fn made(text: &str) -> Message {
+    let status = Status {
+        on_clipboard: Some(id(99)),
+        ..Status::default()
+    };
+    Message::Answered(Request::Make(text.into()), Ok(current(status)))
+}
+
+fn keep(driver: &mut Driver) -> String {
+    driver.press(Key::Named(Named::Enter), Code::Enter, Modifiers::COMMAND);
+    written(driver).to_string()
+}
+
+#[test]
+fn what_is_written_while_a_card_is_made_stays() {
+    with_globals(|| {
+        let mut driver = editing();
+        driver.write("a");
+        let first = keep(&mut driver);
+        driver.write("bc");
+        let _ = driver.app.update(made(&first));
+        assert!(written(&driver).starts_with("abcfn main"));
+        assert_eq!(words(&driver.app), t("made_card_before"));
+        assert_eq!(raised(&driver), 6, "the card of the text is still there");
+        // It is still asked for before it goes.
+        driver.named(Named::Escape, Code::Escape);
+        assert!(driver.app.is_editing());
+        let second = keep(&mut driver);
+        let _ = driver.app.update(made(&second));
+        assert!(!driver.app.is_editing());
+
+        // The hand was to close after it: the rest becomes a card first.
+        let mut driver = editing();
+        driver.write("a");
+        let _ = driver.app.update(Message::Leave);
+        let first = written(&driver).to_string();
+        driver.write("bc");
+        let _ = driver.app.update(made(&first));
+        assert!(!driver.app.is_leaving);
+        let second = written(&driver).to_string();
+        let _ = driver.app.update(made(&second));
+        assert!(driver.app.is_leaving);
+    });
+}
+
+/// The card was asked for, and the service is stopped.
+fn waiting_for_the_service() -> Driver {
+    let mut driver = editing();
+    driver.write("a");
+    let text = keep(&mut driver);
+    let stopped = Message::Answered(Request::Make(text), Err(Refusal::NotRunning));
+    let _ = driver.app.update(stopped);
+    assert_eq!(driver.app.turn, Some(Turn::On));
+    driver
+}
+
+#[test]
+fn a_text_that_is_dropped_while_the_service_starts_gets_no_card() {
+    with_globals(|| {
+        let mut driver = waiting_for_the_service();
+        assert!(driver.app.wanted.is_some());
+        driver.named(Named::Escape, Code::Escape);
+        driver.named(Named::Escape, Code::Escape);
+        assert!(!driver.app.is_editing());
+        assert_eq!(driver.app.wanted, None);
+    });
+}
+
+#[test]
+fn a_card_that_goes_while_it_is_edited_leaves_its_place() {
+    with_globals(|| {
+        let mut driver = editing();
+        driver.write("precious ");
+        let mut cards = demo::full_hand();
+        cards.remove(5);
+        let _ = driver.app.update(Message::Read(Ok(Some(cards))));
+        assert!(written(&driver).starts_with("precious "));
+        // The next card, which is pinned, does not show through.
+        let (leaves, chosen) = driver.app.leaves(history::now());
+        assert_eq!(leaves[chosen].pinned, None);
+        assert_eq!(leaves[chosen].long_note, t("refusal_no_card"));
+
+        driver.named(Named::Escape, Code::Escape);
+        driver.named(Named::Escape, Code::Escape);
+        assert_eq!((raised(&driver), seen_from_close(&driver)), (7, Some(7)));
+        let (leaves, chosen) = driver.app.leaves(history::now());
+        assert_eq!(leaves[chosen].pinned, Some(true));
+    });
+}
+
+#[test]
+fn a_picture_that_is_read_twice_keeps_its_place() {
+    with_globals(|| {
+        let mut driver = on_screen(app(demo::hand()));
+        driver.named(Named::ArrowUp, Code::ArrowUp);
+        read_whole(&mut driver);
+        let _ = driver.app.update(Message::Zoom(Move::ShowFull));
+        read_whole(&mut driver);
+        assert!(!driver.app.picture().unwrap().is_whole());
+    });
+}
+
+#[test]
+fn a_search_without_result_says_when_it_did_not_read_everything() {
+    with_globals(|| {
+        let search = |is_cut| {
+            let mut index = demo::index_of(&demo::hand());
+            let words = Words {
+                content: "un texte très long",
+                is_cut,
+                ..Words::default()
+            };
+            index.add(id(1), &words);
+            let mut driver = on_screen(with(app(demo::hand()), [Message::Indexed(Ok(index))]));
+            driver.write("introuvable");
+            let (leaves, _) = driver.app.leaves(history::now());
+            match &leaves[0].face {
+                Face::Ghost(Some(words)) => words.clone(),
+                face => panic!("{face:?}"),
+            }
+        };
+        assert!(search(false).starts_with("Aucune carte ne contient"));
+        assert!(search(true).contains("la fin des longs textes n’a pas été lue"));
     });
 }
 
@@ -1123,12 +1361,7 @@ fn the_editor_closes_only_once_the_new_card_is_there() {
             (&asked, Some(Turn::On))
         );
 
-        let made = Status {
-            on_clipboard: Some(id(99)),
-            ..Status::default()
-        };
-        let made = Message::Answered(Request::Make(text), Ok(current(made)));
-        let _ = driver.app.update(made);
+        let _ = driver.app.update(made(&text));
         assert!(!driver.app.is_editing());
         let mut cards = demo::full_hand();
         cards.insert(0, demo::text(99, "x"));
@@ -1145,8 +1378,8 @@ fn a_text_that_was_written_outlives_a_click_beside_the_hand() {
         driver.write("x");
         let _ = driver.app.update(Message::Leave);
         assert!(!driver.app.is_leaving, "its card comes first");
-        let made = Message::Answered(Request::Make(String::new()), Ok(Status::default()));
-        let _ = driver.app.update(made);
+        let text = written(&driver).to_string();
+        let _ = driver.app.update(made(&text));
         assert!(driver.app.is_leaving);
 
         // It cannot be kept: the hand stays, with the text.

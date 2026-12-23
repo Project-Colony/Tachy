@@ -1,12 +1,13 @@
 //! The words and the buttons around the hand, and those of Preferences.
 
+use super::fit::fit;
 use super::look::{Look, mix};
 use super::press::{Press, Status};
 use colony_ui::contrast_on;
 use colony_ui::fonts::{glyph_font, icon_font};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{Frame, LineCap, LineJoin, Path, Stroke};
-use iced::widget::{Text, column, container, row, scrollable, space, text};
+use iced::widget::{Row, Text, column, container, row, scrollable, space, text};
 use iced::{Border, Color, Element, Length, Padding, Point, Size, Theme, border};
 
 /// Words in the interface font.
@@ -354,44 +355,40 @@ pub fn sample<'a, Message: Clone + 'a>(
     })
 }
 
-/// A way to write a colour: its name, what it gives, and that it is the one of
-/// the card. All of it is the control.
+/// A way to write a colour: its name, if there is room for it, and the button that
+/// makes a card of it. The one of the card is no button, and `note` says that it is
+/// this one.
 pub fn notation<'a, Message: Clone + 'a>(
     look: &Look,
-    name: &str,
+    name: Option<&str>,
     code: &str,
     note: Option<&str>,
+    room: Size,
     message: Option<Message>,
-) -> Press<'a, Message> {
-    let look = *look;
+) -> Row<'a, Message> {
+    const NAME: f32 = 44.0;
+    const GAP: f32 = 8.0;
+    const SIDE: f32 = 12.0;
     let ink = look.on(look.ground);
-    let one_line = text::Wrapping::None;
-    let content = row![
-        words(&look, name, 11.0, ink.muted)
-            .wrapping(one_line)
-            .width(look.px(44.0)),
-        bold(&look, code, 13.0, ink.text)
-            .wrapping(one_line)
-            .width(Length::Fill),
-    ]
-    .push(note.map(|note| words(&look, note, 11.0, ink.muted).wrapping(one_line)))
-    .spacing(look.px(8.0))
-    .align_y(Vertical::Center);
-    Press::new(
-        container(content).clip(true),
-        move |frame: &mut Frame, status: Status| {
-            let strength = strength(status);
-            if strength > 0.0 {
-                fill_rounded(frame, 0.0, 6.0, mix(look.ground, look.accent, strength));
-            }
-            if status.focused {
-                draw_ring(frame, &look, 6.0);
-            }
-        },
-    )
-    .on_press_maybe(message)
-    .width(Length::Fill)
-    .height(look.px(28.0))
-    .align(Horizontal::Left, Vertical::Center)
-    .padding(Padding::from([0.0, look.px(10.0)]))
+    let small = |content| words(look, content, 11.0, ink.muted).wrapping(text::Wrapping::None);
+    let taken = 2.0 * SIDE + name.map_or(0.0, |_| NAME + GAP);
+    let width = (room.width - look.px(taken)).max(1.0);
+    let code = |font| fit(code, font, look.size(12.0), width, 1);
+    let shown: Element<'a, Message> = if message.is_some() {
+        outline(look, &code(look.typo.regular), message)
+            .height(room.height)
+            .into()
+    } else {
+        let code = bold(look, code(look.typo.bold), 12.0, ink.text);
+        container(code.wrapping(text::Wrapping::None))
+            .padding(Padding::from([0.0, look.px(SIDE)]))
+            .center_y(room.height)
+            .into()
+    };
+    Row::new()
+        .push(name.map(|name| small(name).width(look.px(NAME))))
+        .push(shown)
+        .push(note.map(small))
+        .spacing(look.px(GAP))
+        .align_y(Vertical::Center)
 }

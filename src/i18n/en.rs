@@ -162,12 +162,19 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_button", "Enter presses the button"),
     ("hint_close", "Escape closes"),
     ("hint_search_end", "Escape ends the search"),
-    ("hint_search", "Enter copies, Alt+digit takes a card"),
+    (
+        "hint_search",
+        "Alt+2 takes card 2, Up enlarges, /image filters",
+    ),
     ("hint_filters", "/image  /link  /file  /colour  /pinned"),
     ("hand_empty", "Copy something and its card appears here."),
     (
         "hand_nothing_found",
         "No card holds “{words}”. Escape shows them all.",
+    ),
+    (
+        "hand_nothing_found_in_starts",
+        "Nothing found for “{words}”, but the end of long texts was not read. Escape shows all.",
     ),
     (
         "hand_nothing_of_kind",
@@ -258,8 +265,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "This text is larger than {limit}: it can be read here, not edited.",
     ),
     ("made_card", "A new card was made. It is on the clipboard."),
+    (
+        "made_card_before",
+        "A card was made. What you wrote since is not in it yet.",
+    ),
     ("saved", "Saved: {path}"),
     ("save_failed", "The card is not saved: {reason}"),
+    ("unwritten_disk_full", "the disk is full."),
+    (
+        "unwritten_not_allowed",
+        "you are not allowed to write in its folder.",
+    ),
+    ("unwritten_read_only", "the disk is read-only."),
+    ("unwritten_no_folder", "its folder cannot be found."),
+    ("unwritten_other", "the system refused. Detail: {detail}"),
     ("save_files", "These files are on the disk already."),
     (
         "open_nothing",
@@ -678,7 +697,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_preferences", "Ctrl+,"),
     ("keys_preferences_do", "Open Preferences"),
     ("keys_escape", "Escape"),
-    ("keys_escape_do", "End the search, then close"),
+    (
+        "keys_escape_do",
+        "Put the enlarged card back, end the search, then close",
+    ),
     (
         "preferences_about_desc",
         "Clipboard history for text, pictures and files.",

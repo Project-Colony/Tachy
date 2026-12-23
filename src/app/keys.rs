@@ -6,6 +6,7 @@ use crate::ui::focus;
 use crate::ui::zoom::Move;
 use iced::keyboard::key::{Code, Named, Physical};
 use iced::keyboard::{Event, Key, Location, Modifiers};
+use iced::time::Duration;
 use iced::{Task, Vector};
 
 /// The row of digits by the place of its keys: on a French keyboard these write
@@ -291,14 +292,22 @@ impl App {
 
     /// The editor has the keys that write. These are what it leaves.
     fn edit_key(&mut self, event: Event) -> Task<Message> {
-        let Event::KeyPressed { key, modifiers, .. } = &event else {
+        let Event::KeyPressed {
+            key,
+            modifiers,
+            repeat,
+            ..
+        } = &event
+        else {
             return Task::none();
         };
         match key {
             Key::Named(Named::Tab) if !modifiers.command() && !modifiers.alt() => {
                 return focus::step(!modifiers.shift(), Message::Focused);
             }
-            Key::Named(Named::Escape) => self.leave_draft(),
+            // A key that is held down answers nothing.
+            Key::Named(Named::Escape) if *repeat => {}
+            Key::Named(Named::Escape) => return self.leave_draft(Duration::ZERO),
             Key::Named(Named::Enter) if modifiers.command() => return self.keep_draft(),
             // Every letter and digit writes here.
             _ => match deed(event, true, true) {

@@ -6,6 +6,7 @@ use crate::engine::StorageProblem;
 use crate::engine::control::{NotKept, Refusal};
 use crate::engine::history::{MOST_PINNED_BYTES, MOST_PINS};
 use crate::i18n::{Locale, locale, t, t_with};
+use std::io;
 
 /// Why something that was asked for is not done.
 pub fn refusal(refusal: &Refusal) -> String {
@@ -48,6 +49,19 @@ pub fn storage(problem: &StorageProblem) -> String {
         ),
         StorageProblem::Other(detail) => t_with("storage_other", &[("detail", detail)]),
     }
+}
+
+/// Why a file is not written. It goes on a sentence that says which one.
+pub fn unwritten(error: &io::Error) -> String {
+    use io::ErrorKind as Kind;
+    let key = match error.kind() {
+        Kind::StorageFull | Kind::QuotaExceeded => "unwritten_disk_full",
+        Kind::PermissionDenied => "unwritten_not_allowed",
+        Kind::ReadOnlyFilesystem => "unwritten_read_only",
+        Kind::NotFound | Kind::NotADirectory => "unwritten_no_folder",
+        _ => return t_with("unwritten_other", &[("detail", &error.to_string())]),
+    };
+    t(key).to_string()
 }
 
 /// Why `tachy daemon` stopped.
@@ -187,6 +201,25 @@ mod tests {
     use super::*;
     use crate::app::demo::with_globals;
     use crate::i18n::set_locale;
+
+    #[test]
+    fn a_file_that_is_not_written_has_a_reason_that_can_be_read() {
+        with_globals(|| {
+            let of_system = |code| unwritten(&io::Error::from_raw_os_error(code));
+            #[cfg(target_os = "linux")]
+            for (code, reason) in [
+                (28, "le disque est plein."),
+                (122, "le disque est plein."),
+                (13, "vous n’avez pas le droit d’écrire dans son dossier."),
+                (30, "le disque est en lecture seule."),
+                (2, "son dossier est introuvable."),
+                (20, "son dossier est introuvable."),
+            ] {
+                assert_eq!(of_system(code), reason, "{code}");
+            }
+            assert!(of_system(5).contains("os error 5"));
+        });
+    }
 
     #[test]
     fn ages_and_sizes_are_short_and_in_the_language_of_the_user() {

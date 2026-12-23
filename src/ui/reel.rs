@@ -8,7 +8,11 @@ use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget, mouse, renderer};
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
-use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, border, touch};
+use iced::{
+    Background, Color, Element, Event, Gradient, Length, Point, Radians, Rectangle, Renderer, Size,
+    Theme, border, gradient, touch,
+};
+use std::f32::consts::PI;
 
 /// What the lines are.
 pub trait Sheet {
@@ -179,6 +183,8 @@ impl<'a> Reel<'a> {
 
 /// The width of the bar, in the design.
 const BAR: f32 = 5.0;
+/// How high the last lines fade when more of them follow, in the design.
+const VEIL: f32 = 26.0;
 /// One step of a wheel, in the design.
 const NOTCH: f32 = 60.0;
 
@@ -361,6 +367,25 @@ impl<Message> Widget<Message, Theme, Renderer> for Reel<'_> {
                 y += height;
             }
         });
+        if state.top != self.last(area.size()) {
+            // A line that is cut looks like a mistake.
+            let ground = self.look.ground;
+            let height = self.look.px(VEIL).min(area.height);
+            let quad = Quad {
+                bounds: Rectangle {
+                    y: area.y + area.height - height,
+                    width,
+                    height,
+                    ..area
+                },
+                ..Quad::default()
+            };
+            let veil = gradient::Linear::new(Radians(PI))
+                .add_stop(0.0, Color { a: 0.0, ..ground })
+                .add_stop(0.9, ground);
+            let veil = Background::Gradient(Gradient::Linear(veil));
+            renderer.with_layer(clip, |renderer| renderer.fill_quad(quad, veil));
+        }
         if !self.scrolls(area.size()) {
             return;
         }

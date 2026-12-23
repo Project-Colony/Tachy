@@ -3,7 +3,7 @@
 use super::fit::{self, measure};
 use super::look::Look;
 use super::reel::Sheet;
-use crate::engine::recognise::is_shown;
+use crate::engine::recognise::{is_shown, with_plain_ends};
 use crate::engine::search::Query;
 use iced::advanced::Renderer as _;
 use iced::advanced::renderer::Quad;
@@ -26,6 +26,7 @@ pub struct Paper {
 
 impl Paper {
     pub fn new(content: &str) -> Self {
+        let content = with_plain_ends(content);
         let mut text = String::with_capacity(content.len());
         for sign in content.chars().filter(|sign| is_shown(*sign)) {
             match sign {
@@ -51,6 +52,11 @@ impl Paper {
             start = end + 1;
         }
         Self { text, lines }
+    }
+
+    /// How many lines the text has, not counting an end without anything after it.
+    pub fn count(&self) -> usize {
+        self.text.lines().count()
     }
 
     /// The first line that has one of the words, or the first line of all.
@@ -181,6 +187,7 @@ mod tests {
         let paper = Paper::new("one\r\n\n\ttwo\u{202e}\u{1b}[0m\n");
         assert_eq!(lines(&paper), ["one", "", "    two[0m", ""]);
         assert_eq!(lines(&Paper::new("")), [""]);
+        assert_eq!(lines(&Paper::new("10 %\r50 %")), ["10 %", "50 %"]);
     }
 
     #[test]

@@ -80,6 +80,11 @@ impl Deck {
         !self.query.words().is_empty() && matches!(self.texts, Texts::Unread)
     }
 
+    /// Whether the search did not look at the end of a long text.
+    pub fn has_unread_ends(&self) -> bool {
+        matches!(&self.texts, Texts::Here(index) if index.has_unread_ends())
+    }
+
     pub fn holds_files(&self, id: CardId) -> bool {
         let is_it = |card: &Card| card.id == id && matches!(card.face, Face::Files { .. });
         self.cards.iter().any(is_it)

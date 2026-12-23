@@ -173,7 +173,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_button", "Entrée active le bouton"),
     ("hint_close", "Échap ferme"),
     ("hint_search_end", "Échap finit la recherche"),
-    ("hint_search", "Entrée copie, Alt+chiffre prend une carte"),
+    (
+        "hint_search",
+        "Alt+2 prend la carte 2, Haut agrandit, /image filtre",
+    ),
     (
         "hint_filters",
         "/image  /lien  /fichier  /couleur  /épinglée",
@@ -182,6 +185,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "hand_nothing_found",
         "Aucune carte ne contient «\u{a0}{words}\u{a0}». Échap les montre toutes.",
+    ),
+    (
+        "hand_nothing_found_in_starts",
+        "Rien trouvé pour «\u{a0}{words}\u{a0}», mais la fin des longs textes n’a pas été lue. Échap montre tout.",
     ),
     (
         "hand_nothing_of_kind",
@@ -278,10 +285,25 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "made_card",
         "Une nouvelle carte est faite. Elle est dans le presse-papiers.",
     ),
+    (
+        "made_card_before",
+        "Une carte est faite. Ce que vous avez écrit depuis n’y est pas encore.",
+    ),
     ("saved", "Enregistré\u{a0}: {path}"),
     (
         "save_failed",
         "La carte n’est pas enregistrée\u{a0}: {reason}",
+    ),
+    ("unwritten_disk_full", "le disque est plein."),
+    (
+        "unwritten_not_allowed",
+        "vous n’avez pas le droit d’écrire dans son dossier.",
+    ),
+    ("unwritten_read_only", "le disque est en lecture seule."),
+    ("unwritten_no_folder", "son dossier est introuvable."),
+    (
+        "unwritten_other",
+        "le système l’a refusé. Détail\u{a0}: {detail}",
     ),
     ("save_files", "Ces fichiers sont déjà sur le disque."),
     (
@@ -710,7 +732,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_preferences", "Ctrl+,"),
     ("keys_preferences_do", "Ouvrir les préférences"),
     ("keys_escape", "Échap"),
-    ("keys_escape_do", "Finir la recherche, puis fermer"),
+    (
+        "keys_escape_do",
+        "Reposer la carte agrandie, finir la recherche, puis fermer",
+    ),
     (
         "preferences_about_desc",
         "Historique du presse-papiers, pour les textes, les images et les fichiers.",

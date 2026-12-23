@@ -10,6 +10,7 @@ use crate::engine::Card;
 use crate::engine::StorageProblem;
 use crate::engine::control::{NotKept, Refusal, Request, Status, TakenBack};
 use crate::engine::history::{self, Space};
+use crate::engine::search::Words;
 use crate::engine::service::State as Service;
 use crate::i18n::{Locale, set_locale};
 use crate::ui::zoom::Move;
@@ -255,6 +256,15 @@ fn pictures_of_the_states() {
         driver.write(" introuvable");
         driver.wait(0.5);
         save(&mut driver, "search-nothing");
+        let mut index = demo::index(&["un très long texte"]);
+        let words = Words {
+            is_cut: true,
+            ..Words::default()
+        };
+        index.add(demo::id(1), &words);
+        let _ = driver.app.update(Message::Indexed(Ok(index)));
+        driver.wait(0.5);
+        save(&mut driver, "search-nothing-in-starts");
     });
 }
 
@@ -406,7 +416,23 @@ fn pictures_of_the_editor() {
             on_clipboard: Some(demo::id(1)),
             ..Status::default()
         };
-        let request = Request::Make(String::new());
+        let text = driver.app.close_up.as_ref().unwrap().draft.as_ref();
+        let request = Request::Make(text.unwrap().text().to_string());
+        // More was written since.
+        driver.write("fin ");
+        let _ = driver
+            .app
+            .update(Message::Answered(request, Ok(made.clone())));
+        driver.wait(0.1);
+        save(&mut driver, "edit-made-before");
+        let mut cards = demo::full_hand();
+        cards.remove(5);
+        let _ = driver.app.update(Message::Read(Ok(Some(cards))));
+        let _ = driver.app.update(Message::DismissNotice);
+        driver.wait(0.3);
+        save(&mut driver, "edit-card-gone");
+        let text = driver.app.close_up.as_ref().unwrap().draft.as_ref();
+        let request = Request::Make(text.unwrap().text().to_string());
         let _ = driver.app.update(Message::Answered(request, Ok(made)));
         let content = demo::whole(&demo::hand()[0]);
         let _ = driver.app.go_to(0);

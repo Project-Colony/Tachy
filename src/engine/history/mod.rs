@@ -27,8 +27,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const CACHEDIR_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
 # Tachy keeps the clipboard history here. Backup programs skip this folder.\n";
 
-/// How much of each text the search looks at, in bytes.
+/// How much of each text the search looks at, in bytes, and how much more of the
+/// long ones in all, the last copied first.
 const SEARCHED: usize = 100_000;
+const SEARCHED_MORE: usize = 20_000_000;
 
 /// For the daemon to start a file.
 const STARTING: Duration = Duration::from_millis(500);
@@ -303,11 +305,13 @@ impl History {
     /// What the search looks at: the texts, the names of the files, the pages and
     /// the programs.
     ///
-    /// shortcut: the first 100 000 bytes of each text, a real index when people
-    /// keep thousands of cards.
+    /// shortcut: the end of a text is left out after 20 MB of long texts, a real
+    /// index when people keep more of them.
     pub fn index(&self) -> Result<Index> {
         let mut index = Index::default();
+        let mut more = SEARCHED_MORE;
         for card in self.cards()? {
+            let mut is_cut = false;
             let content = match &card.face {
                 Face::Picture { name, .. } => name.clone().unwrap_or_default(),
                 Face::Files { .. } => match self.content(card.id)? {
@@ -315,13 +319,20 @@ impl History {
                     _ => String::new(),
                 },
                 Face::Text { .. } | Face::Link { .. } | Face::Colour { .. } => {
-                    let start = self.find(|shelf| shelf.start(card.id, TEXT, SEARCHED))?;
-                    String::from_utf8_lossy(&start.unwrap_or_default()).into_owned()
+                    let most = SEARCHED + more;
+                    // One byte more says whether there is more.
+                    let start = self.find(|shelf| shelf.start(card.id, TEXT, most + 1))?;
+                    let mut start = start.unwrap_or_default();
+                    is_cut = start.len() > most;
+                    start.truncate(most);
+                    more -= start.len().saturating_sub(SEARCHED);
+                    String::from_utf8_lossy(&start).into_owned()
                 }
             };
             let page = card.page.unwrap_or_default();
             let words = Words {
                 content: &content,
+                is_cut,
                 title: page.title.as_deref().unwrap_or_default(),
                 address: page.address.as_deref().unwrap_or_default(),
                 source: card.source.as_ref().map_or("", |source| &source.name),

@@ -3,6 +3,7 @@
 use super::card::Face;
 use super::files::decoded;
 use super::notation;
+use std::borrow::Cow;
 
 /// Longer than any address or colour that someone would copy.
 const LONGEST: usize = 4096;
@@ -10,8 +11,9 @@ const LONGEST: usize = 4096;
 const START: usize = 2048;
 
 pub fn text(text: &str) -> Face {
+    let text = &*with_plain_ends(text);
     let word = text.trim();
-    if word.len() <= LONGEST && !word.contains(['\n', '\r']) {
+    if word.len() <= LONGEST && !word.contains('\n') {
         if let Some(link) = link(word) {
             return link;
         }
@@ -32,6 +34,24 @@ pub fn text(text: &str) -> Face {
         start: start.chars().filter(|sign| is_shown(*sign)).collect(),
         lines: text.trim_end().lines().count(),
         cut: start.len() < shown.len(),
+    }
+}
+
+/// Whether a line ends there. The progress of a program is written with "\r" alone,
+/// and some editors have signs of their own.
+pub fn is_line_end(sign: char) -> bool {
+    matches!(
+        sign,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// The text with "\n" at the end of each line, to be shown.
+pub fn with_plain_ends(text: &str) -> Cow<'_, str> {
+    if text.contains(|sign| sign != '\n' && is_line_end(sign)) {
+        text.replace("\r\n", "\n").replace(is_line_end, "\n").into()
+    } else {
+        text.into()
     }
 }
 
@@ -105,6 +125,18 @@ mod tests {
             Face::Colour { rgba, .. } => Some(rgba),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_line_ends_in_every_way() {
+        let shown = |content| match text(content) {
+            Face::Text { start, lines, .. } => (start, lines),
+            face => panic!("{face:?}"),
+        };
+        let progress = "10 %\r50 %\rdone\r\n";
+        assert_eq!(shown(progress), ("10 %\n50 %\ndone".to_string(), 3));
+        assert_eq!(shown("a\u{2028}b\u{85}c"), ("a\nb\nc".to_string(), 3));
+        assert_eq!(shown("a\r\n\r\nb"), ("a\n\nb".to_string(), 3));
     }
 
     #[test]

@@ -25,7 +25,7 @@ impl Change {
             return None;
         }
         let changed = match self {
-            Self::OneLine => one_line(text),
+            Self::OneLine => one_line(text)?,
             Self::Trimmed => text.trim().to_string(),
             Self::Untracked => untracked(text)?,
             Self::Quoted => quoted(text),
@@ -35,9 +35,14 @@ impl Change {
 }
 
 /// The ends of the lines become one space, and the spaces inside a line stay.
-fn one_line(text: &str) -> String {
-    let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-    lines.collect::<Vec<_>>().join(" ")
+/// `None` for a text that has one line already.
+fn one_line(text: &str) -> Option<String> {
+    if !text.trim().contains(recognise::is_line_end) {
+        return None;
+    }
+    let lines = text.split(recognise::is_line_end).map(str::trim);
+    let lines: Vec<&str> = lines.filter(|line| !line.is_empty()).collect();
+    Some(lines.join(" "))
 }
 
 /// Parameters that only say where a reader comes from, on any site.
@@ -91,7 +96,7 @@ const TRACKERS_OF_SITES: [(&str, &[&str]); 7] = [
     ),
 ];
 
-/// `None` for what is no link. Everything that stays is as it was, letter for
+/// `None` for what is no link, and for one that nothing follows. Everything that stays is as it was, letter for
 /// letter.
 fn untracked(text: &str) -> Option<String> {
     let link = text.trim();
@@ -115,10 +120,10 @@ fn untracked(text: &str) -> Option<String> {
 
     let (link, anchor) = link.split_at(link.find('#').unwrap_or(link.len()));
     let (page, parameters) = link.split_once('?')?;
-    let kept: Vec<&str> = parameters
-        .split('&')
-        .filter(|parameter| !is_tracker(parameter))
-        .collect();
+    let (trackers, kept): (Vec<&str>, Vec<&str>) = parameters.split('&').partition(is_tracker);
+    if trackers.is_empty() {
+        return None;
+    }
     let mark = if kept.is_empty() { "" } else { "?" };
     Some(format!("{page}{mark}{}{anchor}", kept.join("&")))
 }
@@ -146,6 +151,10 @@ mod tests {
         );
         assert_eq!(one_line("a line  as it is"), None);
         assert_eq!(one_line(" \n "), None, "nothing would be left");
+        assert_eq!(one_line("  one line \n"), None, "that is the other change");
+        for text in ["a\rb", "a\n\rb", "a \u{2028}b", "a\u{85}b", "a\r\r\nb\r"] {
+            assert_eq!(one_line(text).as_deref(), Some("a b"), "{text:?}");
+        }
         assert_eq!(Change::Trimmed.of("\n\t a b \n").as_deref(), Some("a b"));
         assert_eq!(Change::Trimmed.of("a b"), None);
     }
@@ -183,6 +192,8 @@ mod tests {
         }
         for link in [
             "https://example.org/a?id=4&s=20&t=3&si=1",
+            "https://example.org/?a=b\n",
+            " https://example.org/?",
             "https://notyoutube.com/?si=1",
             "https://example.org/a#?utm_source=x",
             "https://example.org/",

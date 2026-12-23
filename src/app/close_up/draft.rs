@@ -1,7 +1,8 @@
 //! A text that the user changes. The editor of iced has no way back, so each step
 //! is kept here.
 
-use iced::widget::text_editor::{Action, Content, Cursor, Edit, Position};
+use iced::time::Instant;
+use iced::widget::text_editor::{Action, Content, Cursor, Edit, Line, LineEnding, Position};
 use std::sync::Arc;
 
 /// The steps that are kept, in number and in bytes.
@@ -81,8 +82,11 @@ pub struct Draft {
     undone: Vec<Step>,
     /// The next letter starts a step of its own.
     is_apart: bool,
-    /// The user was asked once whether the changes go.
-    pub asks: bool,
+    /// When the user was asked whether the changes go. The next change takes the
+    /// question back.
+    pub asked: Option<Instant>,
+    /// A card of it was asked for.
+    pub is_sent: bool,
 }
 
 impl Draft {
@@ -95,7 +99,8 @@ impl Draft {
             done: Vec::new(),
             undone: Vec::new(),
             is_apart: true,
-            asks: false,
+            asked: None,
+            is_sent: false,
         }
     }
 
@@ -110,6 +115,11 @@ impl Draft {
     pub fn is_changed(&self) -> bool {
         // The editor can end the lines in its own way.
         !self.done.is_empty() && self.text != *self.original
+    }
+
+    /// This much of it has a card now. What was written since has none.
+    pub fn keeps(&mut self, text: &str) {
+        self.original = text.into();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -130,13 +140,15 @@ impl Draft {
         let is_large = matches!(action, Action::Edit(Edit::Paste(_) | Edit::Enter));
         let is_scroll = matches!(action, Action::Scroll { .. });
         self.content.perform(action);
+        if !is_scroll {
+            self.asked = None;
+        }
         if !is_edit {
             self.is_apart |= !is_scroll;
             return;
         }
-        self.asks = false;
         let text = self.content.text();
-        let caret = place_of(&text, self.content.cursor().position);
+        let caret = place_of(&self.content, self.content.cursor().position);
         let Some(step) = Step::between(&self.text, &text, caret) else {
             return;
         };
@@ -185,9 +197,12 @@ impl Draft {
     /// Puts `new` in the place of `length` bytes at `at`, through the editor, which
     /// stays where it is in the text.
     fn replace(&mut self, at: usize, length: usize, new: &str) {
-        self.asks = false;
+        self.asked = None;
         self.is_apart = true;
-        let (start, end) = (self.position(at), self.position(at + length));
+        let (start, end) = (
+            position(&self.content, at),
+            position(&self.content, at + length),
+        );
         let mut expected = String::with_capacity(self.text.len() - length + new.len());
         expected.push_str(&self.text[..at]);
         expected.push_str(new);
@@ -209,30 +224,47 @@ impl Draft {
             // It ends its lines in another way than it did here.
             self.content = Content::with_text(&expected);
             self.text = expected;
-            let position = self.position(at + new.len());
+            let position = position(&self.content, at + new.len());
             self.content.move_to(Cursor {
                 position,
                 selection: None,
             });
         }
     }
-
-    fn position(&self, at: usize) -> Position {
-        let before = &self.text[..at];
-        Position {
-            line: before.matches('\n').count(),
-            column: at - before.rfind('\n').map_or(0, |end| end + 1),
-        }
-    }
 }
 
-fn place_of(text: &str, position: Position) -> usize {
-    let line = position.line.checked_sub(1).map_or(Some(0), |before| {
-        let mut ends = text.match_indices('\n').map(|(end, _)| end + 1);
-        ends.nth(before)
-    });
-    let place = line.map_or(text.len(), |start| start + position.column);
-    text.floor_char_boundary(place)
+/// The bytes of a line in the text. Only the editor knows where its lines end: at
+/// a lone "\r" too, and not everywhere when a text was pasted.
+fn length(line: &Line<'_>) -> usize {
+    let end = match line.ending {
+        // As the editor writes it between two lines.
+        LineEnding::None => LineEnding::default(),
+        end => end,
+    };
+    line.text.len() + end.as_str().len()
+}
+
+fn position(content: &Content, at: usize) -> Position {
+    let mut start = 0;
+    let mut place = Position { line: 0, column: 0 };
+    for (number, line) in content.lines().enumerate() {
+        place = Position {
+            line: number,
+            // Not between the two signs that end a line.
+            column: (at - start).min(line.text.len()),
+        };
+        let next = start + length(&line);
+        if at < next {
+            break;
+        }
+        start = next;
+    }
+    place
+}
+
+fn place_of(content: &Content, position: Position) -> usize {
+    let before = content.lines().take(position.line);
+    before.map(|line| length(&line)).sum::<usize>() + position.column
 }
 
 #[cfg(test)]
@@ -317,11 +349,20 @@ mod tests {
                 seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
                 (seed >> 16) % below
             };
-            for original in ["", "é🦊\nligne\n", "a\r\nb\r\n\r\nfin", "e\u{301}\n\n"] {
+            for original in [
+                "",
+                "é🦊\nligne\n",
+                "a\r\nb\r\n\r\nfin",
+                "e\u{301}\n\n",
+                "10 %\r50 %\rété\r",
+                "ab\n\rcd\n\r\n\r",
+                "a\r\rb\r\n\rc\n\n\r\r\n",
+            ] {
                 let mut draft = draft(original);
                 let start = draft.text().to_string();
-                for _ in 0..200 {
-                    let action = match any(12) {
+                assert_eq!(start, original);
+                for _ in 0..400 {
+                    let action = match any(14) {
                         0 => Action::Edit(Edit::Enter),
                         1 | 2 => Action::Edit(Edit::Backspace),
                         3 => Action::Edit(Edit::Delete),
@@ -330,6 +371,11 @@ mod tests {
                         6 => Action::Move(Motion::Up),
                         7 => Action::Select(Motion::WordRight),
                         8 => Action::Select(Motion::Down),
+                        9 => Action::Move(Motion::DocumentEnd),
+                        10 => {
+                            let ends = ["\r", "é\r\n", "\n\rx", "a\rb\n\r\r"];
+                            Action::Edit(Edit::Paste(Arc::new(ends[any(4) as usize].into())))
+                        }
                         _ => Action::Edit(Edit::Insert(['a', 'é', ' ', '🦊'][any(4) as usize])),
                     };
                     draft.perform(action);
@@ -345,6 +391,22 @@ mod tests {
                     draft.redo();
                 }
                 assert_eq!(draft.text(), end, "{original:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_step_back_after_a_lone_carriage_return() {
+        with_globals(|| {
+            for text in ["a\rb", "ab\n\rcd", "é\rété\r", "a\r\nb"] {
+                let mut draft = draft(text);
+                draft.perform(Action::Move(Motion::DocumentEnd));
+                write(&mut draft, "e");
+                assert_eq!(draft.text(), format!("{text}e"));
+                draft.undo();
+                assert_eq!(draft.text(), text);
+                draft.redo();
+                assert_eq!(draft.text(), format!("{text}e"));
             }
         });
     }
