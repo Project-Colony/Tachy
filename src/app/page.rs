@@ -6,8 +6,10 @@ use crate::engine::history::{self, Space};
 use crate::engine::{Card, Settings};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Language};
+use crate::screens;
 use colony_ui::preferences::Change;
 use iced::Task;
+use iced::widget::operation::{self, RelativeOffset};
 use std::collections::HashSet;
 
 /// The place of a category in the list.
@@ -79,6 +81,7 @@ impl App {
                 self.page.category = category;
                 self.page.lowered = None;
                 self.page.clears = false;
+                return operation::snap_to(screens::PAGE, RelativeOffset::START);
             }
             Edit::Section(key) => {
                 if !self.page.expanded.remove(key) {

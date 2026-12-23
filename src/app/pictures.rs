@@ -3,7 +3,7 @@
 //!
 //! `TACHY_PICTURES=/some/folder cargo test pictures`
 
-use super::demo::{self, app, opening, with, with_globals};
+use super::demo::{self, OVERLAY, app, opening, with, with_globals};
 use super::driver::Driver;
 use super::{App, Edit, HISTORY, Message, PRIVACY, SHORTCUTS, Surface};
 use crate::engine::StorageProblem;
@@ -23,8 +23,10 @@ const HEIGHT: f32 = 560.0;
 
 /// Draws a screen, and saves it when the pictures were asked for.
 fn save(driver: &mut Driver, name: &str) -> Vec<u8> {
-    let (size, pixels) = driver.picture(1.5);
-    if let Some(folder) = std::env::var_os("TACHY_PICTURES") {
+    let folder = std::env::var_os("TACHY_PICTURES");
+    // As large as the picture of the design when someone looks at it.
+    let (size, pixels) = driver.picture(if folder.is_some() { 1.5 } else { 1.0 });
+    if let Some(folder) = folder {
         let path = PathBuf::from(folder).join(format!("{name}.png"));
         image::save_buffer(
             path,
@@ -63,7 +65,7 @@ fn refused(app: App, refusal: Refusal) -> App {
 /// Before the first copy, with a service in this state.
 fn new_user(service: Service) -> App {
     with(
-        opening(Surface::Overlay),
+        opening(OVERLAY),
         [
             Message::Read(Ok(None)),
             Message::Service(Ok(service)),
@@ -148,7 +150,11 @@ fn pictures_of_the_pointer_and_the_keyboard() {
         driver.wait(0.6);
         driver.tab();
         seen.push(save(&mut driver, "focus-name"));
-        driver.write("foret");
+
+        let texts = ["", "cargo", "capture", "colony", "couleur", "xion"];
+        let searched = [Message::Indexed(Ok(demo::index(&texts)))];
+        let mut driver = Driver::new(with(design(), searched), WIDTH, HEIGHT);
+        driver.write("c");
         driver.wait(0.4);
         seen.push(save(&mut driver, "search"));
 
@@ -179,7 +185,7 @@ fn pictures_of_the_movement() {
 #[test]
 fn pictures_of_the_states() {
     with_globals(|| {
-        shot(opening(Surface::Overlay), "loading");
+        shot(opening(OVERLAY), "loading");
         shot(new_user(Service::Missing), "first-run");
         shot(
             with(new_user(Service::Missing), [Message::Start]),
@@ -201,7 +207,7 @@ fn pictures_of_the_states() {
         );
         shot(app(Vec::new()), "empty");
         let failed = Message::Read(Err(StorageProblem::TooRecent));
-        shot(with(opening(Surface::Overlay), [failed]), "error-history");
+        shot(with(opening(OVERLAY), [failed]), "error-history");
 
         shot(refused(design(), Refusal::NotRunning), "stopped");
         let paused = Status {

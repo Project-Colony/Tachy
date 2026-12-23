@@ -11,7 +11,6 @@ use crate::preferences::Language;
 use crate::ui::Look;
 use crate::ui::controls::{choice, outline, pill, sample, scroll, tick, words};
 use crate::ui::look::Ink;
-use crate::ui::plan::MARGIN;
 use crate::ui::reach::Reach;
 use crate::{NAME, wording};
 use colony_ui::Typography;
@@ -41,12 +40,15 @@ const KEYS: [(&str, &str); 14] = [
     ("keys_escape", "keys_escape_do"),
 ];
 
+/// A setting and its control stay close to each other on a wide screen.
+const WIDEST: f32 = 960.0;
+
 const HOURS: [u32; 4] = [1, 24, 7 * 24, 30 * 24];
 const ITEMS: [u32; 5] = [50, 100, 200, 500, 1000];
 const ITEM_MEGABYTES: [u32; 4] = [5, 20, 50, 100];
 const TOTAL_MEGABYTES: [u32; 4] = [100, 200, 500, 1000];
 
-pub fn view(app: &App, width: f32) -> Element<'_, Message> {
+pub fn view(app: &App, width: f32, margin: f32) -> Element<'_, Message> {
     // The page has the sizes of the kit, whatever the screen.
     let look = Look::current(0.0);
     let typo = Typography {
@@ -92,6 +94,7 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
     let content =
         container(Reach::new(content, &look)).padding(Padding::ZERO.right(14.0).bottom(24.0));
     let content = scroll(&look, content).id(PAGE).height(Length::Fill);
+    let content = container(container(content).max_width(look.px(WIDEST))).width(Length::Fill);
     let head = widgets::preferences_header(&typo, Message::TogglePreferences);
     let body: Element<'_, Message> = if width < 640.0 * look.typo.scale {
         let categories = labels.iter().enumerate().map(|(index, label)| {
@@ -106,7 +109,7 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
     };
     column![Reach::new(head, &look), body]
         .spacing(14)
-        .padding(Padding::from([0.0, look.px(MARGIN).min(width * 0.05)]))
+        .padding(Padding::from([0.0, margin]))
         .into()
 }
 

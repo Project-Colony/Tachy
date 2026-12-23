@@ -50,7 +50,8 @@ pub struct Driver {
     clock: Instant,
 }
 
-/// The screen of the design behind the hand, so that both can be compared.
+/// The hand where the desktop puts it, with the screen of the design behind it,
+/// so that both can be compared.
 fn screen(app: &App, size: Size) -> Element<'_, Message> {
     if app.surface == Surface::Window {
         return app.view();
@@ -80,15 +81,20 @@ fn screen(app: &App, size: Size) -> Element<'_, Message> {
             screen.push(part((left + 26.0) * wide, y, length * wide, 8.0, 4.0, line));
         }
     }
+    let band = container(app.view()).height(app.height() as f32);
     stack(screen)
-        .push(app.view())
+        .push(container(band).align_bottom(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
 }
 
 impl Driver {
-    pub fn new(app: App, width: f32, height: f32) -> Self {
+    pub fn new(mut app: App, width: f32, height: f32) -> Self {
+        if app.surface != Surface::Window {
+            app.surface = Surface::Overlay(Size::new(width, height));
+            app.height = app.needed_height();
+        }
         let mut driver = Self {
             app,
             size: Size::new(width, height),
@@ -138,7 +144,6 @@ impl Driver {
         for _ in 0..=frames {
             let frame = window::Event::RedrawRequested(self.clock);
             self.act(&[Event::Window(frame)]);
-            let _ = self.app.update(Message::Frame(self.clock));
             self.clock += Duration::from_millis(16);
         }
     }

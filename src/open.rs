@@ -5,7 +5,14 @@ use crate::desktop::alone::{self, Claim};
 use crate::engine::Places;
 use crate::i18n::t;
 use crate::{NAME, background, cli, logging};
+#[cfg(target_os = "linux")]
+use crate::{
+    desktop::backdrop::{Backdrop, Veil},
+    desktop::{notification, overlay},
+    engine::{clipboard, paste::Target},
+};
 use iced::{Size, Task};
+use std::cell::RefCell;
 use std::error::Error;
 use std::process::ExitCode;
 use std::sync::PoisonError;
@@ -29,27 +36,21 @@ pub fn hand() -> ExitCode {
     logging::init(logging::Log::Window);
     tracing::info!("{}", cli::VERSION_LINE);
 
-    let around = Around::look();
+    let (around, beside) = Around::look();
     let ending = SharedEnding::default();
-    let setup = Setup {
+    let (app, tasks) = App::boot(Setup {
         places,
         surface: around.surface(),
         can_paste: around.can_paste(),
         ending: ending.clone(),
-    };
+    });
+    let height = app.height();
+    let tasks = Task::batch([tasks, close_when_asked(place), beside]);
     // iced asks for the first state through a function that it could call again.
-    let first = std::cell::RefCell::new(Some((setup, place)));
-    let boot = move || {
-        let (setup, place) = first.take().expect("the hand opens once");
-        let (app, tasks) = App::boot(setup);
-        (app, Task::batch([tasks, close_when_asked(place)]))
-    };
+    let first = RefCell::new(Some((app, tasks)));
+    let boot = move || first.take().expect("the hand opens once");
 
-    let shown = match around.surface() {
-        #[cfg(target_os = "linux")]
-        Surface::Overlay => crate::desktop::overlay::run(boot).map_err(Into::into),
-        _ => window(boot),
-    };
+    let shown = around.show(boot, height);
     if let Err(error) = shown {
         tracing::error!("cannot open the hand: {error}");
         return ExitCode::FAILURE;
@@ -78,7 +79,7 @@ fn close_when_asked(place: Option<alone::Place>) -> Task<Message> {
     })
     .map(|()| {
         HEARD.store(true, Ordering::Relaxed);
-        Message::CloseAsked
+        Message::Leave
     })
 }
 
@@ -111,24 +112,34 @@ fn window(boot: impl Fn() -> (App, Task<Message>) + 'static) -> Result<(), Box<d
 /// What the hand found when it opened.
 #[cfg(target_os = "linux")]
 struct Around {
+    backdrop: Option<Veil>,
     surface: Surface,
     /// The window that had the keyboard.
-    target: Option<crate::engine::paste::Target>,
+    target: Option<Target>,
 }
 
 #[cfg(target_os = "linux")]
 impl Around {
-    fn look() -> Self {
-        let surface = if crate::desktop::overlay::is_offered() {
-            Surface::Overlay
-        } else {
-            Surface::Window
+    /// With what ends when the user clicks beside the hand.
+    fn look() -> (Self, Task<Message>) {
+        let Some(backdrop) = Backdrop::open() else {
+            let around = Self {
+                backdrop: None,
+                surface: Surface::Window,
+                // An ordinary window takes the keyboard from the one below.
+                target: None,
+            };
+            return (around, Task::none());
         };
-        Self {
-            surface,
-            // An ordinary window takes the keyboard from the one below.
-            target: crate::engine::paste::Target::now().filter(|_| surface == Surface::Overlay),
-        }
+        let clicks = backdrop.clicks;
+        let beside =
+            background::run(move || clicks.recv().ok()).and_then(|()| Task::done(Message::Leave));
+        let around = Self {
+            backdrop: Some(backdrop.veil),
+            surface: Surface::Overlay(backdrop.screen),
+            target: Target::now(),
+        };
+        (around, beside)
     }
 
     fn surface(&self) -> Surface {
@@ -139,10 +150,19 @@ impl Around {
         self.target.is_some()
     }
 
-    fn finish(self, ending: Ending) {
-        use crate::desktop::notification;
-        use crate::engine::clipboard;
+    fn show(
+        &self,
+        boot: impl Fn() -> (App, Task<Message>) + 'static,
+        height: u32,
+    ) -> Result<(), Box<dyn Error>> {
+        match self.surface {
+            Surface::Overlay(_) => Ok(overlay::run(boot, height)?),
+            Surface::Window => window(boot),
+        }
+    }
 
+    fn finish(self, ending: Ending) {
+        drop(self.backdrop);
         if let (Some(face), Some(target)) = (ending.paste, self.target)
             && let Err(error) = target.paste(&face)
         {
@@ -164,8 +184,8 @@ struct Around;
 
 #[cfg(not(target_os = "linux"))]
 impl Around {
-    fn look() -> Self {
-        Self
+    fn look() -> (Self, Task<Message>) {
+        (Self, Task::none())
     }
 
     fn surface(&self) -> Surface {
@@ -174,6 +194,14 @@ impl Around {
 
     fn can_paste(&self) -> bool {
         false
+    }
+
+    fn show(
+        &self,
+        boot: impl Fn() -> (App, Task<Message>) + 'static,
+        _height: u32,
+    ) -> Result<(), Box<dyn Error>> {
+        window(boot)
     }
 
     /// Windows and macOS keep what was copied, and nothing is pasted there.

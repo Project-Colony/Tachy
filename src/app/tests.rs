@@ -1,9 +1,9 @@
 //! What the hand does with the keyboard, the pointer and the answers of the
 //! daemon. The tasks go to a daemon of the test, or nowhere.
 
-use super::demo::{self, app, id, opening, with, with_globals};
+use super::demo::{self, OVERLAY, app, id, opening, with, with_globals};
 use super::driver::Driver;
-use super::{App, Edit, HISTORY, Message, Surface, Tone};
+use super::{App, Edit, HISTORY, Message, Tone};
 use crate::engine::StorageProblem;
 use crate::engine::control::{NotKept, Refusal, Request, Status};
 use crate::engine::service::State as Service;
@@ -43,7 +43,7 @@ fn the_hand_opens_on_the_card_before_the_one_a_paste_gives() {
             Message::Read(Ok(Some(demo::hand()))),
             Message::Heard(Ok(Status::default())),
         ];
-        assert_eq!(with(opening(Surface::Overlay), emptied).chosen(), 0);
+        assert_eq!(with(opening(OVERLAY), emptied).chosen(), 0);
 
         // In the other order, and once the user has moved.
         let status = Status {
@@ -54,7 +54,7 @@ fn the_hand_opens_on_the_card_before_the_one_a_paste_gives() {
             Message::Heard(Ok(status.clone())),
             Message::Read(Ok(Some(demo::hand()))),
         ];
-        let mut driver = on_screen(with(opening(Surface::Overlay), late));
+        let mut driver = on_screen(with(opening(OVERLAY), late));
         assert_eq!(raised(&driver), 2);
         driver.named(Named::ArrowRight, Code::ArrowRight);
         let _ = driver.app.update(Message::Heard(Ok(status)));
@@ -149,7 +149,7 @@ fn a_pinned_card_is_deleted_the_second_time_only() {
 }
 
 #[test]
-fn a_click_takes_a_card_and_one_beside_the_hand_closes_it() {
+fn a_click_takes_a_card() {
     with_globals(|| {
         set_reduced_motion(true);
         let mut driver = on_screen(app(demo::hand()));
@@ -158,10 +158,6 @@ fn a_click_takes_a_card_and_one_beside_the_hand_closes_it() {
         assert!(!driver.app.is_leaving, "it waits for the daemon");
         let taken = Message::Answered(Request::Take(id(3)), Ok(Status::default()));
         let _ = driver.app.update(taken);
-        assert!(driver.app.is_leaving);
-
-        let mut driver = on_screen(app(demo::hand()));
-        driver.click(620.0, 60.0);
         assert!(driver.app.is_leaving);
     });
 }
@@ -225,6 +221,30 @@ fn the_line_says_what_is_wrong_and_nothing_of_an_empty_copy() {
 }
 
 #[test]
+fn cards_that_cannot_be_read_can_be_asked_for_again() {
+    with_globals(|| {
+        let broken = || {
+            [
+                Message::Read(Err(StorageProblem::ReadOnly)),
+                Message::Heard(Err(Refusal::NotRunning)),
+            ]
+        };
+        let mut driver = on_screen(with(opening(OVERLAY), broken()));
+        assert!(!driver.app.shows_steps(), "there may be cards");
+        assert_eq!(words(&driver.app), t("state_unread"));
+        assert!(driver.app.state_line().action.is_some());
+        driver.named(Named::Enter, Code::Enter);
+        assert_eq!(driver.app.reading, super::Reading::Coming);
+        let app = with(driver.app, [Message::Read(Ok(Some(demo::hand())))]);
+        assert_eq!(app.deck.found().len(), 5);
+
+        // No card stays under the sentence, where a key could still reach it.
+        let app = with(app, broken());
+        assert!(app.deck.chosen_card().is_none());
+    });
+}
+
+#[test]
 fn the_first_steps_leave_when_the_first_copy_comes() {
     with_globals(|| {
         let new = [
@@ -232,7 +252,7 @@ fn the_first_steps_leave_when_the_first_copy_comes() {
             Message::Service(Ok(Service::Missing)),
             Message::Heard(Err(Refusal::NotRunning)),
         ];
-        let app = with(opening(Surface::Overlay), new);
+        let app = with(opening(OVERLAY), new);
         assert!(app.shows_steps());
         let app = with(app, [Message::Start]);
         assert!(app.is_starting);
@@ -257,7 +277,7 @@ fn a_line_copied_here_outlives_the_hand_without_a_daemon() {
     with_globals(|| {
         let copy = || Message::Copy("a line".into());
         let alone = with(
-            opening(Surface::Overlay),
+            opening(OVERLAY),
             [
                 Message::Heard(Err(Refusal::NotRunning)),
                 copy(),
@@ -311,6 +331,23 @@ fn everything_can_be_reached_and_is_in_the_window_at_every_size() {
                 }
             }
         }
+    });
+}
+
+#[test]
+fn the_band_asks_for_the_height_it_needs() {
+    with_globals(|| {
+        let mut driver = on_screen(app(demo::hand()));
+        let hand = driver.app.height();
+        assert_eq!(hand, 315, "the band of the design, and its edge");
+        let _ = driver.app.update(Message::TogglePreferences);
+        assert_eq!(driver.app.height(), 520, "a part of the screen still shows");
+        let _ = driver.app.update(Message::TogglePreferences);
+        assert_eq!(driver.app.height(), hand);
+
+        // A low screen has no room for all of it.
+        let low = Driver::new(app(demo::hand()), 1160.0, 260.0);
+        assert_eq!(low.app.height(), 260);
     });
 }
 

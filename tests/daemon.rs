@@ -1,9 +1,10 @@
-//! The real `tachy daemon`, in a process of its own, on a small Wayland desktop
-//! that belongs to the test.
+//! The real `tachy daemon` and the real hand, in processes of their own, on a
+//! small Wayland desktop that belongs to the test.
 #![cfg(target_os = "linux")]
 
 mod desktop;
 
+use desktop::screen::{self, Picture};
 use desktop::{Copy, DISPLAY, Desktop, Hyprland, INSTANCE, Protocol, Reply};
 use std::fs;
 use std::io::{Read, Write};
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 use tachy::engine::control::{self, NotKept, Refusal, Request, Status};
 use tachy::engine::{Card, CardId, Content, Face, History, Places};
 use tempfile::TempDir;
+use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::Anchor;
 
 const SECRET: &str = "x-kde-passwordManagerHint";
 const TEXT: &str = "text/plain;charset=utf-8";
@@ -998,4 +1000,135 @@ fn a_lock_clears_the_history_if_the_user_wants_it() {
     until("the end of the bus is seen", || {
         world.ask(Request::Status).lock_unknown.then_some(())
     });
+}
+
+/// The orange of the raised card.
+const ACCENT: [u8; 3] = [0xff, 0x7c, 0x1e];
+
+impl World {
+    /// Opens the hand, and waits until it shows its cards.
+    fn open_hand(&self) -> Child {
+        let hand = self.command("toggle").spawn().unwrap();
+        until("the hand shows a raised card", || {
+            let picture = self.hand()?;
+            (picture.count(ACCENT) > 2000).then_some(())
+        });
+        hand
+    }
+
+    fn hand(&self) -> Option<Picture> {
+        self.desktop.on_screen(|screen| screen.picture("tachy"))
+    }
+
+    fn press(&self, key: u32, with_shift: bool) {
+        self.desktop
+            .on_screen(|screen| screen.press(key, with_shift));
+    }
+}
+
+/// Saves what the hand shows, when the pictures are asked for as in
+/// `src/app/pictures.rs`.
+fn save(picture: &Picture, name: &str) {
+    if let Some(folder) = std::env::var_os("TACHY_PICTURES") {
+        image::save_buffer(
+            PathBuf::from(folder).join(name),
+            &picture.pixels,
+            picture.width,
+            picture.height,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+}
+
+fn ends_well(mut hand: Child) {
+    let status = until("the hand closes", || hand.try_wait().unwrap());
+    assert!(status.success(), "{status}");
+}
+
+#[test]
+fn the_hand_gives_the_card_of_a_key_by_its_place() {
+    let world = World::new();
+    world.copy(text("first"));
+    world.copy(text("second"));
+    let hand = world.open_hand();
+
+    // The software renderer of iced is opaque: what is above the band stays
+    // visible only if the band is all there is.
+    thread::sleep(LATER);
+    let picture = world.hand().unwrap();
+    save(&picture, "real-hand.png");
+    assert_eq!((picture.width, picture.height), (screen::WIDTH, 315));
+    let sides = [Anchor::Bottom, Anchor::Left, Anchor::Right];
+    world.desktop.on_screen(|screen| {
+        assert!(screen.is_anchored("tachy", &sides));
+        let backdrop = screen.picture("tachy-backdrop").unwrap();
+        assert_eq!(backdrop.pixels, [0; 4], "nothing hides the windows");
+    });
+
+    // It writes "é" on this keyboard.
+    world.press(screen::SECOND_DIGIT, false);
+    ends_well(hand);
+    assert_eq!(world.desktop.paste(TEXT), b"first");
+    assert!(world.hand().is_none());
+}
+
+#[test]
+fn shift_and_enter_paste_in_the_window_below() {
+    let world = World::new();
+    world.hyprland.focus("firefox", std::process::id());
+    world.copy(text("first"));
+    world.copy(text("second"));
+    let hand = world.open_hand();
+    world.press(screen::ENTER, true);
+    ends_well(hand);
+    assert_eq!(world.desktop.paste(TEXT), b"first");
+    let orders = world.hyprland.orders.lock().unwrap();
+    assert!(
+        orders.iter().any(|order| order.contains("CTRL")),
+        "{orders:?}"
+    );
+}
+
+#[test]
+fn the_hand_closes_with_its_shortcut_with_escape_and_with_a_click_beside_it() {
+    let world = World::new();
+    world.copy(text("first"));
+
+    let hand = world.open_hand();
+    let again = world.command("toggle").status().unwrap();
+    assert!(again.success());
+    ends_well(hand);
+
+    let hand = world.open_hand();
+    world.press(screen::ESCAPE, false);
+    ends_well(hand);
+
+    let hand = world.open_hand();
+    world
+        .desktop
+        .on_screen(|screen| screen.click("tachy-backdrop"));
+    ends_well(hand);
+    assert!(world.desktop.offered().is_none(), "nothing was taken");
+}
+
+#[test]
+fn the_name_opens_preferences_in_a_higher_band() {
+    let world = World::new();
+    world.copy(text("first"));
+    let hand = world.open_hand();
+    world.press(screen::TAB, false);
+    // iced looks for the next control before the next key.
+    thread::sleep(LATER);
+    world.press(screen::ENTER, false);
+    let page = until("the page opens", || {
+        world.hand().filter(|picture| picture.height == 520)
+    });
+    save(&page, "real-preferences.png");
+    world.press(screen::ESCAPE, false);
+    until("the cards are back", || {
+        world.hand().filter(|picture| picture.height == 315)
+    });
+    world.press(screen::ESCAPE, false);
+    ends_well(hand);
 }

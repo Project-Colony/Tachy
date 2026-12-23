@@ -6,7 +6,6 @@ use crate::i18n::{t, t_with};
 use crate::ui::Look;
 use crate::ui::controls::{bold, cross, name, pill, words};
 use crate::ui::fit::{fit, measure};
-
 use crate::ui::plan::MARGIN;
 use iced::alignment::Vertical;
 use iced::widget::{Row, column, container, row, space, text};
@@ -93,6 +92,11 @@ impl Header {
         self.second_line
     }
 
+    /// The space on both sides of the band.
+    pub fn margin(&self) -> f32 {
+        self.margin
+    }
+
     pub fn view<'a>(&self, app: &'a App, look: &Look) -> Element<'a, Message> {
         let line = |color| {
             container(space())
@@ -171,6 +175,7 @@ impl Header {
         } else {
             let count = app.deck.found().len();
             let count = match count {
+                _ if !app.deck.is_searched() => String::new(),
                 0 => t("search_none").to_string(),
                 1 => t("search_one").to_string(),
                 _ => t_with("search_many", &[("count", &count.to_string())]),

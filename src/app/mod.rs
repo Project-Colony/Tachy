@@ -26,22 +26,20 @@ use crate::engine::service::State as Service;
 use crate::engine::{Card, CardId, Face, Places, StorageProblem};
 use crate::i18n::{t, t_with};
 use crate::preferences::{self, Prefs};
-use crate::ui::glide::{self, Clock};
 use crate::ui::hand::Touch;
 use crate::{screens, wording};
 use colony_ui::theme::{Palette, active_palette, effective_accent};
 use deck::{Deck, Detail};
-use iced::time::{Duration, Instant};
-use iced::{Color, Element, Subscription, Task, Theme, keyboard, theme, window};
+use iced::{Element, Size, Subscription, Task, Theme, keyboard, theme};
 use leaves::{STEPS, Step};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Where the hand is drawn.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum Surface {
-    /// Over the whole screen, transparent above the band.
-    Overlay,
+    /// A band over the windows, along the bottom of a screen of this size.
+    Overlay(Size),
     /// An ordinary window, which the hand fills.
     #[default]
     Window,
@@ -120,24 +118,20 @@ pub struct App {
 
     pub(crate) page: Page,
 
-    /// From 0, under the edge of the screen, to 1.
-    pub(crate) risen: f32,
-    /// From 0, the hand, to 1, Preferences, which are higher.
-    pub(crate) grown: f32,
-    clock: Clock,
+    /// How high the band is.
+    height: u32,
     is_leaving: bool,
     ending: SharedEnding,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Frame(Instant),
+    /// For the desktop: the band needs this height now.
+    Resize(u32),
     Key(keyboard::Event),
     Touch(Touch),
-    /// A click beside the hand.
+    /// A click beside the hand, or the same shortcut again.
     Leave,
-    /// The same shortcut again.
-    CloseAsked,
 
     /// `None` when nothing was ever kept.
     Read(Result<Option<Vec<Card>>, StorageProblem>),
@@ -152,6 +146,8 @@ pub enum Message {
     Measured(Option<Space>),
 
     ClearSearch,
+    /// Reads the cards once more.
+    Retry,
     Start,
     Ask(Request),
     Copy(String),
@@ -169,9 +165,6 @@ pub struct Setup {
     pub can_paste: bool,
     pub ending: SharedEnding,
 }
-
-const RISE: Duration = Duration::from_millis(210);
-const FALL: Duration = Duration::from_millis(120);
 
 impl App {
     /// The state at launch, with the saved preferences in effect before the
@@ -201,6 +194,7 @@ impl App {
                 t_with("preferences_load_failed", &[("error", &error)]),
             );
         }
+        app.height = app.needed_height();
         let first = match &app.places {
             Some(places) => Task::batch([
                 errands::read_cards(places),
@@ -236,27 +230,46 @@ impl App {
             pastes: false,
             copied: None,
             page: Page::default(),
-            risen: match setup.surface {
-                Surface::Overlay => 0.0,
-                Surface::Window => 1.0,
-            },
-            grown: 0.0,
-            clock: Clock::default(),
+            height: 0,
             is_leaving: false,
             ending: setup.ending,
         }
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let done = self.receive(message);
+        let height = self.needed_height();
+        if height == self.height {
+            return done;
+        }
+        self.height = height;
+        Task::batch([done, Task::done(Message::Resize(height))])
+    }
+
+    /// How high the band is. An ordinary window has the height that the user
+    /// gives it.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    fn needed_height(&self) -> u32 {
+        match self.surface {
+            Surface::Overlay(screen) => screens::height(self, screen).ceil() as u32,
+            Surface::Window => 0,
+        }
+    }
+
+    fn receive(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Frame(now) => return self.frame(now),
+            Message::Resize(_) => {}
             Message::Key(event) => return self.key(event),
             Message::Touch(touch) => return self.touch(touch),
-            Message::Leave | Message::CloseAsked => return self.leave(),
+            Message::Leave => return self.leave(),
 
             Message::Read(Ok(cards)) => return self.take_in(cards),
             Message::Read(Err(problem)) => {
                 tracing::error!("cannot read the cards: {problem:?}");
+                self.deck.replace(Vec::new());
                 self.reading = Reading::Failed(problem);
             }
             Message::Indexed(Ok(index)) => {
@@ -281,6 +294,10 @@ impl App {
             Message::Measured(space) => self.page.space = space,
 
             Message::ClearSearch => return self.search(String::new()),
+            Message::Retry => {
+                self.reading = Reading::Coming;
+                return self.read_again();
+            }
             Message::Start => return self.start(),
             Message::Ask(request) => return self.ask(request),
             Message::Copy(text) => {
@@ -519,6 +536,9 @@ impl App {
         if self.shows_steps() {
             return self.do_step(STEPS[self.chosen_step]);
         }
+        if matches!(self.reading, Reading::Failed(_)) {
+            return self.update(Message::Retry);
+        }
         let Some(card) = self.deck.chosen_card() else {
             return Task::none();
         };
@@ -578,28 +598,7 @@ impl App {
         if !matches!(self.daemon, Some(Ok(_))) {
             self.ending().copied = copied;
         }
-        // A paste waits for the window below to have the keyboard again.
-        let pastes = self.ending().paste.is_some();
-        if self.surface == Surface::Window || pastes || !colony_ui::effects_enabled() {
-            return iced::exit();
-        }
-        Task::none()
-    }
-
-    fn frame(&mut self, now: Instant) -> Task<Message> {
-        let past = self.clock.tick(now);
-        let (end, lasts) = if self.is_leaving {
-            (0.0, FALL)
-        } else {
-            (1.0, RISE)
-        };
-        let moves = glide::step(&mut self.risen, end, glide::part(past, lasts), 0.004);
-        if self.is_leaving && !moves {
-            return iced::exit();
-        }
-        let end = f32::from(u8::from(self.page.open));
-        glide::step(&mut self.grown, end, glide::part(past, RISE), 0.004);
-        Task::none()
+        iced::exit()
     }
 
     /// What the daemon said last, when it runs.
@@ -607,18 +606,8 @@ impl App {
         self.daemon.as_ref()?.as_ref().ok()
     }
 
-    fn is_moving(&self) -> bool {
-        let page = f32::from(u8::from(self.page.open));
-        self.is_leaving || self.risen < 1.0 || self.grown != page
-    }
-
     pub fn subscription(&self) -> Subscription<Message> {
-        let frames = if self.is_moving() {
-            window::frames().map(Message::Frame)
-        } else {
-            Subscription::none()
-        };
-        Subscription::batch([keyboard::listen().map(Message::Key), frames])
+        keyboard::listen().map(Message::Key)
     }
 
     /// What the line on the right says: what just happened, or else what is
@@ -632,6 +621,10 @@ impl App {
             tone: Tone::Warning,
             action,
         };
+        if matches!(self.reading, Reading::Failed(_)) && !self.page.open {
+            let retry = Some(("retry", Message::Retry));
+            return warn(t("state_unread").to_string(), retry);
+        }
         match &self.daemon {
             // The first step says it already.
             Some(Err(_)) if self.shows_steps() => {}
@@ -666,6 +659,10 @@ impl App {
             "hint_page"
         } else if self.shows_steps() {
             "hint_steps"
+        } else if self.deck.is_empty() {
+            "hint_close"
+        } else if self.deck.found().len() == 0 {
+            "hint_search_end"
         } else if self.can_paste {
             "hint_paste"
         } else {
@@ -701,10 +698,7 @@ impl App {
 
     pub fn style(&self, _theme: &Theme) -> theme::Style {
         theme::Style {
-            background_color: match self.surface {
-                Surface::Overlay => Color::TRANSPARENT,
-                Surface::Window => Palette::BG_PRIMARY(),
-            },
+            background_color: Palette::BG_PRIMARY(),
             text_color: Palette::TEXT_PRIMARY(),
         }
     }

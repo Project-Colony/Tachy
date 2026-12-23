@@ -5,6 +5,8 @@ pub mod alone;
 pub mod shortcuts;
 
 #[cfg(target_os = "linux")]
+pub mod backdrop;
+#[cfg(target_os = "linux")]
 pub mod notification;
 #[cfg(target_os = "linux")]
 pub mod overlay;

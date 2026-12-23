@@ -153,7 +153,9 @@ impl App {
     /// The steps show until there is a card, and come back when Tachy does not
     /// follow the clipboard and has nothing else to show.
     pub fn shows_steps(&self) -> bool {
-        self.deck.is_empty() && (self.is_new || matches!(self.daemon, Some(Err(_))))
+        self.reading == Reading::Here
+            && self.deck.is_empty()
+            && (self.is_new || matches!(self.daemon, Some(Err(_))))
     }
 
     fn step(&self, place: usize, step: Step) -> Leaf<'static> {

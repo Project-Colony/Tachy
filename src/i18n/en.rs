@@ -87,6 +87,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_paste", "Enter copies, Shift+Enter pastes"),
     ("hint_copy", "Enter copies"),
     ("hint_steps", "Arrows move, Enter does it"),
+    ("hint_close", "Escape closes"),
+    ("hint_search_end", "Escape ends the search"),
     ("hint_page", "Escape goes back to the cards"),
     ("hand_empty", "Copy something and its card appears here."),
     (
@@ -101,6 +103,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "no_data_folder",
         "this system has no folder for the data of the user",
     ),
+    ("retry", "Try again"),
     ("start", "Start"),
     ("resume", "Resume"),
     ("pause", "Pause"),
@@ -121,6 +124,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     // What the line on the right says
     ("state_stopped", "Nothing is recorded: Tachy is stopped."),
+    ("state_unread", "The cards could not be read."),
     ("state_paused", "Paused: nothing is recorded."),
     (
         "state_not_offered",

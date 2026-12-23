@@ -86,6 +86,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_paste", "Entrée copie, Maj+Entrée colle"),
     ("hint_copy", "Entrée copie"),
     ("hint_steps", "Les flèches déplacent, Entrée valide"),
+    ("hint_close", "Échap ferme"),
+    ("hint_search_end", "Échap finit la recherche"),
     ("hint_page", "Échap revient aux cartes"),
     ("hand_empty", "Copiez quelque chose, sa carte apparaît ici."),
     (
@@ -97,6 +99,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "no_data_folder",
         "ce système n’a pas de dossier pour les données de l’utilisateur",
     ),
+    ("retry", "Réessayer"),
     ("start", "Démarrer"),
     ("resume", "Reprendre"),
     ("pause", "Mettre en pause"),
@@ -120,6 +123,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "state_stopped",
         "Rien n’est enregistré\u{a0}: Tachy est arrêté.",
     ),
+    ("state_unread", "Les cartes n’ont pas pu être lues."),
     ("state_paused", "En pause\u{a0}: rien n’est enregistré."),
     (
         "state_not_offered",

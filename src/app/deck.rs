@@ -55,6 +55,11 @@ impl Deck {
         self.cards.iter().filter(|card| !card.pinned)
     }
 
+    /// Whether the cards found are those of the search.
+    pub fn is_searched(&self) -> bool {
+        self.index.is_some()
+    }
+
     pub fn query(&self) -> &str {
         &self.query
     }

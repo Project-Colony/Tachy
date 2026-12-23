@@ -4,61 +4,40 @@
 use crate::app::{App, Message};
 use crate::desktop::shortcuts::NAMESPACE;
 use iced::Task;
-use iced_exwlshell::actions::ExWlShellCustomActionWithId;
+use iced_exwlshell::actions::{ExWlShellCustomAction, ExWlShellCustomActionWithId};
 use iced_exwlshell::reexport::{Anchor, KeyboardInteractivity, Layer};
 use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, LayerSize};
-use wayland_client::globals::{GlobalListContents, registry_queue_init};
-use wayland_client::protocol::wl_registry::{Event, WlRegistry};
-use wayland_client::{Connection, Dispatch, QueueHandle};
 
-/// Whether this desktop can show the hand over the other windows.
-pub fn is_offered() -> bool {
-    let names = || {
-        let desktop = Connection::connect_to_env().ok()?;
-        let (globals, _queue) = registry_queue_init::<Names>(&desktop).ok()?;
-        Some(globals.contents().with_list(|list| {
-            list.iter()
-                .any(|global| global.interface == "zwlr_layer_shell_v1")
-        }))
-    };
-    names().unwrap_or(false)
-}
+const EDGE: Anchor = Anchor::Bottom.union(Anchor::Left).union(Anchor::Right);
 
-struct Names;
-
-impl Dispatch<WlRegistry, GlobalListContents> for Names {
-    fn event(
-        _: &mut Self,
-        _: &WlRegistry,
-        _: Event,
-        _: &GlobalListContents,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-/// iced asks each message whether it is for the desktop. None is.
+/// iced asks each message whether it is for the desktop.
 impl TryFrom<Message> for ExWlShellCustomActionWithId {
     type Error = Message;
 
     fn try_from(message: Message) -> Result<Self, Message> {
-        Err(message)
+        let Message::Resize(height) = message else {
+            return Err(message);
+        };
+        let size = LayerSize::fill_width(height);
+        let change = ExWlShellCustomAction::LayoutChange { anchor: EDGE, size };
+        Ok(Self::new(None, change))
     }
 }
 
-/// Shows the hand until it closes.
-pub fn run(boot: impl Fn() -> (App, Task<Message>) + 'static) -> iced_exwlshell::Result {
+/// Shows the hand along the bottom of the screen, this high, until it closes.
+pub fn run(
+    boot: impl Fn() -> (App, Task<Message>) + 'static,
+    height: u32,
+) -> iced_exwlshell::Result {
     let hand = iced_exwlshell::layershell::application(boot, NAMESPACE, App::update, App::view)
         .theme(App::theme)
         .style(|app, theme| app.style(theme))
         .subscription(App::subscription)
         .wl_settings(ExWlSettings {
-            // The whole screen, so that a click beside the hand closes it.
             layer_settings: LayerShellSettings {
-                anchor: Anchor::all(),
+                anchor: EDGE,
                 layer: Layer::Overlay,
-                size: LayerSize::FILL,
+                size: LayerSize::fill_width(height),
                 // Over the bars of the desktop too.
                 exclusive_zone: -1,
                 keyboard_interactivity: KeyboardInteractivity::Exclusive,

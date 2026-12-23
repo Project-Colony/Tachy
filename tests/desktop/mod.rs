@@ -1,11 +1,13 @@
-//! A Wayland desktop without a screen, with a clipboard and nothing else. It
-//! speaks one of the two protocols, or none, and plays the programs that copy:
-//! those that answer, and those that do not. Nothing here reaches the desktop
-//! of whoever runs the tests.
+//! A small Wayland desktop, with a clipboard and a screen that nobody sees. It
+//! speaks one of the two protocols for the clipboard, or none, and plays the
+//! programs that copy: those that answer, and those that do not. Nothing here
+//! reaches the desktop of whoever runs the tests.
 
 mod protocols;
+pub mod screen;
 
 use protocols::{Device, Source};
+use screen::Screen;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
@@ -14,10 +16,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use wayland_server::backend::ClientData;
-use wayland_server::protocol::wl_seat::{self, WlSeat};
-use wayland_server::{
-    Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, ListeningSocket, New,
-};
+use wayland_server::protocol::wl_seat::WlSeat;
+use wayland_server::{Display, DisplayHandle, ListeningSocket};
 
 /// The name of the socket in the folder of the session.
 pub const DISPLAY: &str = "wayland-test";
@@ -63,6 +63,7 @@ pub struct State {
     request_count: usize,
     /// How many times the program under test has offered something.
     offers: usize,
+    screen: Screen,
 }
 
 pub struct Desktop(Arc<Mutex<State>>);
@@ -74,6 +75,7 @@ impl Desktop {
         let globals = display.handle();
         globals.create_global::<State, WlSeat, _>(7, ());
         protocols::announce(&globals, protocol);
+        screen::announce(&globals);
 
         let state = Arc::new(Mutex::new(State {
             display: globals,
@@ -82,6 +84,7 @@ impl Desktop {
             requests: Vec::new(),
             request_count: 0,
             offers: 0,
+            screen: Screen::default(),
         }));
         let shared = state.clone();
         thread::spawn(move || {
@@ -104,6 +107,11 @@ impl Desktop {
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.lock().unwrap()
+    }
+
+    /// Looks at the screen, or does something there.
+    pub fn on_screen<T>(&self, does: impl FnOnce(&mut Screen) -> T) -> T {
+        does(&mut self.state().screen)
     }
 
     pub fn copy(&self, copy: Copy) {
@@ -213,32 +221,6 @@ impl State {
 struct Anyone;
 
 impl ClientData for Anyone {}
-
-impl GlobalDispatch<WlSeat, ()> for State {
-    fn bind(
-        _: &mut Self,
-        _: &DisplayHandle,
-        _: &Client,
-        seat: New<WlSeat>,
-        (): &(),
-        init: &mut DataInit<'_, Self>,
-    ) {
-        init.init(seat, ()).name("seat0".to_string());
-    }
-}
-
-impl Dispatch<WlSeat, ()> for State {
-    fn request(
-        _: &mut Self,
-        _: &Client,
-        _: &WlSeat,
-        _: wl_seat::Request,
-        (): &(),
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, Self>,
-    ) {
-    }
-}
 
 /// Answers for Hyprland: which window has the keyboard, and "ok" to the rest.
 pub struct Hyprland {

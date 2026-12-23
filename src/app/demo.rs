@@ -17,6 +17,9 @@ use iced::widget::image::Handle;
 use std::borrow::Cow;
 use std::sync::{Mutex, Once, PoisonError};
 
+/// Over the screen of the design.
+pub const OVERLAY: Surface = Surface::Overlay(Size::new(1160.0, 560.0));
+
 /// Runs `test` alone: the theme, the sizes and the language belong to the whole
 /// process. It starts and ends as the design is: Tachy, in French.
 pub fn with_globals<T>(test: impl FnOnce() -> T) -> T {
@@ -241,7 +244,7 @@ pub fn opening(surface: Surface) -> App {
         // No task runs in these tests, so nothing looks there.
         places: Some(Places::new("/nowhere".into(), None)),
         surface,
-        can_paste: surface == Surface::Overlay,
+        can_paste: surface == OVERLAY,
         ending: SharedEnding::default(),
     };
     App {
@@ -264,7 +267,7 @@ pub fn app(cards: Vec<Card>) -> App {
         Message::Heard(Ok(status)),
         Message::Detailed(details),
     ];
-    with(opening(Surface::Overlay), messages)
+    with(opening(OVERLAY), messages)
 }
 
 /// Lets `app` do something, without the tasks that would touch the computer.
