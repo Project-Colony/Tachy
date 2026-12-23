@@ -245,6 +245,13 @@ impl Deck {
         wanted
     }
 
+    /// Details that were read before the cards are known here.
+    pub fn set_early(&mut self, details: Vec<(CardId, Detail)>) {
+        let details = details.into_iter();
+        self.details
+            .extend(details.map(|(id, detail)| (id, Some(detail))));
+    }
+
     pub fn set_details(&mut self, details: Vec<(CardId, Detail)>) {
         for (id, detail) in details {
             // Not one that went out of reach since.

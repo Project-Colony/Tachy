@@ -37,12 +37,15 @@ use close_up::CloseUp;
 pub use close_up::draft;
 use colony_ui::theme::{Palette, active_palette, effective_accent};
 use deck::{Deck, Detail};
-use iced::time::Instant;
+use iced::time::{Duration, Instant};
 use iced::widget::text_editor;
 use iced::{Element, Size, Subscription, Task, Theme, keyboard, theme};
 use leaves::Step;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+
+/// For what the first picture needs. Without it, the hand opens on outlines.
+const EARLY: Duration = Duration::from_millis(100);
 
 /// Where the hand is drawn.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -277,6 +280,7 @@ impl App {
     /// The state at launch, with the saved preferences in effect before the
     /// first frame is drawn.
     pub fn boot(setup: Setup) -> (Self, Task<Message>) {
+        let early = setup.places.as_ref().map(errands::read_early);
         let prefs_path = preferences::file_path();
         let loaded = prefs_path
             .as_deref()
@@ -304,16 +308,24 @@ impl App {
                 t_with("preferences_load_failed", &[("error", &error)]),
             );
         }
+        // The first time, this loads the letters, which takes longer than to read
+        // the cards.
         app.height = app.needed_height();
-        let first = match &app.places {
-            Some(places) => Task::batch([
-                errands::read_cards(places),
-                errands::listen(places),
-                errands::look_at_service(),
-            ]),
-            None => errands::nowhere(),
+        let Some(places) = app.places.clone() else {
+            return (app, errands::nowhere());
         };
-        (app, first)
+        let early = early.and_then(|early| early.recv_timeout(EARLY).ok());
+        let first = match early {
+            Some(early) => {
+                app.deck.set_early(early.pictures);
+                let read = app.receive(Message::Read(early.cards));
+                let heard = app.receive(Message::Heard(early.answer));
+                app.height = app.needed_height();
+                Task::batch([read, heard, errands::read_texts(&places)])
+            }
+            None => Task::batch([errands::read_cards(&places), errands::listen(&places)]),
+        };
+        (app, Task::batch([first, errands::look_at_service()]))
     }
 
     fn new(prefs: Prefs, setup: Setup) -> Self {

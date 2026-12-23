@@ -1,15 +1,15 @@
 //! What the hand asks of the engine. Each one runs on a thread of its own and
 //! comes back as a message, so that nothing holds the window.
 
-use super::deck::{Detail, Small};
+use super::deck::{Detail, READY, Small};
 use super::{Message, close_up};
 use crate::engine::change::Change;
-use crate::engine::control::{self, Refusal, Request};
+use crate::engine::control::{self, Answer, Refusal, Request};
 use crate::engine::page::web_address;
 use crate::engine::save::{self, Folders};
 use crate::engine::search::Query;
 use crate::engine::service::{Service, State};
-use crate::engine::{CardId, Content, History, Places, StorageProblem, openings};
+use crate::engine::{Card, CardId, Content, Face, History, Places, StorageProblem, openings};
 use crate::i18n::{t, t_with};
 use crate::logging::{self, Log};
 use crate::ui::paper::Paper;
@@ -19,6 +19,7 @@ use iced::widget::image::Handle;
 use iced::{Size, Task};
 use std::io;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -30,15 +31,64 @@ const NAMES: usize = 12;
 /// For a daemon to answer once systemd has started it.
 const START: Duration = Duration::from_secs(4);
 
+/// What the first picture of the hand needs, read while the letters are loaded.
+pub struct Early {
+    pub cards: Result<Option<Vec<Card>>, StorageProblem>,
+    pub answer: Answer,
+    /// The small pictures of the first cards.
+    pub pictures: Vec<(CardId, Detail)>,
+}
+
+/// How many small pictures one thread decodes.
+const PICTURES: usize = 4;
+
+pub fn read_early(places: &Places) -> Receiver<Early> {
+    let places = places.clone();
+    let (sender, receiver) = channel();
+    thread::spawn(move || {
+        let early = thread::scope(|scope| {
+            let answer = scope.spawn(|| control::ask(&places, Request::Status));
+            let cards = History::look(&places, History::cards);
+            let first: Vec<CardId> = cards
+                .iter()
+                .flatten()
+                .flatten()
+                .take(READY + 2)
+                .filter(|card| matches!(card.face, Face::Picture { .. }))
+                .map(|card| card.id)
+                .collect();
+            let threads: Vec<_> = first
+                .chunks(PICTURES)
+                .map(|cards| {
+                    let (places, cards) = (&places, cards.to_vec());
+                    scope.spawn(move || details(places, &cards))
+                })
+                .collect();
+            let pictures = threads.into_iter().filter_map(|thread| thread.join().ok());
+            Early {
+                pictures: pictures.flatten().collect(),
+                answer: answer.join().unwrap_or(Err(Refusal::NoAnswer)),
+                cards,
+            }
+        });
+        let _ = sender.send(early);
+    });
+    receiver
+}
+
 /// The cards, then the texts to search in.
 pub fn read_cards(places: &Places) -> Task<Message> {
-    let (cards, texts) = (places.clone(), places.clone());
+    let cards = places.clone();
     let cards = background::run(move || Message::Read(History::look(&cards, History::cards)));
-    let texts = background::run(move || {
-        let index = History::look(&texts, History::index);
+    cards.chain(read_texts(places))
+}
+
+pub fn read_texts(places: &Places) -> Task<Message> {
+    let places = places.clone();
+    background::run(move || {
+        let index = History::look(&places, History::index);
         Message::Indexed(index.map(Option::unwrap_or_default))
-    });
-    cards.chain(texts)
+    })
 }
 
 pub fn ask(places: &Places, request: Request) -> Task<Message> {
@@ -85,13 +135,15 @@ pub fn read_details(places: &Places, cards: Vec<CardId>) -> Task<Message> {
         return Task::none();
     }
     let places = places.clone();
-    background::run(move || {
-        let details = History::look(&places, |history| {
-            let read = |id: &CardId| Some((*id, detail(history, *id)?));
-            Ok(cards.iter().filter_map(read).collect())
-        });
-        Message::Detailed(details.ok().flatten().unwrap_or_default())
-    })
+    background::run(move || Message::Detailed(details(&places, &cards)))
+}
+
+fn details(places: &Places, cards: &[CardId]) -> Vec<(CardId, Detail)> {
+    let details = History::look(places, |history| {
+        let read = |id: &CardId| Some((*id, detail(history, *id)?));
+        Ok(cards.iter().filter_map(read).collect())
+    });
+    details.ok().flatten().unwrap_or_default()
 }
 
 fn detail(history: &History, id: CardId) -> Option<Detail> {
