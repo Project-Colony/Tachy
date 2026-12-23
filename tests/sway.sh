@@ -101,7 +101,7 @@ sleep 1
 picture sway-pasted
 wtype -M ctrl -k Return -m ctrl
 until_true "the changed text becomes a card" '[ "$(cards length)" = 4 ]'
-[ "$(cards '.[0].content')" = '"pasted, then the first text\n"' ] || fail "the paste gave $(cards '.[0].content')"
+[ "$(cards '.[0].text')" = '"pasted, then the first text\n"' ] || fail "the paste gave $(cards '.[0].text')"
 "$tachy" toggle
 closed
 
