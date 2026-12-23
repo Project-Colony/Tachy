@@ -1654,7 +1654,8 @@ mod bus {
                 .stderr(Stdio::null())
                 .spawn()
                 .ok()?;
-            until("the bus is there", || socket.exists().then_some(()));
+            // Its file is there a moment before anybody listens.
+            until("the bus is there", || UnixStream::connect(socket).ok());
             let shown = Notifications::default();
             let shown_files = FileManager::default();
             let connection = block_on(async {
