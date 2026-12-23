@@ -180,14 +180,16 @@ fn the_last_minutes_go_and_nothing_before_them() {
     for count in [0, 1, 200] {
         let mut bench = Bench::new();
         bench.limits.items = 1000;
+        let start = now();
         for number in 0..count {
-            // One each minute.
+            // One each minute before the start, however long this takes.
+            let ago = now() - start + 60 * number + 30;
             let text = format!("{MARKER} {number}");
-            bench.copied(&Draft::of_text(text.into()), 60 * number + 30);
+            bench.copied(&Draft::of_text(text.into()), ago);
         }
         let waiting = bench.copy("deleted a moment ago");
         bench.history.hide(waiting, now()).unwrap();
-        let since = now() - 15 * 60;
+        let since = start - 15 * 60;
         let expected = usize::min(count as usize, 15);
         assert_eq!(bench.history.forget(Some(since), false).unwrap(), expected);
         let left = bench.history.cards().unwrap();
