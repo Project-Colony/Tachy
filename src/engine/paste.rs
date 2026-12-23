@@ -36,12 +36,27 @@ impl Target {
         hyprland::active_window().map(Self)
     }
 
+    /// The same for whoever has to paste: an error on Hyprland when no window has
+    /// the keyboard, or when it does not say which one.
+    pub fn that_has_the_keyboard() -> Result<Option<Self>, PasteError> {
+        match hyprland::ask_for_active_window() {
+            Ok(Some(window)) => Ok(Some(Self(window))),
+            Err(_) if !hyprland::is_here() => Ok(None),
+            Ok(None) | Err(_) => Err(PasteError::WindowChanged),
+        }
+    }
+
     /// Call it once the card is on the clipboard and the hand is closed.
     pub fn paste(&self, face: &Face) -> Result<(), PasteError> {
         let same = hyprland::active_window().filter(|window| window.address == self.0.address);
         if same.is_none() {
             return Err(PasteError::WindowChanged);
         }
+        self.press(face)
+    }
+
+    /// The same without asking who has the keyboard now.
+    pub fn press(&self, face: &Face) -> Result<(), PasteError> {
         hyprland::send_shortcut(&self.0, modifiers(&self.0.class, face), "V")
             .map_err(|error| PasteError::Refused(error.to_string()))
     }

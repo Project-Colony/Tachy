@@ -1,6 +1,6 @@
 //! Opens the hand, and does what is left once it is closed.
 
-use crate::app::{App, Ending, Message, Setup, SharedEnding, Surface};
+use crate::app::{self, App, Ending, Message, Setup, SharedEnding, Surface};
 use crate::desktop::alone::{self, Claim};
 use crate::engine::Places;
 use crate::i18n::t;
@@ -158,8 +158,8 @@ fn close_at_lock() -> Task<Message> {
 fn window(boot: impl Fn() -> (App, Task<Message>) + 'static) -> Result<(), Box<dyn Error>> {
     let hand = iced::application(boot, App::update, App::view)
         .title(NAME)
-        .theme(App::theme)
-        .style(|app: &App, theme| app.style(theme))
+        .theme(|_: &App| app::theme())
+        .style(|_: &App, _| app::style())
         .subscription(App::subscription)
         .window(iced::window::Settings {
             size: Size::new(1160.0, 330.0),

@@ -3,7 +3,7 @@
 
 use crate::NAME;
 use crate::engine::StorageProblem;
-use crate::engine::control::{Emptied, Forgot, NotKept, Refusal};
+use crate::engine::control::{Emptied, Forgot, NotKept, PileNow, Refusal};
 use crate::engine::history::{MOST_PINNED_BYTES, MOST_PINS};
 use crate::i18n::{Locale, locale, t, t_with};
 use std::io;
@@ -16,6 +16,10 @@ pub fn refusal(refusal: &Refusal) -> String {
         Refusal::NoCard => "refusal_no_card",
         Refusal::Paused => "refusal_paused",
         Refusal::NothingToUndo => "refusal_nothing_to_undo",
+        Refusal::NoPile => "refusal_no_pile",
+        Refusal::PileComing => "refusal_pile_coming",
+        Refusal::PileAtStart => "refusal_pile_at_start",
+        Refusal::NoWindow => "refusal_no_window",
         Refusal::NotOnThisSystem => "refusal_not_on_this_system",
         Refusal::Storage(problem) => return storage(problem),
         Refusal::TooLarge(limit) => {
@@ -178,6 +182,14 @@ pub fn cards(key: &str, cards: usize) -> String {
         t(&format!("{key}_one")).to_string()
     } else {
         t_with(key, &[("count", &cards.to_string())])
+    }
+}
+
+/// How much of the pile is left to paste.
+pub fn pile_left(pile: Option<&PileNow>) -> String {
+    match pile.map_or(0, |pile| pile.left) {
+        0 => t("pile_over").to_string(),
+        left => cards("pile_left", left),
     }
 }
 

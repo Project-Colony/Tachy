@@ -3,12 +3,12 @@
 
 mod absent;
 pub mod close_up;
-mod deck;
+pub mod deck;
 #[cfg(test)]
 pub mod demo;
 #[cfg(test)]
 mod driver;
-mod errands;
+pub mod errands;
 pub mod forget;
 mod keys;
 mod leaves;
@@ -1290,6 +1290,15 @@ impl App {
                     let understood = Message::Ask(Request::Understood);
                     return warn(words, Some(("understood", understood)));
                 }
+                if let Some(pile) = &status.pile {
+                    let words = wording::pile_left(Some(pile));
+                    let stop = Message::Ask(Request::EndPile);
+                    return Notice {
+                        words,
+                        tone: Tone::Quiet,
+                        action: Some(("pile_stop", stop)),
+                    };
+                }
                 if status.skips {
                     let cancel = Some(("cancel", Message::Ask(Request::Resume)));
                     return quiet("state_skips", cancel);
@@ -1362,34 +1371,45 @@ impl App {
     pub fn view(&self) -> Element<'_, Message> {
         iced::widget::responsive(move |size| screens::view(self, size)).into()
     }
+}
 
-    /// The iced theme built from the active palette, so the widgets colony-ui
-    /// does not draw (scrollbars, the drop-down list) match the rest.
-    pub fn theme(&self) -> Theme {
-        let palette = active_palette();
-        Theme::custom(
-            "Colony",
-            theme::Palette {
-                background: palette.bg_primary,
-                text: palette.text_primary,
-                primary: effective_accent(),
-                success: palette.success,
-                warning: palette.warning,
-                danger: palette.error,
-            },
-        )
+/// The iced theme built from the active palette, so the widgets colony-ui does not
+/// draw (scrollbars, the drop-down list) match the rest.
+pub fn theme() -> Theme {
+    let palette = active_palette();
+    Theme::custom(
+        "Colony",
+        theme::Palette {
+            background: palette.bg_primary,
+            text: palette.text_primary,
+            primary: effective_accent(),
+            success: palette.success,
+            warning: palette.warning,
+            danger: palette.error,
+        },
+    )
+}
+
+pub fn style() -> theme::Style {
+    theme::Style {
+        background_color: Palette::BG_PRIMARY(),
+        text_color: Palette::TEXT_PRIMARY(),
     }
+}
 
-    pub fn style(&self, _theme: &Theme) -> theme::Style {
-        theme::Style {
-            background_color: Palette::BG_PRIMARY(),
-            text_color: Palette::TEXT_PRIMARY(),
-        }
+/// The sign of the kind of a card, in Font Awesome.
+pub fn sign_of(face: &Face) -> char {
+    match face {
+        Face::Text { .. } => '\u{f15c}',
+        Face::Link { .. } => '\u{f0ac}',
+        Face::Colour { .. } => '\u{f53f}',
+        Face::Picture { .. } => '\u{f03e}',
+        Face::Files { .. } => '\u{f0c5}',
     }
 }
 
 /// What the file of a card is called: the name of the card, or its first words.
-fn name_of(card: &Card) -> String {
+pub fn name_of(card: &Card) -> String {
     if let Some(name) = &card.name {
         return name.clone();
     }

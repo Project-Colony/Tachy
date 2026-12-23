@@ -2,7 +2,8 @@
 
 use std::process::ExitCode;
 use std::time::Instant;
-use tachy::{cli, i18n, open};
+use tachy::cli::{self, Window};
+use tachy::{i18n, open, tab};
 
 fn main() -> ExitCode {
     let started = Instant::now();
@@ -11,13 +12,17 @@ fn main() -> ExitCode {
 
     // Before the log, the preferences and the window, so --version and --help
     // work without a display and leave nothing on the disk.
-    if let Some(code) = cli::answer(std::env::args_os().skip(1)) {
-        return code;
-    }
+    let window = match cli::answer(std::env::args_os().skip(1)) {
+        Ok(code) => return code,
+        Err(window) => window,
+    };
 
     choose_renderer();
-    // What is left is `tachy` alone, or `tachy toggle`.
-    open::hand(std::env::args_os().len() > 1, started)
+    match window {
+        // `tachy` alone, or `tachy toggle`.
+        Window::Hand => open::hand(std::env::args_os().len() > 1, started),
+        Window::Tab => tab::show(),
+    }
 }
 
 /// Called at the start of main, before any other thread, which is what makes the

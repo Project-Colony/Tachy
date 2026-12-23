@@ -3,8 +3,9 @@
 //!
 //! `TACHY_PICTURES=/some/folder cargo test pictures`
 
+use super::deck::Detail;
 use super::demo::{self, OVERLAY, app, opening, refused_copy, with, with_globals};
-use super::driver::Driver;
+use super::driver::{self, Driver};
 use super::{App, Edit, HISTORY, Message, PRIVACY, SHORTCUTS, Surface};
 use crate::engine::StorageProblem;
 use crate::engine::control::{HiddenCard, NotKept, Refusal, Request, Status, Windows};
@@ -17,6 +18,7 @@ use crate::i18n::{Locale, set_locale};
 use crate::ui::zoom::Move;
 use colony_ui::preferences::Change;
 use colony_ui::{FontSize, TextSize, set_reduced_motion};
+use iced::Size;
 use iced::keyboard::Modifiers;
 use iced::keyboard::key::{Code, Named};
 use std::path::PathBuf;
@@ -27,21 +29,25 @@ const HEIGHT: f32 = 560.0;
 
 /// Draws a screen, and saves it when the pictures were asked for.
 fn save(driver: &mut Driver, name: &str) -> Vec<u8> {
-    let folder = std::env::var_os("TACHY_PICTURES");
+    let is_wanted = std::env::var_os("TACHY_PICTURES").is_some();
     // As large as the picture of the design when someone looks at it.
-    let (size, pixels) = driver.picture(if folder.is_some() { 1.5 } else { 1.0 });
-    if let Some(folder) = folder {
+    let (size, pixels) = driver.picture(if is_wanted { 1.5 } else { 1.0 });
+    keep(&pixels, size, name);
+    pixels
+}
+
+fn keep(pixels: &[u8], size: Size<u32>, name: &str) {
+    if let Some(folder) = std::env::var_os("TACHY_PICTURES") {
         let path = PathBuf::from(folder).join(format!("{name}.png"));
         image::save_buffer(
             path,
-            &pixels,
+            pixels,
             size.width,
             size.height,
             image::ColorType::Rgba8,
         )
         .unwrap();
     }
-    pixels
 }
 
 fn sized(app: App, width: f32, height: f32, name: &str) -> Vec<u8> {
@@ -741,6 +747,68 @@ fn pictures_of_what_is_forgotten() {
         let large = Change::TextSize(TextSize::XLarge);
         let large = with(design(), [Message::Edit(Edit::Standard(large))]);
         shot(with(large, [Message::AskToForget]), "forget-large-text");
+    });
+}
+
+#[test]
+fn pictures_of_the_pile() {
+    use crate::engine::control::PileNow;
+    use crate::tab::{self, News};
+    with_globals(|| {
+        let hand = demo::full_hand();
+        let news = |place: Option<usize>, left: usize, left_out: usize| {
+            let card = place.map(|place| hand[place].clone());
+            let details = demo::details(&hand);
+            let small = |card: &Card| {
+                let mut details = details.iter();
+                details.find_map(|(id, detail)| match detail {
+                    Detail::Picture(small) if *id == card.id => small.clone(),
+                    _ => None,
+                })
+            };
+            News {
+                pile: PileNow {
+                    next: card.as_ref().map(|card| card.id),
+                    left,
+                    collects: true,
+                    left_out,
+                },
+                card: card.map(|card| (card.clone(), small(&card))),
+            }
+        };
+        let shot = |news: &News, name: &str| {
+            let look = tab::look();
+            let view = crate::screens::tab(news, &look);
+            let (size, pixels) = driver::draw(view, tab::size(), 1.5);
+            keep(&pixels, size, name);
+        };
+        for (place, left, left_out, name) in [
+            (None, 0, 0, "tab-empty"),
+            (None, 1, 0, "tab-coming"),
+            (Some(0), 3, 0, "tab-text"),
+            (Some(1), 12, 0, "tab-picture"),
+            (Some(8), 4, 1, "tab-link-left-out"),
+            (Some(3), 2, 0, "tab-colour"),
+            (Some(15), 100, 12, "tab-files-left-out"),
+            (None, 0, 1, "tab-only-left-out"),
+        ] {
+            shot(&news(place, left, left_out), name);
+        }
+        colony_ui::set_active_theme("stellar_blade", "enya");
+        shot(&news(Some(0), 3, 2), "tab-light");
+        crate::preferences::Prefs::default().apply();
+        set_locale(Locale::En);
+        shot(&news(Some(8), 4, 1), "tab-en");
+        set_locale(Locale::Fr);
+        colony_ui::set_text_size(TextSize::XLarge);
+        shot(&news(Some(6), 4, 1), "tab-large-text");
+        crate::preferences::Prefs::default().apply();
+        set_locale(Locale::Fr);
+        let waiting = Status {
+            pile: Some(news(Some(0), 3, 0).pile),
+            ..Status::default()
+        };
+        self::shot(heard(design(), waiting), "pile-waits");
     });
 }
 

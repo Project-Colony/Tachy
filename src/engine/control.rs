@@ -48,6 +48,16 @@ pub enum Request {
     Skip,
     /// Ends a pause, or a [`Request::Skip`] that is still waiting.
     Resume,
+    /// Every copy joins a pile from now on: [`Status::pile`].
+    Collect,
+    /// Makes a pile of these cards, and puts the first one on the clipboard.
+    Pile(Vec<CardId>),
+    /// Puts the next card of the pile on the clipboard, and pastes it in the window
+    /// that has the keyboard where Tachy can.
+    Next,
+    /// The card that was pasted last is the next one again.
+    Back,
+    EndPile,
     /// Reads the preferences again.
     Reload,
     /// The user knows of [`Status::rescued`].
@@ -60,6 +70,8 @@ impl Request {
     pub fn patience(&self) -> Duration {
         Duration::from_secs(match self {
             Self::Forget { .. } | Self::Clear | Self::Reload => 600,
+            // Others can come before it, each with a large picture.
+            Self::Next => 20,
             _ => 6,
         })
     }
@@ -90,6 +102,7 @@ pub struct Status {
     pub taken_back: Option<HiddenCard>,
     /// The last one that the user deleted, as long as it can come back.
     pub deleted: Option<HiddenCard>,
+    pub pile: Option<PileNow>,
     /// What [`Request::Forget`] did, in its own answer only.
     pub forgot: Option<Forgot>,
     /// The types on the clipboard, sorted, as the daemon knows them. If the
@@ -138,6 +151,19 @@ pub enum Windows {
     NoAnswer,
     #[default]
     NotHere,
+}
+
+/// The cards that wait to be pasted one after the other.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PileNow {
+    /// `None` when there is none yet, or while its program sends it.
+    pub next: Option<CardId>,
+    pub left: usize,
+    /// New copies join it.
+    pub collects: bool,
+    /// How many could not: a secret, or a copy that is too large.
+    pub left_out: usize,
 }
 
 /// A card that is hidden, and erased in a few seconds.
@@ -226,8 +252,17 @@ pub enum Refusal {
     NothingToUndo,
     /// Larger than one card can be. The limit, in bytes.
     TooLarge(u64),
-    /// Nothing is recorded already, so there is no copy to leave out.
+    /// Nothing is recorded, so there is no copy to leave out or to collect.
     Paused,
+    /// Nothing waits to be pasted.
+    NoPile,
+    /// The next card of the pile is still being read.
+    PileComing,
+    /// Nothing of the pile was pasted yet.
+    PileAtStart,
+    /// No window has the keyboard, or it closed before the card came. The pile
+    /// waits.
+    NoWindow,
     Storage(StorageProblem),
     /// The daemon follows the clipboard on Linux only.
     NotOnThisSystem,

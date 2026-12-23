@@ -95,6 +95,9 @@ fn status_words(
                 lines.push(t("state_skips").to_string());
             }
             lines.push(last_words(status.last.as_ref()));
+            if let Some(pile) = &status.pile {
+                lines.push(wording::pile_left(Some(pile)));
+            }
             if status.has_history_in_memory {
                 lines.push(t("status_history_in_memory").to_string());
             }
@@ -197,6 +200,7 @@ fn status_json(
         "skips_next": status.skips,
         "last_copy": last,
         "on_clipboard": status.on_clipboard,
+        "pile": status.pile,
         "history_in_memory": status.has_history_in_memory,
         "windows": status.windows,
         "only_in_memory": status.in_memory.as_ref().map(name),

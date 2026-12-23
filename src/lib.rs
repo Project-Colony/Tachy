@@ -14,6 +14,7 @@ pub mod logging;
 pub mod open;
 pub mod preferences;
 pub mod screens;
+pub mod tab;
 pub mod ui;
 pub mod wording;
 

@@ -3,8 +3,10 @@
 mod close_up;
 mod header;
 mod preferences;
+mod tab;
 
 pub use preferences::PAGE;
+pub use tab::view as tab;
 
 use crate::app::{App, Message, Surface};
 use crate::engine::history;

@@ -616,6 +616,21 @@ impl<'a> Page<'a> {
             .push(bind("shortcut_open", Shortcut::Toggle))
             .push(bind("shortcut_skip", Shortcut::Skip))
             .push(bind("shortcut_pause", Shortcut::Pause));
+        let pile = |words: &str, shortcut| {
+            let words = t_with(words, &[("keys", &keys_label(shortcut))]);
+            column![self.say(words), self.sample(app.line_for(shortcut))].spacing(6)
+        };
+        let elsewhere = (!app.can_paste).then(|| self.say(t("shortcut_pile_elsewhere")));
+        page = page.push(
+            column![
+                self.title(t("shortcut_pile")),
+                self.say(t("shortcut_pile_desc")),
+            ]
+            .push(elsewhere)
+            .push(pile("shortcut_collect", Shortcut::Collect))
+            .push(pile("shortcut_next", Shortcut::Next))
+            .spacing(8),
+        );
         if let Some(rule) = app.desktop.hide_from_sharing() {
             page = page.push(
                 column![

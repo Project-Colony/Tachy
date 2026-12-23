@@ -17,12 +17,18 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 list           Liste les cartes, la dernière copiée d’abord\n\
          \x20 show ID        Écrit le contenu d’une carte, tel qu’il a été copié\n\
          \x20 take ID        Met une carte dans le presse-papiers\n\
+         \x20 collect        Ouvre une pile, à laquelle chaque copie s’ajoute\n\
+         \x20 next           Colle la carte suivante de la pile\n\
+         \x20 back           Revient d’une carte dans la pile\n\
          \x20 clear          Efface l’historique, sauf les cartes épinglées\n\
          \x20 forget DURÉE   Efface ce qui a été copié depuis 5m, 15m ou 1h\n\n\
          Options\u{a0}:\n\
          \x20 --json         Écrit du JSON (status, list)\n\
          \x20 --content      Ajoute le contenu de chaque carte (list)\n\
-         \x20 --notify       Répond par une notification (pause, skip, resume, forget)\n\
+         \x20 --notify       Répond par une notification (pause, skip, resume, forget),\n\
+         \x20                ou en cas d’échec (collect, next, back)\n\
+         \x20 --plain        Laisse de côté la mise en forme du texte (take)\n\
+         \x20 --stop         Met fin à la pile (collect)\n\
          \x20 --pins         Efface aussi les cartes épinglées de ce moment (forget)\n\
          \x20 -h, --help     Affiche cette aide et quitte\n\
          \x20 -V, --version  Affiche la version et quitte",
@@ -48,6 +54,26 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "La prochaine copie ne sera pas gardée. La suivante le sera.",
     ),
     ("cli_taken", "La carte est dans le presse-papiers."),
+    (
+        "cli_collects",
+        "Une pile est ouverte : chaque copie s’y ajoute. « {bin} next » les colle une par une, « {bin} collect --stop » y met fin.",
+    ),
+    (
+        "cli_pile_ended",
+        "Il n’y a plus de pile. Les cartes restent dans l’historique.",
+    ),
+    ("cli_pasted", "Collée."),
+    ("cli_next", "La carte suivante est dans le presse-papiers."),
+    ("pile_over", "La pile est vide."),
+    ("pile_left", "Il reste {count} cartes dans la pile."),
+    ("tab_next", "À coller ensuite"),
+    ("tab_open", "Une pile est ouverte"),
+    ("tab_open_words", "Chaque copie s’y ajoute"),
+    ("tab_coming", "encore en route"),
+    ("tab_left_out", "{count} écartées"),
+    ("tab_left_out_one", "1 écartée"),
+    ("pile_stop", "Finir la pile"),
+    ("pile_left_one", "Il reste 1 carte dans la pile."),
     (
         "cli_show_picture",
         "Cette carte est une image. Envoyez-la dans un fichier\u{a0}: {bin} show {card} > {file}",
@@ -127,11 +153,27 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "refusal_paused",
-        "L’enregistrement est déjà en pause\u{a0}: aucune prochaine copie à laisser de côté.",
+        "L’enregistrement est déjà en pause\u{a0}: aucune copie n’est lue avant la reprise.",
     ),
     (
         "refusal_nothing_to_undo",
         "Il n’y a plus de carte à faire revenir\u{a0}: les 10 secondes sont passées.",
+    ),
+    (
+        "refusal_no_pile",
+        "Aucune pile n’attend : il n’y a rien à coller.",
+    ),
+    (
+        "refusal_pile_coming",
+        "La prochaine copie est encore en route. Réessayez dans un instant.",
+    ),
+    (
+        "refusal_pile_at_start",
+        "Rien n’a encore été collé de cette pile.",
+    ),
+    (
+        "refusal_no_window",
+        "Aucune fenêtre n’a pris la carte, et la pile n’a pas avancé. Cliquez dans la fenêtre, puis réessayez.",
     ),
     (
         "refusal_not_on_this_system",
@@ -812,6 +854,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("shortcut_skip", "Ne pas garder la prochaine copie"),
     ("shortcut_pause", "Mettre en pause pendant 10 minutes"),
+    (
+        "shortcut_pile",
+        "Copier plusieurs fois, puis coller dans le même ordre",
+    ),
+    (
+        "shortcut_pile_desc",
+        "Pour un formulaire de plusieurs champs : le premier raccourci ouvre une pile, et chaque copie s’y ajoute. Le second colle la carte suivante dans la fenêtre qui a le clavier. Un onglet en bas de l’écran montre ce qui reste. La pile finit quand elle est vide, ou après 5 minutes sans servir.",
+    ),
+    (
+        "shortcut_pile_elsewhere",
+        "Tachy ne colle seul que sur Hyprland. Ici, le second raccourci met la carte dans le presse-papiers et c’est vous qui la collez.",
+    ),
+    ("shortcut_collect", "{keys} ouvre la pile :"),
+    ("shortcut_next", "{keys} colle la carte suivante :"),
     (
         "shortcut_line_too",
         "{keys}\u{a0}: cette ligne va dans le même fichier. Une notification répond au raccourci.",

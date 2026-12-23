@@ -6,6 +6,7 @@
 
 mod keeper;
 
+use super::card::CardId;
 use super::clipboard::{self, Shared, Support, Watched};
 use super::control::{self, Answer, NotKept, Refusal, Request, Status};
 use super::history::{self, History, Home, StorageProblem};
@@ -63,6 +64,12 @@ enum Event {
     Prepared {
         number: u64,
         offer: clipboard::Prepared,
+    },
+    /// A card of the pile was pasted, or could not be.
+    Dealt {
+        card: CardId,
+        result: Result<(), Refusal>,
+        asker: Asker,
     },
 }
 

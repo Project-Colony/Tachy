@@ -1,6 +1,8 @@
 //! The one that decides: what enters the history, what leaves it, and what goes
 //! back on the clipboard.
 
+mod dealer;
+
 use super::{Asker, Event, ReadSettings};
 use crate::engine::card::name;
 use crate::engine::card::{CardId, Content, Draft};
@@ -13,9 +15,10 @@ use crate::engine::left_out;
 use crate::engine::lock::Lock;
 use crate::engine::origin::Owner;
 use crate::engine::pause::Pause;
+use crate::engine::pile::Pile;
 use crate::engine::places::Places;
 use crate::engine::settings::{Limits, Settings};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, PoisonError};
@@ -83,11 +86,37 @@ impl ComesBack {
     }
 }
 
+/// A card that goes on the clipboard, and how.
+#[derive(Debug, Clone, Copy)]
+struct Wish {
+    card: CardId,
+    /// Without the formatting of its text.
+    is_plain: bool,
+    /// It keeps its place among the cards: others of the pile follow.
+    is_in_a_row: bool,
+}
+
+impl Wish {
+    fn new(card: CardId, is_plain: bool) -> Self {
+        Self {
+            card,
+            is_plain,
+            is_in_a_row: false,
+        }
+    }
+
+    fn in_a_row(card: CardId) -> Self {
+        Self {
+            is_in_a_row: true,
+            ..Self::new(card, false)
+        }
+    }
+}
+
 /// An offer of Tachy that the desktop has not shown yet.
 struct Offered {
     number: u64,
-    card: CardId,
-    is_plain: bool,
+    wish: Wish,
     until: Instant,
     /// The desktop has it. Before that, a new copy takes its place.
     is_sent: bool,
@@ -143,6 +172,12 @@ pub struct Keeper {
     save_at: i64,
     status: Status,
     lock_is_known: bool,
+    /// The cards that wait to be pasted one after the other.
+    pile: Option<Pile>,
+    /// One of them is on its way to a window.
+    is_dealing: bool,
+    /// Who asked for the next ones meanwhile.
+    waiting: VecDeque<Asker>,
 }
 
 impl Keeper {
@@ -181,7 +216,14 @@ impl Keeper {
             },
             // Until the bus has answered: no alarm for the first moments.
             lock_is_known: true,
+            pile: None,
+            is_dealing: false,
+            waiting: VecDeque::new(),
         };
+        keeper.pile = Pile::read(&keeper.places, history::now());
+        if keeper.pile_now().is_some() {
+            dealer::show_the_tab();
+        }
         keeper.reload();
         keeper
     }
@@ -222,6 +264,11 @@ impl Keeper {
             Event::Watched(watched) => self.hear(*watched),
             Event::Settled { ticket, comes_back } => self.settled(ticket, comes_back),
             Event::Prepared { number, offer } => self.prepared(number, offer),
+            Event::Dealt {
+                card,
+                result,
+                asker,
+            } => self.dealt(card, result, &asker),
             Event::Lock(lock) => self.lock(lock),
             Event::Asked(request, asker) => self.answer(request, asker),
         }
@@ -269,6 +316,15 @@ impl Keeper {
             // this copy is not to be read.
             self.forget_old_pause(history::now());
         }
+        // The first report is about a copy that was there before the daemon.
+        if let Some(pile) = self.pile.as_mut().filter(|_| ticket > 1) {
+            match &watch {
+                Watch::Reading => pile.expect(ticket),
+                Watch::NotKept(reason) => pile.leave_out(reason, history::now()),
+                Watch::Own(_) => {}
+            }
+            self.pile_changed();
+        }
         match watch {
             Watch::Own(number) => self.offer_shown(number),
             Watch::Reading => {
@@ -311,6 +367,18 @@ impl Keeper {
             })
         });
         self.save_at = history::now() + NEXT_TRY;
+        if let Some(pile) = &mut self.pile {
+            let now = history::now();
+            let card = match &kept {
+                Ok(Held::Kept { card, .. }) => Some(*card),
+                _ => None,
+            };
+            pile.arrived(ticket, card, now);
+            if let Err(reason) = &kept {
+                pile.leave_out(reason, now);
+            }
+            self.pile_changed();
+        }
         if let (Err(NotKept::Emptied), Some(card)) = (&kept, before) {
             self.take_back(card);
         }
@@ -398,16 +466,17 @@ impl Keeper {
             return;
         }
         self.held = Held::Nothing;
-        if comes_back && let Err(refusal) = self.offer(card, false, None) {
+        if comes_back && let Err(refusal) = self.offer(Wish::new(card, false), None) {
             tracing::warn!("the last copy is not given back: {refusal:?}");
         }
     }
 
     /// Puts a card on the clipboard. The answer comes when the desktop shows
     /// it.
-    fn offer(&mut self, card: CardId, is_plain: bool, asker: Option<Asker>) -> Result<(), Refusal> {
+    fn offer(&mut self, wish: Wish, asker: Option<Asker>) -> Result<(), Refusal> {
+        let card = wish.card;
         let (content, formats) = self.with_history(|history| {
-            let formats = if is_plain {
+            let formats = if wish.is_plain {
                 Vec::new()
             } else {
                 history.formats(card)?
@@ -419,8 +488,7 @@ impl Keeper {
         let number = self.last_offer;
         let replaced = self.offered.replace(Offered {
             number,
-            card,
-            is_plain,
+            wish,
             until: Instant::now() + PREPARING,
             is_sent: false,
             asker,
@@ -458,12 +526,14 @@ impl Keeper {
             return;
         };
         let held = Held::Ours {
-            card: offered.card,
-            is_plain: offered.is_plain,
+            card: offered.wish.card,
+            is_plain: offered.wish.is_plain,
         };
         self.now_holds(history::now(), Ok(held));
         if let Some(asker) = offered.asker {
-            self.renew(offered.card);
+            if !offered.wish.is_in_a_row {
+                self.renew(offered.wish.card);
+            }
             let _ = asker.send(Ok(self.status()));
         }
     }
@@ -477,7 +547,7 @@ impl Keeper {
                     self.renew(card);
                     Ok(())
                 } else {
-                    match self.offer(card, is_plain, Some(asker.clone())) {
+                    match self.offer(Wish::new(card, is_plain), Some(asker.clone())) {
                         // Answered later, by `offer_shown`.
                         Ok(()) => return,
                         refused => refused,
@@ -486,7 +556,7 @@ impl Keeper {
             }
             Request::Make(text) => {
                 let made = self.make(text);
-                match made.and_then(|card| self.offer(card, true, Some(asker.clone()))) {
+                match made.and_then(|card| self.offer(Wish::new(card, true), Some(asker.clone()))) {
                     Ok(()) => return,
                     refused => refused,
                 }
@@ -525,6 +595,17 @@ impl Keeper {
             Request::Skip if self.pause().is_on(history::now()) => Err(Refusal::Paused),
             Request::Skip => self.set_pause(Pause::NextCopy),
             Request::Resume => self.set_pause(Pause::No),
+            Request::Collect => self.collect(),
+            Request::Pile(cards) => match self.start_pile(&cards, asker.clone()) {
+                Ok(()) => return,
+                refused => refused,
+            },
+            Request::Next => return self.deal(asker),
+            Request::Back => self.step_back(),
+            Request::EndPile => {
+                self.end_pile();
+                Ok(())
+            }
             Request::Reload => {
                 self.reload();
                 Ok(())
@@ -584,7 +665,7 @@ impl Keeper {
             Some((ticket, held)) if ticket == self.ticket && matches!(self.held, Held::Nothing) => {
                 if let Held::Ours { card, is_plain } = held {
                     // The clipboard was emptied with it.
-                    self.offer(card, is_plain, None)?;
+                    self.offer(Wish::new(card, is_plain), None)?;
                 } else {
                     left_out::write(&self.places, None);
                     self.held = held;
@@ -635,7 +716,7 @@ impl Keeper {
         }
         let goes = |card| self.history.is_from(card, since, with_pins);
         if let Some(offered) = self.offered.as_ref().filter(|offered| offered.is_sent)
-            && goes(offered.card)?
+            && goes(offered.wish.card)?
         {
             return Ok(true);
         }
@@ -657,6 +738,9 @@ impl Keeper {
     fn forget_what_arrives(&mut self) {
         self.erased_up_to = self.shared.newest();
         self.reading.clear();
+        if let Some(pile) = &mut self.pile {
+            pile.forget_what_comes();
+        }
         if matches!(self.held, Held::Reading) {
             self.held = Held::Nothing;
             if self
@@ -691,7 +775,7 @@ impl Keeper {
     fn forget_what_is_gone(&mut self) -> Option<Held> {
         let history = &self.history;
         let is_gone = |card: CardId| !history.has(card).unwrap_or(true);
-        let offered = self.offered.take_if(|offered| is_gone(offered.card));
+        let offered = self.offered.take_if(|offered| is_gone(offered.wish.card));
         let is_sent = offered.as_ref().is_some_and(|offered| offered.is_sent);
         no_answer(offered);
         let is_held = matches!(
@@ -806,6 +890,8 @@ impl Keeper {
                 self.lock_is_known = false;
             }
             Lock::Locked => {
+                // Nothing of before the lock is pasted after it.
+                self.end_pile();
                 let erased = if self.settings.clear_on_lock {
                     self.clear()
                 } else {
@@ -866,6 +952,7 @@ impl Keeper {
                     card: removed.card,
                     until: removed.until,
                 }),
+            pile: self.pile_now(),
             has_history_in_memory: self.history.home() == Home::Memory,
             in_memory: self.history.refused().cloned(),
             rescued: self.history.rescued(),
@@ -883,6 +970,7 @@ impl Keeper {
         let moving = self.status.not_moved.as_ref().map(|_| self.move_at);
         let next = expiry.into_iter().chain(save).chain(moving);
         let next = next.chain(self.pause().end());
+        let next = next.chain(self.pile.as_ref().map(Pile::until));
         let next = next.min().map_or(ROUND, |at| {
             Duration::from_secs(at.saturating_sub(now).max(0) as u64)
         });
@@ -900,6 +988,9 @@ impl Keeper {
         let is_over = self.pause().end().is_some_and(|end| end <= now);
         if is_over || self.pause_rests_until.is_some() {
             self.forget_old_pause(now);
+        }
+        if self.pile.as_ref().is_some_and(|pile| pile.until() <= now) {
+            self.end_pile();
         }
         if self.history.refused().is_some() && self.save_at <= now {
             self.save_at = now + NEXT_TRY;

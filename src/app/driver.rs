@@ -41,6 +41,24 @@ fn with_renderer<T>(work: impl FnOnce(&mut Renderer) -> T) -> T {
     result
 }
 
+/// Draws something that is not the hand, `scale` pixels for one.
+pub fn draw<Message>(view: Element<'_, Message>, size: Size, scale: f32) -> (Size<u32>, Vec<u8>) {
+    with_renderer(|renderer| {
+        let mut interface = UserInterface::build(view, size, Cache::default(), renderer);
+        let (theme, style) = (super::theme(), super::style());
+        let style = Style {
+            text_color: style.text_color,
+        };
+        interface.draw(renderer, &theme, &style, mouse::Cursor::Unavailable);
+        let pixels = Size::new(
+            (size.width * scale).ceil() as u32,
+            (size.height * scale).ceil() as u32,
+        );
+        let background = theme.palette().background;
+        (pixels, renderer.screenshot(pixels, scale, background))
+    })
+}
+
 pub struct Driver {
     pub app: App,
     pub size: Size,
@@ -267,7 +285,7 @@ impl Driver {
 
     /// The screen as pixels, `scale` of them for one.
     pub fn picture(&mut self, scale: f32) -> (Size<u32>, Vec<u8>) {
-        let theme = self.app.theme();
+        let theme = super::theme();
         let cursor = self.cursor;
         let size = Size::new(
             (self.size.width * scale).round() as u32,

@@ -5,7 +5,7 @@ mod report;
 
 #[cfg(target_os = "linux")]
 use crate::engine::control::Emptied;
-use crate::engine::control::{self, Forgot, Refusal, Request};
+use crate::engine::control::{self, Forgot, Refusal, Request, Windows};
 use crate::engine::service::NO_NEW_TRY;
 use crate::engine::{History, Places, Settings, StorageProblem, history, program};
 use crate::i18n::{self, t, t_with};
@@ -26,15 +26,24 @@ fn usage() -> String {
     t_with("usage", &[("bin", BINARY), ("name", NAME)])
 }
 
-/// Does what the arguments ask. `None` when they ask for the window.
-pub fn answer(arguments: impl Iterator<Item = OsString>) -> Option<ExitCode> {
+/// What the arguments ask to see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Window {
+    Hand,
+    /// What comes next in the pile.
+    Tab,
+}
+
+/// Does what the arguments ask, unless they ask for a window.
+pub fn answer(arguments: impl Iterator<Item = OsString>) -> Result<ExitCode, Window> {
     let command = parse(arguments);
     #[cfg(windows)]
     if command != Command::Window {
         attach_parent_console();
     }
-    Some(match command {
-        Command::Window => return None,
+    Ok(match command {
+        Command::Window => return Err(Window::Hand),
+        Command::Tab => return Err(Window::Tab),
         Command::Daemon => daemon(),
         Command::Pause { seconds, notify } => pause(seconds, notify),
         Command::Skip { notify } => ask(Request::Skip, "cli_skips", notify),
@@ -51,6 +60,20 @@ pub fn answer(arguments: impl Iterator<Item = OsString>) -> Option<ExitCode> {
         Command::List { json, content } => tell(|places| report::list(places, json, content)),
         Command::Show(card) => tell(|places| report::show(places, card)),
         Command::Clear => clear(),
+        Command::Collect { stop: true, notify } => deal(Request::EndPile, notify, |_| {
+            t("cli_pile_ended").to_string()
+        }),
+        Command::Collect { notify, .. } => deal(Request::Collect, notify, |_| {
+            t_with("cli_collects", &[("bin", BINARY)])
+        }),
+        Command::Next { notify } => deal(Request::Next, notify, |status| {
+            let is_pasted = status.windows == Some(Windows::Known);
+            let done = t(if is_pasted { "cli_pasted" } else { "cli_next" });
+            format!("{done} {}", wording::pile_left(status.pile.as_ref()))
+        }),
+        Command::Back { notify } => deal(Request::Back, notify, |status| {
+            wording::pile_left(status.pile.as_ref())
+        }),
         Command::Forget {
             seconds,
             with_pins,
@@ -92,6 +115,14 @@ fn asked(request: Request) -> Result<control::Status, String> {
 
 fn ask(request: Request, done: &str, notify: bool) -> ExitCode {
     say(asked(request).map(|_| t(done).to_string()), notify)
+}
+
+/// Something about the pile, which its tab shows: a notification tells only that
+/// it failed.
+fn deal(request: Request, notify: bool, done: impl FnOnce(&control::Status) -> String) -> ExitCode {
+    let answer = asked(request).map(|status| done(&status));
+    let failed = answer.is_err();
+    say(answer, notify && failed)
 }
 
 fn pause(seconds: Option<u32>, notify: bool) -> ExitCode {

@@ -34,6 +34,19 @@ pub enum Command {
         plain: bool,
     },
     Clear,
+    Collect {
+        /// Ends the pile instead.
+        stop: bool,
+        notify: bool,
+    },
+    Next {
+        notify: bool,
+    },
+    Back {
+        notify: bool,
+    },
+    /// Shows the pile. The daemon starts it.
+    Tab,
     Forget {
         seconds: u32,
         with_pins: bool,
@@ -61,7 +74,8 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Command {
     let known: &[&str] = match name.as_str() {
         "status" => &["--json"],
         "list" => &["--json", "--content"],
-        "pause" | "skip" | "resume" => &["--notify"],
+        "pause" | "skip" | "resume" | "next" | "back" => &["--notify"],
+        "collect" => &["--stop", "--notify"],
         "forget" => &["--pins", "--notify"],
         "take" => &["--plain"],
         _ => &[],
@@ -121,6 +135,17 @@ fn command(
             plain: has("--plain"),
         },
         "clear" => Command::Clear,
+        "collect" => Command::Collect {
+            stop: has("--stop"),
+            notify: has("--notify"),
+        },
+        "next" => Command::Next {
+            notify: has("--notify"),
+        },
+        "back" => Command::Back {
+            notify: has("--notify"),
+        },
+        "tab" => Command::Tab,
         "forget" => Command::Forget {
             seconds: needed(name, words.pop(), "argument_time", seconds)?,
             with_pins: has("--pins"),
@@ -186,6 +211,7 @@ mod tests {
     #[test]
     fn only_the_known_arguments_are_accepted() {
         let pause = |seconds, notify| Command::Pause { seconds, notify };
+        let collect = |stop, notify| Command::Collect { stop, notify };
         let take = |card, plain| Command::Take {
             card: id(card),
             plain,
@@ -206,6 +232,12 @@ mod tests {
             ("skip --notify", Command::Skip { notify: true }),
             ("resume", Command::Resume { notify: false }),
             ("clear", Command::Clear),
+            ("collect", collect(false, false)),
+            ("collect --stop", collect(true, false)),
+            ("collect --notify", collect(false, true)),
+            ("next --notify", Command::Next { notify: true }),
+            ("back", Command::Back { notify: false }),
+            ("next 2", Command::Unknown("2".into())),
             ("forget 15m", forget(900, false, false)),
             ("forget --notify 2h --pins", forget(7200, true, true)),
             ("clear --pins", Command::Unknown("--pins".into())),

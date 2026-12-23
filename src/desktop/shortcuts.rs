@@ -13,15 +13,27 @@ pub enum Shortcut {
     Skip,
     /// For ten minutes.
     Pause,
+    /// Every copy joins a pile.
+    Collect,
+    /// Pastes the next card of it.
+    Next,
 }
 
 impl Shortcut {
-    /// Held with Super and V.
+    /// Held with Super.
     fn modifier(self) -> &'static str {
         match self {
             Self::Toggle => "Shift",
-            Self::Skip => "Ctrl",
+            Self::Skip | Self::Collect | Self::Next => "Ctrl",
             Self::Pause => "Alt",
+        }
+    }
+
+    fn key(self) -> char {
+        match self {
+            Self::Toggle | Self::Skip | Self::Pause => 'V',
+            Self::Collect => 'B',
+            Self::Next => 'N',
         }
     }
 
@@ -31,11 +43,13 @@ impl Shortcut {
             // A shortcut has no terminal to say what became of it.
             Self::Skip => &["skip", "--notify"],
             Self::Pause => &["pause", "10m", "--notify"],
+            Self::Collect => &["collect", "--notify"],
+            Self::Next => &["next", "--notify"],
         }
     }
 
     pub fn keys(self) -> String {
-        format!("Super+{}+V", self.modifier())
+        format!("Super+{}+{}", self.modifier(), self.key())
     }
 }
 
@@ -92,24 +106,27 @@ impl Desktop {
     /// What binds the keys: a line for the file, or the command alone.
     pub fn bind(self, shortcut: Shortcut, program: &Path) -> String {
         let command = format!("{} {}", word(program), shortcut.arguments().join(" "));
-        let modifier = shortcut.modifier();
+        let (modifier, key) = (shortcut.modifier(), shortcut.key());
         match self {
             Self::HyprlandLua => format!(
-                "hl.bind(\"SUPER + {} + V\", hl.dsp.exec_cmd(\"{}\"))",
+                "hl.bind(\"SUPER + {} + {key}\", hl.dsp.exec_cmd(\"{}\"))",
                 modifier.to_uppercase(),
                 in_text(&command)
             ),
             // "#" starts a comment there, even inside a command.
             Self::HyprlandConf => format!(
-                "bind = SUPER {}, V, exec, {}",
+                "bind = SUPER {}, {key}, exec, {}",
                 modifier.to_uppercase(),
                 command.replace('#', "##")
             ),
-            Self::Sway => format!("bindsym Mod4+{modifier}+v exec {command}"),
+            Self::Sway => {
+                let key = key.to_ascii_lowercase();
+                format!("bindsym Mod4+{modifier}+{key} exec {command}")
+            }
             Self::Niri => {
                 let words = shortcut.arguments().iter();
                 format!(
-                    "Mod+{modifier}+V {{ spawn \"{}\"{}; }}",
+                    "Mod+{modifier}+{key} {{ spawn \"{}\"{}; }}",
                     in_text(&program.to_string_lossy()),
                     words.map(|it| format!(" \"{it}\"")).collect::<String>()
                 )
@@ -199,6 +216,16 @@ mod tests {
                 "bindsym Mod4+Alt+v exec /apps/tachy pause 10m --notify",
                 "Mod+Alt+V { spawn \"/apps/tachy\" \"pause\" \"10m\" \"--notify\"; }",
                 "/apps/tachy pause 10m --notify",
+            ]
+        );
+        assert_eq!(
+            ALL.map(|desktop| desktop.bind(Shortcut::Next, program)),
+            [
+                "hl.bind(\"SUPER + CTRL + N\", hl.dsp.exec_cmd(\"/apps/tachy next --notify\"))",
+                "bind = SUPER CTRL, N, exec, /apps/tachy next --notify",
+                "bindsym Mod4+Ctrl+n exec /apps/tachy next --notify",
+                "Mod+Ctrl+N { spawn \"/apps/tachy\" \"next\" \"--notify\"; }",
+                "/apps/tachy next --notify",
             ]
         );
         assert_eq!(

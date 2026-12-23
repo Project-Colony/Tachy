@@ -194,6 +194,11 @@ impl Screen {
         self.named(name).and_then(|shown| shown.anchor) == Some(sides)
     }
 
+    /// Whether it takes the keyboard.
+    pub fn is_exclusive(&self, name: &str) -> bool {
+        self.named(name).is_some_and(|shown| shown.is_exclusive)
+    }
+
     /// Presses a key of the surface that has the keyboard.
     pub fn press(&mut self, key: u32, held: Option<Held>) {
         let owner = self

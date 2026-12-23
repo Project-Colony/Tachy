@@ -15,12 +15,18 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 list           List the cards, the last copied first\n\
          \x20 show ID        Write what a card holds, as it was copied\n\
          \x20 take ID        Put a card on the clipboard\n\
+         \x20 collect        Open a pile, which every copy joins\n\
+         \x20 next           Paste the next card of the pile\n\
+         \x20 back           Go one step back in the pile\n\
          \x20 clear          Delete the history, except the pinned cards\n\
          \x20 forget TIME    Erase what was copied in the last 5m, 15m or 1h\n\n\
          Options:\n\
          \x20 --json         Write JSON (status, list)\n\
          \x20 --content      Add what each card holds (list)\n\
-         \x20 --notify       Answer with a notification (pause, skip, resume, forget)\n\
+         \x20 --notify       Answer with a notification (pause, skip, resume, forget),\n\
+         \x20                or when it fails (collect, next, back)\n\
+         \x20 --plain        Leave the formatting of the text out (take)\n\
+         \x20 --stop         End the pile (collect)\n\
          \x20 --pins         Erase the pinned cards of that time too (forget)\n\
          \x20 -h, --help     Print this help and exit\n\
          \x20 -V, --version  Print the version and exit",
@@ -37,6 +43,26 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "The next copy will not be kept. The one after it will.",
     ),
     ("cli_taken", "The card is on the clipboard."),
+    (
+        "cli_collects",
+        "A pile is open: every copy joins it. \"{bin} next\" pastes them one after the other, \"{bin} collect --stop\" ends it.",
+    ),
+    (
+        "cli_pile_ended",
+        "There is no pile any more. The cards stay in the history.",
+    ),
+    ("cli_pasted", "Pasted."),
+    ("cli_next", "The next card is on the clipboard."),
+    ("pile_over", "The pile is empty."),
+    ("pile_left", "{count} cards are left in the pile."),
+    ("tab_next", "Next to paste"),
+    ("tab_open", "A pile is open"),
+    ("tab_open_words", "Every copy joins it"),
+    ("tab_coming", "still arriving"),
+    ("tab_left_out", "{count} left out"),
+    ("tab_left_out_one", "1 left out"),
+    ("pile_stop", "End the pile"),
+    ("pile_left_one", "1 card is left in the pile."),
     (
         "cli_show_picture",
         "This card is a picture. Send it to a file: {bin} show {card} > {file}",
@@ -110,11 +136,27 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "refusal_paused",
-        "Recording is paused already, so there is no next copy to leave out.",
+        "Recording is paused already: no copy is read before it resumes.",
     ),
     (
         "refusal_nothing_to_undo",
         "There is no deleted card to bring back any more: the 10 seconds are over.",
+    ),
+    (
+        "refusal_no_pile",
+        "No pile is waiting: there is nothing to paste.",
+    ),
+    (
+        "refusal_pile_coming",
+        "The next copy is still arriving. Try again in a moment.",
+    ),
+    (
+        "refusal_pile_at_start",
+        "Nothing of the pile was pasted yet.",
+    ),
+    (
+        "refusal_no_window",
+        "No window took the card, so the pile did not move on. Click in the window, then try again.",
     ),
     (
         "refusal_not_on_this_system",
@@ -765,6 +807,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("shortcut_skip", "Leave the next copy out"),
     ("shortcut_pause", "Pause for 10 minutes"),
+    (
+        "shortcut_pile",
+        "Copy several times, then paste in the same order",
+    ),
+    (
+        "shortcut_pile_desc",
+        "For a form with several fields: the first shortcut opens a pile, and every copy joins it. The second one pastes the next card into the window that has the keyboard. A tab at the bottom of the screen shows what is left. The pile ends when it is empty, or after 5 minutes without use.",
+    ),
+    (
+        "shortcut_pile_elsewhere",
+        "Tachy pastes by itself on Hyprland only. Here, the second shortcut puts the card on the clipboard and you paste it.",
+    ),
+    ("shortcut_collect", "{keys} opens the pile:"),
+    ("shortcut_next", "{keys} pastes the next card:"),
     (
         "shortcut_line_too",
         "{keys}: this line goes into the same file. A notification answers the shortcut.",

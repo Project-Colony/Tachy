@@ -164,7 +164,7 @@ fn detail(history: &History, id: CardId) -> Option<Detail> {
     })
 }
 
-fn small(file: &[u8]) -> Option<Small> {
+pub fn small(file: &[u8]) -> Option<Small> {
     let picture = image::load_from_memory(file).ok()?.into_rgba8();
     let (width, height) = picture.dimensions();
     Some(Small {

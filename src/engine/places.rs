@@ -61,6 +61,16 @@ impl Places {
         Some(self.session.as_ref()?.join("left-out"))
     }
 
+    /// The cards that wait to be pasted one after the other.
+    pub fn pile(&self) -> Option<PathBuf> {
+        Some(self.session.as_ref()?.join("pile"))
+    }
+
+    /// The file that the one tab of the pile keeps locked.
+    pub fn tab_lock(&self) -> Option<PathBuf> {
+        Some(self.session.as_ref()?.join("tab.lock"))
+    }
+
     /// How long the last hands took to open.
     pub fn openings(&self) -> PathBuf {
         self.data.join("openings")

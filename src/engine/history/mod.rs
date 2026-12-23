@@ -389,6 +389,11 @@ impl History {
         Ok(cards.into_iter().map(|(_, card)| card).collect())
     }
 
+    /// One of them.
+    pub fn card(&self, id: CardId) -> Result<Option<Card>> {
+        Ok(self.cards()?.into_iter().find(|card| card.id == id))
+    }
+
     pub fn content(&self, card: CardId) -> Result<Option<Content>> {
         self.find(|shelf| shelf.content(card))
     }

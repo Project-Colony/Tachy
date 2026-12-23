@@ -75,6 +75,7 @@ pub struct State {
     screen: Screen,
 }
 
+#[derive(Clone)]
 pub struct Desktop(Arc<Mutex<State>>);
 
 impl Desktop {
@@ -160,6 +161,19 @@ impl Desktop {
         matches!(self.state().selection, Selection::Empty)
     }
 
+    /// What a program that pastes would get of a plain text, whoever offers it.
+    pub fn paste_any(&self) -> Vec<u8> {
+        const TEXT: &str = "text/plain;charset=utf-8";
+        if let Selection::Test(copy) = &self.state().selection {
+            let text = copy.iter().find(|(name, _)| *name == TEXT);
+            return match text {
+                Some((_, Reply::Bytes(bytes))) => bytes.clone(),
+                _ => panic!("no plain text there"),
+            };
+        }
+        self.paste(TEXT)
+    }
+
     /// What a program that pastes would get from the program under test.
     pub fn paste(&self, mime_type: &str) -> Vec<u8> {
         let (mut reader, writer) = std::io::pipe().unwrap();
@@ -242,7 +256,15 @@ pub struct Hyprland {
     pub orders: Arc<Mutex<Vec<String>>>,
     /// It takes the questions and gives no answer.
     pub is_silent: Arc<AtomicBool>,
+    /// There is no window of this address any more.
+    pub refuses: Arc<AtomicBool>,
+    /// What a window does with a shortcut, and what it had then.
+    pub pastes: Arc<Mutex<Option<Paste>>>,
+    pub pasted: Arc<Mutex<Vec<String>>>,
 }
+
+/// Reads the clipboard, as a window does.
+pub type Paste = Box<dyn Fn() -> String + Send>;
 
 pub const INSTANCE: &str = "test-instance";
 
@@ -258,6 +280,10 @@ impl Hyprland {
         let is_silent = Arc::new(AtomicBool::new(false));
         let (current, log) = (window.clone(), orders.clone());
         let silent = is_silent.clone();
+        let refuses = Arc::new(AtomicBool::new(false));
+        let pastes: Arc<Mutex<Option<Paste>>> = Arc::default();
+        let pasted: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (gone, paste, had) = (refuses.clone(), pastes.clone(), pasted.clone());
         thread::spawn(move || {
             let mut left = Vec::new();
             for stream in socket.incoming() {
@@ -274,8 +300,18 @@ impl Hyprland {
                     current.lock().unwrap().clone()
                 } else if request == "j/clients" {
                     format!("[{}]", current.lock().unwrap())
+                } else if gone.load(Ordering::Relaxed) {
+                    "Window not found".to_string()
                 } else {
                     log.lock().unwrap().push(request);
+                    // The window reads it after Hyprland has answered.
+                    let (paste, had) = (paste.clone(), had.clone());
+                    thread::spawn(move || {
+                        if let Some(paste) = &*paste.lock().unwrap() {
+                            let text = paste();
+                            had.lock().unwrap().push(text);
+                        }
+                    });
                     "ok".to_string()
                 };
                 let _ = stream.write_all(answer.as_bytes());
@@ -285,6 +321,9 @@ impl Hyprland {
             window,
             orders,
             is_silent,
+            refuses,
+            pastes,
+            pasted,
         }
     }
 
