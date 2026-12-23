@@ -30,6 +30,10 @@ until_true() {
   done
   fail "$1"
 }
+closed() {
+  until_true "the hand closes" '! kill -0 "$hand" 2> /dev/null'
+  wait "$hand" || fail "the hand ended with an error"
+}
 picture() { [ -z "$pictures" ] || grim "$pictures/$1.png"; }
 
 export HOME=$root/home XDG_RUNTIME_DIR=$root/run LANG=C.UTF-8
@@ -41,6 +45,9 @@ until_true "sway starts" 'compgen -G "$XDG_RUNTIME_DIR/wayland-?" > /dev/null'
 WAYLAND_DISPLAY=$(basename "$(compgen -G "$XDG_RUNTIME_DIR/wayland-?" | head -n 1)")
 SWAYSOCK=$(compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*" | head -n 1)
 export WAYLAND_DISPLAY SWAYSOCK
+
+# A keyboard that stays: the seat has none, and each wtype takes its own away.
+wtype -s 170000 &
 
 "$tachy" daemon 2> /dev/null &
 until_true "the daemon follows the clipboard" '"$tachy" status > /dev/null 2>&1'
@@ -65,7 +72,7 @@ picture sway-hand
 wtype -k Right
 sleep 0.5
 wtype -k Return
-wait "$hand"
+closed
 [ "$(wl-paste --no-newline)" = "$(printf 'the first text\n')" ] || fail "the card is not on the clipboard"
 
 # A picture outlives the program that copied it.
@@ -80,6 +87,6 @@ wl-paste --type image/png | cmp - "$(dirname "$0")/../assets/screenshots/first-l
 hand=$!
 until_true "the hand opens again" '[ "$("$tachy" status --json | jq ".openings_ms | length")" = 2 ]'
 "$tachy" toggle
-wait "$hand"
+closed
 "$tachy" status
 echo "Everything worked."
