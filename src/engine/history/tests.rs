@@ -445,3 +445,31 @@ fn the_search_looks_at_everything_that_names_a_card() {
     assert_eq!(index.find(".png"), [picture, files]);
     assert_eq!(index.find("").len(), 4);
 }
+
+#[test]
+fn the_number_of_cards_over_new_limits_is_the_number_that_goes() {
+    let mut bench = Bench::new();
+    for letter in ["a", "b", "c", "d", "e", "f"] {
+        bench.copy(&letter.repeat(100_000));
+    }
+    let pinned = bench.copy("kept");
+    bench.history.pin(pinned).unwrap();
+    let later = now() + 3 * 3600;
+    let mut limits = bench.limits;
+    for change in [
+        |limits: &mut Limits| limits.items = 5,
+        |limits: &mut Limits| limits.total_bytes = 330_000,
+        |limits: &mut Limits| limits.total_bytes = 1,
+        |limits: &mut Limits| limits.seconds = 3600,
+    ] {
+        change(&mut limits);
+        let cards = bench.history.cards().unwrap();
+        let loose: Vec<&Card> = cards.iter().filter(|card| !card.pinned).collect();
+        let expected = over(&loose, &limits, later);
+        assert!(expected > 0);
+        bench.history.clean(&limits, later).unwrap();
+        let left = bench.history.cards().unwrap().len();
+        assert_eq!(cards.len() - left, expected, "{limits:?}");
+    }
+    assert_eq!(bench.texts(), ["kept"]);
+}

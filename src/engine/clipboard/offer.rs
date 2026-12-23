@@ -22,6 +22,14 @@ pub fn offer(content: Content, number: u64) -> Result<(), copy::Error> {
     Options::new().copy_multi(sources)
 }
 
+/// Offers a text that is no card, and returns once something else is copied.
+pub fn hold(text: String) -> Result<(), copy::Error> {
+    Options::new().foreground(true).clone().copy(
+        Source::Bytes(text.into_bytes().into()),
+        MimeType::Specific(TEXT.to_string()),
+    )
+}
+
 /// Empties the clipboard, for a card that has to be forgotten.
 pub fn clear() -> Result<(), copy::Error> {
     copy::clear(copy::ClipboardType::Regular, copy::Seat::All)

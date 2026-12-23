@@ -50,6 +50,16 @@ impl Places {
         Some(self.session.as_ref()?.join("control.sock"))
     }
 
+    /// The socket that tells an open hand to close.
+    pub fn hand_socket(&self) -> Option<PathBuf> {
+        Some(self.session.as_ref()?.join("hand.sock"))
+    }
+
+    /// The file that the one open hand keeps locked.
+    pub fn hand_lock(&self) -> Option<PathBuf> {
+        Some(self.session.as_ref()?.join("hand.lock"))
+    }
+
     /// The file that the one daemon keeps locked.
     pub fn daemon_lock(&self) -> Option<PathBuf> {
         Some(self.session.as_ref()?.join("daemon.lock"))

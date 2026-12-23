@@ -7,7 +7,7 @@ mod offer;
 mod read;
 mod watch;
 
-pub use offer::{clear, offer};
+pub use offer::{clear, hold, offer};
 pub use watch::{Shared, Watch, Watched, start};
 
 use std::time::Duration;

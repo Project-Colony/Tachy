@@ -15,6 +15,12 @@ pub const FILES: &str = "text/uri-list";
 #[serde(transparent)]
 pub struct CardId(pub(super) i64);
 
+impl CardId {
+    pub fn number(self) -> i64 {
+        self.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     pub id: CardId,

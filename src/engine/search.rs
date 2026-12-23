@@ -10,7 +10,7 @@ use unicode_normalization::char::is_combining_mark;
 pub struct Index(Vec<(CardId, String)>);
 
 impl Index {
-    pub(super) fn add(&mut self, card: CardId, words: &str) {
+    pub fn add(&mut self, card: CardId, words: &str) {
         self.0.push((card, folded(words)));
     }
 

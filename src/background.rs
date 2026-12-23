@@ -5,12 +5,16 @@ use iced::Task;
 use iced::futures::channel::oneshot;
 use std::thread;
 
-/// Starts `work` at once, on a thread of its own.
+/// Does `work` on a thread of its own, once iced runs the task. A task that is
+/// dropped does nothing, which is what lets the tests press every button.
 pub fn run<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Task<T> {
-    let (sender, receiver) = oneshot::channel();
-    thread::spawn(move || {
-        let _ = sender.send(work());
-    });
+    let result = async {
+        let (sender, receiver) = oneshot::channel();
+        thread::spawn(move || {
+            let _ = sender.send(work());
+        });
+        receiver.await
+    };
     // An error means that the work panicked: there is no result to show.
-    Task::future(receiver).then(|result| result.map_or_else(|_| Task::none(), Task::done))
+    Task::future(result).then(|result| result.map_or_else(|_| Task::none(), Task::done))
 }

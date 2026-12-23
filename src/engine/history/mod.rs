@@ -82,6 +82,22 @@ fn since_1970() -> std::time::Duration {
         .unwrap_or_default()
 }
 
+/// How many of these cards, the last copied first and none of them pinned, the
+/// daemon deletes under `limits`: the same rule as in the shelf.
+pub fn over(cards: &[&Card], limits: &Limits, now: i64) -> usize {
+    let mut total = 0;
+    let mut place = 0;
+    let is_kept = |card: &&&Card| {
+        if card.copied_at <= now - limits.seconds {
+            return false;
+        }
+        place += 1;
+        total += card.bytes as i64;
+        place <= limits.items && (total <= limits.total_bytes || place == 1)
+    };
+    cards.len() - cards.iter().filter(is_kept).count()
+}
+
 impl History {
     /// For the daemon, which alone writes.
     pub fn open(places: &Places) -> Result<Self> {
