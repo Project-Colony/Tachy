@@ -60,9 +60,14 @@ impl App {
     }
 
     /// How many of the first leaves are pinned cards, and whether they are fanned
-    /// out although none of them is raised: a search can have found them.
+    /// out although none of them is raised: a search can have found them, or the
+    /// user lifted some.
     pub fn pins(&self) -> (usize, bool) {
-        (self.deck.pins(), !self.deck.typed().is_empty())
+        let has_lifted = self.cards_of(self.lifted()).any(|card| card.pinned);
+        (
+            self.deck.pins(),
+            has_lifted || !self.deck.typed().is_empty(),
+        )
     }
 
     /// The place of a leaf that was touched.
@@ -125,6 +130,12 @@ impl App {
         cards.map(move |(place, card)| {
             // The pinned cards have none: the first one is always the last copy.
             let number = (place >= pins).then(|| steps + place - pins + 1);
+            // The numbers tell the order of the lifted cards, as long as there are.
+            let number = if self.lifted().is_empty() {
+                number
+            } else {
+                self.place_in_lift(card.id)
+            };
             let mut leaf = self.leaf(number, card, now);
             if place.abs_diff(self.deck.chosen()) <= deck::READY {
                 self.explain(&mut leaf, card);
@@ -270,6 +281,7 @@ impl App {
                 .forgetting
                 .is_some_and(|forgetting| forgetting.takes(card)),
             is_formatted: card.is_formatted,
+            is_lifted: self.place_in_lift(card.id).is_some(),
             has_own_title: match &card.face {
                 _ if name.is_some() => true,
                 Face::Picture { name, .. } => name.is_some(),
@@ -346,6 +358,7 @@ impl App {
             name: None,
             is_going: false,
             is_formatted: false,
+            is_lifted: false,
         }
     }
 
@@ -455,6 +468,7 @@ fn ghosts(words: Option<String>) -> Vec<Leaf<'static>> {
             name: None,
             is_going: false,
             is_formatted: false,
+            is_lifted: false,
         })
         .collect()
 }

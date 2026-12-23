@@ -2,6 +2,7 @@
 //! daemon. The tasks go to a daemon of the test, or nowhere.
 
 mod keeping;
+mod lifting;
 
 use super::demo::{self, OVERLAY, app, id, opening, refused_copy, with, with_globals};
 use super::driver::Driver;
@@ -157,15 +158,15 @@ fn a_pinned_card_is_deleted_the_second_time_only() {
         };
         delete(&mut driver);
         assert_eq!(words(&driver.app), t("delete_pinned"));
-        assert_eq!(driver.app.about_to_delete, Some(id(2)));
+        assert_eq!(driver.app.about_to_delete, [id(2)]);
         // Another card takes the question away.
         driver.named(Named::ArrowRight, Code::ArrowRight);
-        assert_eq!(driver.app.about_to_delete, None);
+        assert_eq!(driver.app.about_to_delete, []);
         driver.named(Named::ArrowLeft, Code::ArrowLeft);
         delete(&mut driver);
-        assert_eq!(driver.app.about_to_delete, Some(id(2)), "asked again");
+        assert_eq!(driver.app.about_to_delete, [id(2)], "asked again");
         delete(&mut driver);
-        assert_eq!(driver.app.about_to_delete, None, "and done");
+        assert_eq!(driver.app.about_to_delete, [], "and done");
     });
 }
 
@@ -906,7 +907,7 @@ mod with_a_daemon {
             for (message, expected, ends) in [
                 (
                     Message::Touch(crate::ui::hand::Touch::Pin(4)),
-                    Request::Pin(id(4)),
+                    Request::Pin(vec![id(4)]),
                     false,
                 ),
                 (Message::Ask(Request::Resume), Request::Resume, false),
@@ -918,7 +919,7 @@ mod with_a_daemon {
                 ),
                 (
                     press(Named::Delete, Code::Delete, Modifiers::SHIFT),
-                    Request::Delete(id(4)),
+                    Request::Delete(vec![id(4)]),
                     false,
                 ),
                 (

@@ -44,6 +44,8 @@ pub struct Leaf<'a> {
     pub is_going: bool,
     /// The formatting of its text is kept too.
     pub is_formatted: bool,
+    /// It is taken with others.
+    pub is_lifted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -132,6 +134,8 @@ pub struct Pose {
     pub folded: f32,
     /// From 0 to 1: how much it stands out to be erased.
     pub going: f32,
+    /// From 0 to 1: how much it stands out to be taken with others.
+    pub lifted: f32,
     /// How many pinned cards there are, for the one that is above the others.
     pub stack: Option<usize>,
     /// From 0 to 1: how much it has risen.
@@ -566,8 +570,8 @@ impl Pen<'_> {
         let quiet = mix(look.line, look.accent, 0.45 * pose.hover);
         let width = 1.0 + (look.px(3.0).round() - 1.0) * pose.risen;
         let width = if look.strong { width.max(1.5) } else { width };
-        let width = width.max(1.0 + look.px(1.0) * pose.going);
-        let edge = mix(quiet, look.accent, pose.risen);
+        let width = width.max(1.0 + look.px(1.0) * pose.going.max(pose.lifted));
+        let edge = mix(quiet, look.accent, pose.risen.max(pose.lifted));
         let quad = Quad {
             bounds: pose.shown.expand(width / 2.0),
             border: border::rounded(radius.min(pose.shown.width / 2.0))
@@ -1216,12 +1220,17 @@ impl Pen<'_> {
             width: 2.0 * radius,
             height: 2.0 * radius,
         };
-        let fill = mix(look.line, look.accent, self.pose.risen);
+        let fill = mix(
+            look.line,
+            look.accent,
+            self.pose.risen.max(self.pose.lifted),
+        );
         // Cut out of what is under it, which can have the same colour.
         self.quad(disc.expand(look.px(2.0)), radius + look.px(2.0), self.fill);
         self.quad(disc, radius, fill);
         // After nine there is no key for it.
-        let (font, size, color) = match (self.pose.chosen, number) {
+        let is_on = self.pose.chosen || self.pose.lifted > 0.5;
+        let (font, size, color) = match (is_on, number) {
             (true, _) => (look.typo.bold, 13.0, contrast_on(look.accent)),
             (_, 1..=9) => (look.typo.bold, 13.0, look.on(look.line).text),
             _ => (look.typo.regular, 11.0, look.on(look.line).faint),

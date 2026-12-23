@@ -52,6 +52,29 @@ impl FileList {
         })
     }
 
+    /// Adds the files of another list that are not in this one.
+    pub fn join(&mut self, other: Self) {
+        for address in other.0 {
+            if !self.0.contains(&address) {
+                self.0.push(address);
+            }
+        }
+    }
+
+    /// Without those that are gone. What is on a server cannot be looked at, and
+    /// stays.
+    pub fn still_there(self) -> Self {
+        let is_there =
+            |path: Option<PathBuf>| path.is_none_or(|path| path.try_exists().unwrap_or(true));
+        let there: Vec<bool> = self.paths().map(is_there).collect();
+        let files = self.0.into_iter().zip(there);
+        Self(
+            files
+                .filter_map(|(file, is_there)| is_there.then_some(file))
+                .collect(),
+        )
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -228,6 +251,11 @@ mod tests {
                 ("y", State::Unknown)
             ]
         );
+        let mut there = FileList::default();
+        for _ in 0..2 {
+            there.join(FileList::from_uri_list(list.as_bytes()).still_there());
+        }
+        assert_eq!(there.names().collect::<Vec<_>>(), ["a b", "dir", "y"]);
         assert_eq!(seen[0].folder, root.to_string());
         assert_eq!(seen[3].folder, "smb://nas/x");
     }

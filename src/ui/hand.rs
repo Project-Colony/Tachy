@@ -36,6 +36,8 @@ pub enum Touch {
     Delete(u64),
     /// Brings the card closer, or puts it back.
     Look(u64),
+    /// Lifts the card to take it with others, or puts it back.
+    Lift(u64),
     /// Raises a card of which only the edge shows.
     Raise(u64),
 }
@@ -213,6 +215,8 @@ const LASTS: Duration = Duration::from_millis(160);
 const DEPTH: f32 = 34.0;
 /// How far a card that is about to go stands out of the row.
 const PULLED: f32 = 10.0;
+/// The same for one that is lifted.
+const LIFTED: f32 = 13.0;
 /// A finger or a touchpad moves this far for one card.
 const NOTCH: f32 = 60.0;
 
@@ -230,6 +234,8 @@ struct Spot {
     folded: f32,
     /// From 0 to 1: it is about to go.
     going: f32,
+    /// From 0 to 1: it is taken with others.
+    lifted: f32,
 }
 
 #[derive(Debug, Default)]
@@ -277,7 +283,8 @@ impl<'a, Message: 'a> Hand<'a, Message> {
         let close = plan::closest(&self.look, area.width, area.height);
         let between = |far: f32, near: f32| far + (near - far) * spot.grown;
         let is_chosen = index == plan.chosen();
-        let pulled = self.look.px(PULLED) * spot.going * (1.0 - spot.risen);
+        let pulled = (PULLED * spot.going).max(LIFTED * spot.lifted);
+        let pulled = self.look.px(pulled) * (1.0 - spot.risen);
         let bounds = Rectangle {
             x: area.x + place.x,
             y: area.y + between(row + place.y, 0.0) + spot.below - pulled,
@@ -292,6 +299,7 @@ impl<'a, Message: 'a> Hand<'a, Message> {
             bounds,
             folded: spot.folded,
             going: spot.going,
+            lifted: spot.lifted,
             stack: (index + 1 == self.pins).then_some(self.pins),
             risen: spot.risen,
             grown: spot.grown,
@@ -338,6 +346,7 @@ impl<'a, Message: 'a> Hand<'a, Message> {
                 below: 0.0,
                 folded: 0.0,
                 going: 0.0,
+                lifted: 0.0,
             });
         }
         for (index, leaf) in self.leaves.iter().enumerate() {
@@ -356,9 +365,11 @@ impl<'a, Message: 'a> Hand<'a, Message> {
                 },
                 folded: as_part(plan.is_folded(index)),
                 going: 0.0,
+                lifted: 0.0,
             });
             towards(&mut spot.folded, as_part(plan.is_folded(index)), 0.005);
             towards(&mut spot.going, as_part(leaf.is_going), 0.01);
+            towards(&mut spot.lifted, as_part(leaf.is_lifted), 0.01);
             towards(&mut spot.left, plan.left(index), 0.5);
             towards(&mut spot.risen, risen, 0.005);
             towards(&mut spot.grown, risen * as_part(self.is_close), 0.002);
@@ -400,6 +411,7 @@ impl<'a, Message: 'a> Hand<'a, Message> {
             // A click in a text or on a picture is not a choice.
             Part::Body if is_close => return None,
             Part::Look => Touch::Look(card),
+            Part::Body if modifiers.command() && leaf.pinned.is_some() => Touch::Lift(card),
             Part::Body => Touch::Take {
                 card,
                 paste: modifiers.shift(),
@@ -791,6 +803,7 @@ mod tests {
                 name: None,
                 is_going: false,
                 is_formatted: false,
+                is_lifted: false,
             };
             let cards = || [1, 2, 3].map(|key| leaf(key, faces::Face::Text("a")));
             let area = Rectangle::with_size(Size::new(1160.0, 222.0));

@@ -9,6 +9,7 @@ use crate::{NAME, background, cli, logging};
 use crate::{
     desktop::backdrop::{Backdrop, Veil},
     desktop::{browser, notification, overlay},
+    engine::control::{self, Request},
     engine::{clipboard, daemon::Stop, paste::Target},
     wording,
 };
@@ -81,11 +82,11 @@ pub fn hand(by_shortcut: bool, started: Instant) -> ExitCode {
         tracing::error!("cannot open the hand: {error}");
         return refuse(t("hand_cannot_open"));
     }
-    if let Some(places) = places.filter(|_| by_shortcut) {
+    if let Some(places) = places.as_ref().filter(|_| by_shortcut) {
         places.remember_shortcut();
     }
     let ending = std::mem::take(&mut *ending.lock().unwrap_or_else(PoisonError::into_inner));
-    around.finish(ending);
+    around.finish(ending, places.as_ref());
     ExitCode::SUCCESS
 }
 
@@ -232,8 +233,14 @@ impl Around {
         }
     }
 
-    fn finish(self, ending: Ending) {
+    fn finish(self, ending: Ending, places: Option<&Places>) {
         drop(self.backdrop);
+        if let Some(places) = places.filter(|_| ending.deals)
+            && let Err(refusal) = control::ask(places, Request::Next)
+        {
+            tracing::warn!("the first card of the pile is not pasted: {refusal:?}");
+            notification::show(wording::refusal(&refusal));
+        }
         if let (Some(face), Some(target)) = (ending.paste, self.target)
             && let Err(error) = target.paste(&face)
         {
@@ -283,5 +290,5 @@ impl Around {
     }
 
     /// Windows and macOS keep what was copied, and nothing is pasted there.
-    fn finish(self, _: Ending) {}
+    fn finish(self, _: Ending, _: Option<&Places>) {}
 }

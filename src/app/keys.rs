@@ -1,8 +1,9 @@
 //! The keyboard. Everything goes to the hand: letters to the search, the rest
 //! to the cards. Tab goes through the few buttons.
 
-use super::{App, How, Message};
+use super::{App, How, Message, Tone};
 use crate::engine::control::Request;
+use crate::i18n::t;
 use crate::ui::focus;
 use crate::ui::zoom::Move;
 use iced::keyboard::key::{Code, Named, Physical};
@@ -34,6 +35,12 @@ enum Deed {
     Step(i32),
     First,
     Last,
+    /// Lifts cards on the way to this many places.
+    LiftTo(i32),
+    /// Lifts the raised card, or puts it back.
+    Lift,
+    /// Another way to join the lifted texts.
+    Joint,
     /// Takes the raised card.
     Take(How),
     /// Takes the card with this number, from 0.
@@ -108,6 +115,9 @@ fn deed(event: Event, is_searching: bool, verbatim: bool) -> Option<Deed> {
             Named::ArrowRight if modifiers == Modifiers::COMMAND | Modifiers::SHIFT => {
                 Some(Deed::MovePin(1))
             }
+            Named::ArrowLeft if modifiers == Modifiers::SHIFT => Some(Deed::LiftTo(-1)),
+            Named::ArrowRight if modifiers == Modifiers::SHIFT => Some(Deed::LiftTo(1)),
+            Named::Space if modifiers == Modifiers::COMMAND && !repeat => Some(Deed::Lift),
             Named::F2 if modifiers.is_empty() && !repeat => Some(Deed::Name),
             Named::ArrowLeft => Some(Deed::Step(-1)),
             Named::ArrowRight => Some(Deed::Step(1)),
@@ -140,6 +150,7 @@ fn deed(event: Event, is_searching: bool, verbatim: bool) -> Option<Deed> {
             Some('p') if !repeat => Some(Deed::Pin),
             Some('z') if !repeat && !modifiers.shift() => Some(Deed::Undo),
             Some('h') if !repeat => Some(Deed::Forget),
+            Some('j') if !repeat => Some(Deed::Joint),
             Some('f') => Some(Deed::Verbatim),
             Some('e') if !repeat => Some(Deed::Edit),
             Some('s') if !repeat => Some(Deed::Save),
@@ -234,7 +245,7 @@ impl App {
         if matches!(deed, Deed::Take(_)) && self.is_about_to_edit() {
             return Task::none();
         }
-        let had_question = self.about_to_delete.is_some() && self.notice.is_some();
+        let had_question = !self.about_to_delete.is_empty() && self.notice.is_some();
         self.clear_notice();
 
         let done = match deed {
@@ -249,6 +260,8 @@ impl App {
             Deed::Pin
             | Deed::MovePin(_)
             | Deed::Name
+            | Deed::Lift
+            | Deed::LiftTo(_)
             | Deed::Delete
             | Deed::Edit
             | Deed::Save
@@ -267,7 +280,18 @@ impl App {
             // The last copy: the pinned cards are on its left.
             Deed::First => self.go_to(self.deck.pins()),
             Deed::Last => self.go_to(usize::MAX),
+            Deed::LiftTo(steps) => self.lift_by(steps),
+            Deed::Lift => self.lift_raised(),
+            Deed::Joint => {
+                self.change_joint();
+                Task::none()
+            }
             Deed::Take(how) => self.take_raised(how),
+            // Nobody sees the numbers then.
+            Deed::TakeAt { .. } if !self.lifted().is_empty() => {
+                self.say(Tone::Quiet, t("lift_digit").to_string());
+                Task::none()
+            }
             Deed::TakeAt { place, paste } => {
                 // The pinned cards have no number.
                 let place = self.deck.pins() + place;
@@ -281,13 +305,13 @@ impl App {
                     Task::none()
                 }
             }
-            Deed::Pin => self.pin(),
+            Deed::Pin => self.pin(self.targets()),
             Deed::MovePin(steps) => self.move_pin(steps),
             Deed::Name => {
                 self.start_naming();
                 Task::none()
             }
-            Deed::Delete => self.delete(),
+            Deed::Delete => self.delete(self.targets()),
             Deed::Undo => self.ask(Request::Undo),
             Deed::Forget => self.toggle_forgetting(),
             Deed::Closer => self.look_closer(),
@@ -318,6 +342,10 @@ impl App {
                 Task::none()
             }
             Deed::Escape if !self.deck.typed().is_empty() => self.search(String::new()),
+            Deed::Escape if !self.lifted().is_empty() => {
+                self.lifted.clear();
+                Task::none()
+            }
             Deed::Escape => return self.leave(),
         };
         // The keyboard is on the hand again, and not on a button.
@@ -536,6 +564,19 @@ mod tests {
             (Named::Backspace, Code::Backspace, CTRL, Deed::EraseWord),
             (Named::Tab, Code::Tab, NONE, Deed::Focus { forward: true }),
             (Named::F2, Code::F2, NONE, Deed::Name),
+            (Named::Space, Code::Space, CTRL, Deed::Lift),
+            (
+                Named::ArrowLeft,
+                Code::ArrowLeft,
+                Modifiers::SHIFT,
+                Deed::LiftTo(-1),
+            ),
+            (
+                Named::ArrowRight,
+                Code::ArrowRight,
+                Modifiers::SHIFT,
+                Deed::LiftTo(1),
+            ),
             (
                 Named::ArrowLeft,
                 Code::ArrowLeft,
@@ -573,6 +614,7 @@ mod tests {
             // Where an American keyboard has W.
             ("z", Code::KeyW, Deed::Undo),
             ("h", Code::KeyH, Deed::Forget),
+            ("j", Code::KeyJ, Deed::Joint),
             (",", Code::KeyM, Deed::Preferences),
             (",", Code::Comma, Deed::Preferences),
         ] {

@@ -249,6 +249,40 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_steps", "Les flèches déplacent, Entrée valide"),
     ("hint_button", "Entrée active le bouton"),
     ("hint_close", "Échap ferme"),
+    (
+        "lift_first",
+        "1 carte soulevée. Maj et une flèche en soulèvent d’autres",
+    ),
+    ("lift_lines", "Entrée copie {count} textes, un par ligne"),
+    (
+        "lift_spaces",
+        "Entrée copie {count} textes, séparés par des espaces",
+    ),
+    (
+        "lift_commas",
+        "Entrée copie {count} textes, séparés par des virgules",
+    ),
+    (
+        "lift_tabs",
+        "Entrée copie {count} textes, séparés par des tabulations",
+    ),
+    (
+        "lift_one_by_one",
+        "Entrée met {count} textes en pile, à coller un par un",
+    ),
+    (
+        "lift_pile",
+        "Entrée met {count} cartes en pile, à coller une par une",
+    ),
+    ("lift_files", "Entrée copie {count} fichiers ensemble"),
+    ("lift_lost", "{count} introuvables laissés de côté"),
+    ("lift_lost_one", "1 introuvable laissé de côté"),
+    ("lift_joint", "Autrement (Ctrl+J)"),
+    (
+        "lift_digit",
+        "Des cartes sont soulevées : Entrée les prend, Échap les repose.",
+    ),
+    ("lift_no_file", "Plus aucun de ces fichiers n’est là."),
     ("hint_search_end", "Échap finit la recherche"),
     (
         "hint_search",
@@ -339,7 +373,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("delete", "Supprimer"),
     ("delete_cards", "Supprimer {count} cartes"),
     ("delete_cards_one", "Supprimer 1 carte"),
-    ("undone", "La carte est revenue."),
+    ("undone", "{count} cartes sont revenues."),
+    ("undone_one", "La carte est revenue."),
     (
         "move_only_pins",
         "Seule une carte épinglée se déplace. Ctrl+P épingle celle-ci.",
@@ -351,6 +386,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "delete_pinned",
         "Cette carte est épinglée. Appuyez encore sur Maj+Suppr, ou sur la corbeille, pour la supprimer.",
+    ),
+    (
+        "delete_pins_among",
+        "{count} de ces cartes sont épinglées. Appuyez encore sur Maj+Suppr, ou sur la corbeille, pour toutes les supprimer.",
+    ),
+    (
+        "delete_pins_among_one",
+        "Une de ces cartes est épinglée. Appuyez encore sur Maj+Suppr, ou sur la corbeille, pour toutes les supprimer.",
     ),
     ("sign_look", "Agrandir"),
     ("sign_look_keys", "Agrandir (Haut)"),
@@ -466,6 +509,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "La dernière copie, retirée par son programme, sera effacée dans {left} s.",
     ),
     ("state_deleted", "Carte supprimée, effacée dans {left} s."),
+    (
+        "state_deleted_many",
+        "{count} cartes supprimées, effacées dans {left} s.",
+    ),
     (
         "state_not_moved",
         "L’historique n’a pas pu changer de place. {reason}",
@@ -898,6 +945,21 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "keys_plain_do",
         "Copier sans la mise en forme du texte : gras, couleurs, liens. Avec Maj en plus, le coller ainsi",
+    ),
+    ("keys_lift", "Maj+Gauche, Maj+Droite"),
+    (
+        "keys_lift_do",
+        "Soulever aussi les cartes voisines, pour les prendre ensemble. Leurs numéros donnent l’ordre. Revenir en arrière les repose",
+    ),
+    ("keys_lift_one", "Ctrl+Espace, Ctrl+clic"),
+    (
+        "keys_lift_one_do",
+        "Soulever une carte, ou la reposer. Épingler et supprimer agissent alors sur toutes les cartes soulevées",
+    ),
+    ("keys_joint", "Ctrl+J"),
+    (
+        "keys_joint_do",
+        "Joindre autrement les textes soulevés : par lignes, avec des espaces, des virgules ou des tabulations, ou les coller un par un",
     ),
     ("keys_digit", "1 à 9"),
     (

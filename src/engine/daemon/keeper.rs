@@ -8,8 +8,9 @@ use crate::engine::card::name;
 use crate::engine::card::{CardId, Content, Draft};
 use crate::engine::clipboard::{self, Shared, Watch, Watched};
 use crate::engine::control::{
-    Became, Emptied, Forgot, HiddenCard, LastCopy, NotKept, Refusal, Request, Status,
+    Became, Deleted, Emptied, Forgot, HiddenCard, LastCopy, NotKept, Refusal, Request, Status,
 };
+use crate::engine::files::FileList;
 use crate::engine::history::{self, Arrival, History, Home, StorageProblem};
 use crate::engine::left_out;
 use crate::engine::lock::Lock;
@@ -131,11 +132,11 @@ struct Coming {
     before: Option<CardId>,
 }
 
-/// A card that was deleted a moment ago.
+/// Cards that were deleted together a moment ago.
 struct Removed {
-    card: CardId,
+    cards: Vec<CardId>,
     until: i64,
-    /// What the clipboard held, if it was this card, and the number of that copy.
+    /// What the clipboard held, if it was one of them, and the number of that copy.
     held: Option<(u64, Held)>,
 }
 
@@ -407,7 +408,10 @@ impl Keeper {
     /// Its content was copied again since, or the user wants it.
     fn is_shown_again(&mut self, card: CardId) {
         self.status.taken_back.take_if(|taken| taken.card == card);
-        self.removed.retain(|removed| removed.card != card);
+        self.removed.retain_mut(|removed| {
+            removed.cards.retain(|deleted| *deleted != card);
+            !removed.cards.is_empty()
+        });
     }
 
     fn now_holds(&mut self, at: i64, kept: Result<Held, NotKept>) {
@@ -555,15 +559,29 @@ impl Keeper {
                 }
             }
             Request::Make(text) => {
-                let made = self.make(text);
+                let made = self.make(&Draft::of_text(text.into_bytes()));
                 match made.and_then(|card| self.offer(Wish::new(card, true), Some(asker.clone()))) {
                     Ok(()) => return,
                     refused => refused,
                 }
             }
-            Request::Pin(card) => found(self.with_history(|history| history.pin(card))),
-            Request::Unpin(card) => found(self.with_history(|history| history.unpin(card))),
-            Request::Delete(card) => self.delete(card),
+            Request::MakeFiles(list) => {
+                let files = FileList::from_uri_list(list.as_bytes());
+                let made = self.make(&Draft::of_files(files));
+                match made.and_then(|card| self.offer(Wish::new(card, true), Some(asker.clone()))) {
+                    Ok(()) => return,
+                    refused => refused,
+                }
+            }
+            Request::Pin(cards) => found(self.with_history(|history| history.pin(&cards))),
+            Request::Unpin(cards) => found(self.with_history(|history| {
+                let mut found = false;
+                for card in &cards {
+                    found |= history.unpin(*card)?;
+                }
+                Ok(found)
+            })),
+            Request::Delete(cards) => self.delete(&cards),
             Request::Undo => self.undo(),
             Request::Forget { since, with_pins } => match self.forget(since, with_pins) {
                 Ok(forgot) => {
@@ -618,15 +636,14 @@ impl Keeper {
         let _ = asker.send(done.map(|()| self.status()));
     }
 
-    /// A card of a text that the user changed. The one it comes from stays.
-    fn make(&mut self, text: String) -> Result<CardId, Refusal> {
+    /// A card of what the user made of others, which stay.
+    fn make(&mut self, draft: &Draft) -> Result<CardId, Refusal> {
         let limits = self.limits;
-        if text.len() as u64 > limits.item_bytes {
+        if draft.content.stored().1.len() as u64 > limits.item_bytes {
             return Err(Refusal::TooLarge(limits.item_bytes));
         }
-        let draft = Draft::of_text(text.into_bytes());
         let arrival = self.history.arrival();
-        let card = self.with_history(|history| history.add(&draft, arrival, &limits))?;
+        let card = self.with_history(|history| history.add(draft, arrival, &limits))?;
         // The same text can have a card that was deleted a moment ago.
         self.is_shown_again(card);
         Ok(card)
@@ -639,28 +656,45 @@ impl Keeper {
         }
     }
 
-    /// Hides a card. It is erased a few seconds later, or when the daemon starts
-    /// again.
-    fn delete(&mut self, card: CardId) -> Result<(), Refusal> {
+    /// Hides cards. They are erased a few seconds later, or when the daemon starts
+    /// again. One undo brings them back.
+    fn delete(&mut self, cards: &[CardId]) -> Result<(), Refusal> {
         let now = history::now();
-        found(self.with_history(|history| history.hide(card, now)))?;
+        let mut hidden = Vec::new();
+        let done = self.with_history(|history| {
+            for card in cards {
+                if history.hide(*card, now)? {
+                    hidden.push(*card);
+                }
+            }
+            Ok(())
+        });
+        if hidden.is_empty() {
+            return done.map_err(Into::into).and(Err(Refusal::NoCard));
+        }
         self.removed.retain(|removed| removed.until > now);
         let held = self.forget_what_is_gone();
         self.removed.push(Removed {
-            card,
+            cards: hidden,
             until: now + history::HIDDEN,
             held: held.map(|held| (self.ticket, held)),
         });
-        Ok(())
+        Ok(done?)
     }
 
-    /// Brings the last deleted card back, on the clipboard too if nothing else was
+    /// Brings what was deleted last back, on the clipboard too if nothing else was
     /// copied since.
     fn undo(&mut self) -> Result<(), Refusal> {
         let now = history::now();
         self.removed.retain(|removed| removed.until > now);
         let removed = self.removed.pop().ok_or(Refusal::NothingToUndo)?;
-        found(self.with_history(|history| history.show(removed.card)))?;
+        found(self.with_history(|history| {
+            let mut found = false;
+            for card in &removed.cards {
+                found |= history.show(*card)?;
+            }
+            Ok(found)
+        }))?;
         match removed.held {
             Some((ticket, held)) if ticket == self.ticket && matches!(self.held, Held::Nothing) => {
                 if let Held::Ours { card, is_plain } = held {
@@ -948,8 +982,8 @@ impl Keeper {
                 .removed
                 .iter()
                 .rfind(|removed| now < removed.until)
-                .map(|removed| HiddenCard {
-                    card: removed.card,
+                .map(|removed| Deleted {
+                    cards: removed.cards.clone(),
                     until: removed.until,
                 }),
             pile: self.pile_now(),

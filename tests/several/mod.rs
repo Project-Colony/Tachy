@@ -236,7 +236,7 @@ fn a_pile_outlives_the_daemon_and_not_a_lock_nor_a_clearing() {
     assert_eq!(world.ask(Request::Status).pile.unwrap().left, 3);
 
     let last = world.cards()[0].id;
-    world.ask(Request::Delete(last));
+    world.ask(Request::Delete(vec![last]));
     assert_eq!(world.ask(Request::Status).pile.unwrap().left, 2);
     world.ask(Request::Undo);
     assert_eq!(world.ask(Request::Status).pile.unwrap().left, 3);
@@ -359,4 +359,100 @@ fn a_tab_shows_the_pile_for_as_long_as_there_is_one() {
     until("the tab is gone for good", || {
         world.hand().is_none().then_some(())
     });
+}
+
+#[test]
+fn cards_deleted_together_come_back_with_one_undo() {
+    let world = World::new();
+    let cards = ["one", "two", "three"].map(|word| world.copy(text(word)).id);
+    world.ask(Request::Pin(vec![cards[0], cards[1]]));
+    let status = world.ask(Request::Delete(vec![cards[2], cards[0]]));
+    assert_eq!(status.deleted.unwrap().cards, [cards[2], cards[0]]);
+    assert_eq!(world.texts(), ["two"]);
+    let status = world.ask(Request::Undo);
+    assert_eq!(status.deleted, None);
+    assert_eq!(
+        status.on_clipboard,
+        Some(cards[2]),
+        "its program has it still"
+    );
+    assert_eq!(world.texts(), ["three", "two", "one"]);
+    let pinned = |world: &World| {
+        let cards = world.cards().into_iter();
+        cards.map(|card| card.pinned).collect::<Vec<_>>()
+    };
+    assert_eq!(pinned(&world), [false, true, true]);
+
+    // One of them is copied again: the undo brings the other one only.
+    world.ask(Request::Delete(vec![cards[2], cards[1]]));
+    world.copy(text("three"));
+    let status = world.ask(Request::Status);
+    assert_eq!(status.deleted.unwrap().cards, [cards[1]]);
+    world.ask(Request::Undo);
+    world.ask(Request::Unpin(cards.to_vec()));
+    assert_eq!(pinned(&world), [false; 3]);
+    let nobody: CardId = "1".parse().unwrap();
+    let missing = control::ask(&world.places, Request::Delete(vec![nobody]));
+    assert_eq!(missing, Err(Refusal::NoCard));
+}
+
+#[test]
+fn texts_are_taken_together_from_the_hand() {
+    let world = World::new();
+    world.hyprland.focus("firefox", std::process::id());
+    for word in ["one\n", "two", "three"] {
+        world.copy(text(word));
+    }
+    let hand = world.open_hand();
+    // From the second card to the third.
+    world.press(screen::RIGHT, true);
+    world.press(screen::ENTER, false);
+    ends_well(hand);
+    assert_eq!(world.desktop.paste(TEXT), b"two\none\n");
+    assert_eq!(world.texts()[0], "two\none\n", "it has a card of its own");
+    assert_eq!(world.cards().len(), 4);
+    assert!(world.hyprland.orders.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_text_and_a_picture_become_a_pile_from_the_hand() {
+    let world = World::new();
+    world.hyprland.focus("firefox", std::process::id());
+    world.copy(text("one"));
+    world.copy(vec![("image/png", bytes(png(20, 20)))]);
+    world.copy(text("three"));
+    let hand = world.open_hand();
+    world.press(screen::RIGHT, true);
+    // Shift+Enter pastes the first one, and no other.
+    world.press(screen::ENTER, true);
+    ends_well(hand);
+    assert_eq!(world.desktop.paste("image/png"), png(20, 20));
+    assert_eq!(world.hyprland.orders.lock().unwrap().len(), 1);
+    let pile = world.ask(Request::Status).pile.unwrap();
+    assert_eq!((pile.left, pile.collects), (1, false));
+    world.next().unwrap();
+    assert_eq!(world.desktop.paste_any(), b"one");
+}
+
+#[test]
+fn files_are_taken_together_without_those_that_are_gone() {
+    let world = World::new();
+    fs::write(world.path("a"), "").unwrap();
+    fs::write(world.path("b"), "").unwrap();
+    let list = |names: &[&str]| {
+        let root = world.folder.path().display();
+        let files = names.iter().map(|name| format!("\nfile://{root}/{name}"));
+        let list = format!("copy{}", files.collect::<String>());
+        vec![("x-special/gnome-copied-files", bytes(list))]
+    };
+    world.copy(list(&["b", "gone"]));
+    world.copy(list(&["a", "b"]));
+    world.copy(text("newer"));
+    let hand = world.open_hand();
+    world.press(screen::RIGHT, true);
+    world.press(screen::ENTER, false);
+    ends_well(hand);
+    let root = world.folder.path().display();
+    let expected = format!("file://{root}/a\r\nfile://{root}/b\r\n");
+    assert_eq!(world.desktop.paste("text/uri-list"), expected.as_bytes());
 }

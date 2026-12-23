@@ -171,10 +171,13 @@ impl App {
             Face::Files { count, .. } => *count,
             _ => 0,
         });
-        let lost = self.lifted.iter().map(|card| match self.deck.detail(*card) {
-            Some(Detail::Files { lost, .. }) => *lost,
-            _ => 0,
-        });
+        let lost = self
+            .lifted
+            .iter()
+            .map(|card| match self.deck.detail(*card) {
+                Some(Detail::Files { lost, .. }) => *lost,
+                _ => 0,
+            });
         Together::Files {
             files: files.sum(),
             lost: lost.sum(),
@@ -195,7 +198,8 @@ impl App {
         if is_pile {
             return self.ask_or_wait(Request::Pile(self.lifted.clone()));
         }
-        self.joined = self.cards_of(&self.lifted).next().map(|card| card.face.clone());
+        let first = self.lifted.first().and_then(|card| self.deck.get(*card));
+        self.joined = first.map(|card| card.face.clone());
         let places = self.places.as_ref();
         places.map_or(Task::none(), |places| {
             errands::join(places, self.lifted.clone(), self.prefs.joint)

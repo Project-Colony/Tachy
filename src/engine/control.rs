@@ -19,11 +19,14 @@ pub enum Request {
     /// was changed in the hand. A pause does not stop it: the user asks for it.
     /// Answered as [`Request::Take`], and [`Status::on_clipboard`] is the card.
     Make(String),
-    Pin(CardId),
-    Unpin(CardId),
-    /// The card can come back for a few seconds: [`Status::deleted`].
-    Delete(CardId),
-    /// Brings back the card that was deleted last.
+    /// The same for files: their addresses, one on each line.
+    MakeFiles(String),
+    /// All of them, or none when there is no room for all.
+    Pin(Vec<CardId>),
+    Unpin(Vec<CardId>),
+    /// They can come back for a few seconds: [`Status::deleted`].
+    Delete(Vec<CardId>),
+    /// Brings back what was deleted last.
     Undo,
     /// Erases for good what was copied or taken since that time, in seconds since
     /// 1970, or everything. The pinned cards of that time go only `with_pins`. The
@@ -100,8 +103,8 @@ pub struct Status {
     pub last: Option<LastCopy>,
     /// The copy that a program has just taken back.
     pub taken_back: Option<HiddenCard>,
-    /// The last one that the user deleted, as long as it can come back.
-    pub deleted: Option<HiddenCard>,
+    /// What the user deleted last, as long as it can come back.
+    pub deleted: Option<Deleted>,
     pub pile: Option<PileNow>,
     /// What [`Request::Forget`] did, in its own answer only.
     pub forgot: Option<Forgot>,
@@ -171,6 +174,14 @@ pub struct PileNow {
 pub struct HiddenCard {
     pub card: CardId,
     /// When it is erased, in seconds since 1970.
+    pub until: i64,
+}
+
+/// Cards that were deleted together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deleted {
+    pub cards: Vec<CardId>,
+    /// When they are erased, in seconds since 1970.
     pub until: i64,
 }
 

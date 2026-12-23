@@ -8,7 +8,7 @@ use super::demo::{self, OVERLAY, app, opening, refused_copy, with, with_globals}
 use super::driver::{self, Driver};
 use super::{App, Edit, HISTORY, Message, PRIVACY, SHORTCUTS, Surface};
 use crate::engine::StorageProblem;
-use crate::engine::control::{HiddenCard, NotKept, Refusal, Request, Status, Windows};
+use crate::engine::control::{Deleted, HiddenCard, NotKept, Refusal, Request, Status, Windows};
 use crate::engine::history::{self, Space};
 use crate::engine::programs::Programs;
 use crate::engine::search::Words;
@@ -478,7 +478,7 @@ fn pictures_of_the_search() {
             let mut driver = Driver::new(indexed(), WIDTH, HEIGHT);
             driver.write(typed);
             // The pictures are read again when the cards change.
-            let _ = driver.app.deck.wanted();
+            let _ = driver.app.deck.wanted(&[]);
             let details = demo::details(&demo::full_hand());
             let _ = driver.app.update(Message::Detailed(details));
             driver.wait(0.5);
@@ -593,7 +593,7 @@ fn pictures_of_the_line() {
             shot(heard(design(), status), name);
         }
         let pins_full = Message::Answered(
-            Request::Pin(demo::id(2)),
+            Request::Pin(vec![demo::id(2)]),
             Err(Refusal::Storage(StorageProblem::PinsFull)),
         );
         shot(with(design(), [pins_full]), "pins-full");
@@ -676,8 +676,8 @@ fn pictures_of_what_is_forgotten() {
     with_globals(|| {
         let deleted = Status {
             on_clipboard: Some(demo::id(1)),
-            deleted: Some(HiddenCard {
-                card: demo::id(2),
+            deleted: Some(Deleted {
+                cards: vec![demo::id(2)],
                 until: history::now() + 8,
             }),
             ..Status::default()
@@ -809,6 +809,90 @@ fn pictures_of_the_pile() {
             ..Status::default()
         };
         self::shot(heard(design(), waiting), "pile-waits");
+    });
+}
+
+#[test]
+fn pictures_of_the_lifted_cards() {
+    with_globals(|| {
+        let lift = |cards: Vec<Card>, places: &[usize], width, height| {
+            let ids: Vec<CardId> = places.iter().map(|place| cards[*place].id).collect();
+            let mut driver = Driver::new(app(cards), width, height);
+            for id in ids {
+                let _ = raise(&mut driver, id);
+                let space = iced::keyboard::Key::Named(Named::Space);
+                driver.press(space, Code::Space, Modifiers::COMMAND);
+            }
+            driver.wait(0.6);
+            driver
+        };
+        let of_design = |places: &[usize]| lift(demo::hand(), places, WIDTH, HEIGHT);
+        save(&mut of_design(&[2]), "lift-one");
+        let mut texts = of_design(&[3, 0, 2]);
+        save(&mut texts, "lift-texts");
+        driver_goes_left(&mut texts);
+        save(&mut texts, "lift-beside");
+        let mut ways = of_design(&[0, 2]);
+        for way in ["spaces", "commas", "tabs", "pile"] {
+            press_with(&mut ways, "j", Code::KeyJ);
+            save(&mut ways, &format!("lift-{way}"));
+        }
+        save(&mut of_design(&[1, 0]), "lift-mixed");
+        save(
+            &mut lift(demo::full_hand(), &[14, 15], WIDTH, HEIGHT),
+            "lift-files",
+        );
+        save(
+            &mut lift(demo::full_hand(), &[0, 2, 5, 6], 1920.0, 1080.0),
+            "lift-1920x1080",
+        );
+        save(
+            &mut lift(demo::hand(), &[0, 2], 700.0, 420.0),
+            "lift-700x420",
+        );
+        save(
+            &mut lift(demo::hand(), &[0, 2], 380.0, 300.0),
+            "lift-380x300",
+        );
+        save(
+            &mut lift(demo::pinned_hand(), &[5, 6, 0], WIDTH, HEIGHT),
+            "lift-pins",
+        );
+        let mut asks = lift(demo::pinned_hand(), &[5, 6, 0], WIDTH, HEIGHT);
+        let delete = iced::keyboard::Key::Named(Named::Delete);
+        asks.press(delete, Code::Delete, Modifiers::SHIFT);
+        asks.wait(0.1);
+        save(&mut asks, "lift-delete-pins");
+        colony_ui::set_active_theme("stellar_blade", "enya");
+        save(&mut of_design(&[3, 0, 2]), "lift-light");
+        crate::preferences::Prefs::default().apply();
+        set_locale(Locale::En);
+        save(&mut of_design(&[3, 0, 2]), "lift-en");
+    });
+}
+
+fn driver_goes_left(driver: &mut Driver) {
+    driver.named(Named::ArrowLeft, Code::ArrowLeft);
+    driver.wait(0.5);
+}
+
+#[test]
+fn pictures_of_the_formatting() {
+    with_globals(|| {
+        let formatted = || {
+            let mut cards = demo::pinned_hand();
+            for place in [0, 2, 3, 5] {
+                cards[place].is_formatted = true;
+            }
+            cards
+        };
+        shot(app(formatted()), "formatted");
+        let mut driver = Driver::new(app(formatted()), WIDTH, HEIGHT);
+        let _ = raise(&mut driver, demo::pinned_hand()[5].id);
+        driver.wait(0.6);
+        save(&mut driver, "formatted-pin");
+        let mut close = close(formatted(), 0, WIDTH, HEIGHT);
+        save(&mut close, "close-formatted");
     });
 }
 

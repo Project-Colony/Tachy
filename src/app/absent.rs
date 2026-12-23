@@ -2,7 +2,7 @@
 //! says why, and nothing of what was copied.
 
 use super::{App, Reading};
-use crate::engine::control::{Became, HiddenCard, NotKept, Refusal};
+use crate::engine::control::{Became, NotKept, Refusal};
 use crate::i18n::{t, t_with};
 use crate::ui::faces::{Face, Leaf};
 use crate::wording;
@@ -37,6 +37,7 @@ impl App {
                 has_own_note: false,
                 name: None,
                 is_going: false,
+                is_lifted: false,
                 is_formatted: false,
             })
         };
@@ -58,7 +59,7 @@ impl App {
         if let Some(taken) = &status.taken_back {
             let words = t_with(
                 "absent_taken_back_words",
-                &[("left", &erased_in(taken, now))],
+                &[("left", &erased_in(taken.until, now))],
             );
             return say('\u{f0e2}', "absent_taken_back", words, None);
         }
@@ -89,6 +90,6 @@ impl App {
 }
 
 /// The seconds that are left to bring a hidden card back.
-pub(super) fn erased_in(taken: &HiddenCard, now: i64) -> String {
-    (taken.until - now).max(1).to_string()
+pub(super) fn erased_in(until: i64, now: i64) -> String {
+    (until - now).max(1).to_string()
 }

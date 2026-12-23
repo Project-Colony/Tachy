@@ -232,6 +232,37 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("hint_steps", "Arrows move, Enter does it"),
     ("hint_button", "Enter presses the button"),
     ("hint_close", "Escape closes"),
+    (
+        "lift_first",
+        "1 lifted card. Shift and an arrow lift others",
+    ),
+    ("lift_lines", "Enter copies {count} texts, each on its line"),
+    (
+        "lift_spaces",
+        "Enter copies {count} texts, with spaces between",
+    ),
+    (
+        "lift_commas",
+        "Enter copies {count} texts, with commas between",
+    ),
+    ("lift_tabs", "Enter copies {count} texts, with tabs between"),
+    (
+        "lift_one_by_one",
+        "Enter makes a pile of {count} texts, to paste one by one",
+    ),
+    (
+        "lift_pile",
+        "Enter makes a pile of {count} cards, to paste one by one",
+    ),
+    ("lift_files", "Enter copies {count} files together"),
+    ("lift_lost", "{count} are gone and left out"),
+    ("lift_lost_one", "1 is gone and left out"),
+    ("lift_joint", "Other way (Ctrl+J)"),
+    (
+        "lift_digit",
+        "Cards are lifted: Enter takes them, Escape puts them back.",
+    ),
+    ("lift_no_file", "None of these files is there any more."),
     ("hint_search_end", "Escape ends the search"),
     (
         "hint_search",
@@ -319,7 +350,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("delete", "Delete"),
     ("delete_cards", "Delete {count} cards"),
     ("delete_cards_one", "Delete 1 card"),
-    ("undone", "The card is back."),
+    ("undone", "{count} cards are back."),
+    ("undone_one", "The card is back."),
     (
         "move_only_pins",
         "Only a pinned card can be moved. Ctrl+P pins this one.",
@@ -331,6 +363,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "delete_pinned",
         "This card is pinned. Press Shift+Delete again, or click the bin again, to delete it.",
+    ),
+    (
+        "delete_pins_among",
+        "{count} of these cards are pinned. Press Shift+Delete again, or the bin, to delete them all.",
+    ),
+    (
+        "delete_pins_among_one",
+        "One of these cards is pinned. Press Shift+Delete again, or the bin, to delete them all.",
     ),
     ("sign_look", "Bring closer"),
     ("sign_look_keys", "Bring closer (Up)"),
@@ -431,6 +471,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "The last copy, taken back by its program, will be erased in {left} s.",
     ),
     ("state_deleted", "Card deleted, erased in {left} s."),
+    (
+        "state_deleted_many",
+        "{count} cards deleted, erased in {left} s.",
+    ),
     ("state_not_moved", "The history could not move. {reason}"),
     (
         "state_behind",
@@ -851,6 +895,21 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "keys_plain_do",
         "Copy without the formatting of the text: bold, colours, links. With Shift too, paste it that way",
+    ),
+    ("keys_lift", "Shift+Left, Shift+Right"),
+    (
+        "keys_lift_do",
+        "Lift the neighbouring cards too, to take them together. Their numbers give the order. Going back puts them back",
+    ),
+    ("keys_lift_one", "Ctrl+Space, Ctrl+click"),
+    (
+        "keys_lift_one_do",
+        "Lift one card, or put it back. Pinning and deleting then act on all the lifted cards",
+    ),
+    ("keys_joint", "Ctrl+J"),
+    (
+        "keys_joint_do",
+        "Join the lifted texts another way: on lines, with spaces, commas or tabs, or paste them one by one",
     ),
     ("keys_digit", "1 to 9"),
     (

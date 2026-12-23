@@ -8,7 +8,7 @@ use crate::app::forget::{Answer, Span};
 use crate::app::{App, Edit, Message, PRIVACY, Tone};
 use crate::engine::Card;
 use crate::engine::control::{
-    Emptied, Forgot, HiddenCard, NotKept, Refusal, Request, Status, Windows,
+    Deleted, Emptied, Forgot, NotKept, Refusal, Request, Status, Windows,
 };
 use crate::engine::history;
 use crate::engine::programs::Programs;
@@ -182,8 +182,8 @@ fn a_deleted_card_can_come_back_and_rises_then() {
         left.remove(1);
         let deleted = Status {
             on_clipboard: Some(id(1)),
-            deleted: Some(HiddenCard {
-                card: id(2),
+            deleted: Some(Deleted {
+                cards: vec![id(2)],
                 until: history::now() + 8,
             }),
             ..Status::default()
@@ -205,7 +205,7 @@ fn a_deleted_card_can_come_back_and_rises_then() {
         let back = Message::Answered(Request::Undo, Ok(Status::default()));
         hand = with(hand, [back, Message::Read(Ok(Some(demo::hand())))]);
         assert_eq!(hand.raised_card().unwrap().id, id(2));
-        assert_eq!(words(&hand), t("undone"));
+        assert_eq!(words(&hand), t("undone_one"));
 
         let nothing = Message::Answered(Request::Undo, Err(Refusal::NothingToUndo));
         assert_eq!(with(hand, [nothing]).state_line().tone, Tone::Error);
@@ -228,8 +228,8 @@ fn the_button_that_brings_a_card_back_is_on_every_screen() {
                         ..Status::default()
                     })
                 };
-                let hidden = HiddenCard {
-                    card: id(9),
+                let hidden = Deleted {
+                    cards: vec![id(9)],
                     until: history::now() + 8,
                 };
                 let count = |last: Message| {

@@ -1,7 +1,7 @@
 //! What the daemon and the hand do to keep and to forget.
 
 use super::*;
-use tachy::engine::control::{Emptied, HiddenCard, Windows};
+use tachy::engine::control::{Deleted, Emptied, Windows};
 
 impl World {
     /// Makes the clock of the hidden cards go on.
@@ -51,12 +51,9 @@ fn forget(seconds: i64, with_pins: bool) -> Request {
 fn a_deleted_card_comes_back_or_is_erased_ten_seconds_later() {
     let world = World::new();
     let card = world.copy(text("erased-marker")).id;
-    let status = world.ask(Request::Delete(card));
-    let HiddenCard {
-        card: deleted,
-        until: end,
-    } = status.deleted.unwrap();
-    assert_eq!(deleted, card);
+    let status = world.ask(Request::Delete(vec![card]));
+    let Deleted { cards, until: end } = status.deleted.unwrap();
+    assert_eq!(cards, [card]);
     assert!((8..=10).contains(&(end - history::now())));
     assert!(world.cards().is_empty());
     // Its program still offers it, and it counts as the copy again.
@@ -66,7 +63,7 @@ fn a_deleted_card_comes_back_or_is_erased_ten_seconds_later() {
     let nothing = control::ask(&world.places, Request::Undo);
     assert_eq!(nothing, Err(Refusal::NothingToUndo));
 
-    world.ask(Request::Delete(card));
+    world.ask(Request::Delete(vec![card]));
     world.let_ten_seconds_go();
     assert!(!world.is_on_the_disk("erased-marker"));
     assert_eq!(
@@ -79,11 +76,11 @@ fn a_deleted_card_comes_back_or_is_erased_ten_seconds_later() {
 fn the_last_deleted_card_comes_back_first() {
     let world = World::new();
     let cards = ["a", "b", "c"].map(|letter| world.copy(text(letter)).id);
-    world.ask(Request::Pin(cards[0]));
+    world.ask(Request::Pin(vec![cards[0]]));
     for card in cards {
-        world.ask(Request::Delete(card));
+        world.ask(Request::Delete(vec![card]));
     }
-    let deleted = |status: Status| status.deleted.map(|deleted| deleted.card);
+    let deleted = |status: Status| status.deleted.map(|deleted| deleted.cards[0]);
     assert_eq!(deleted(world.ask(Request::Status)), Some(cards[2]));
     // One of them is copied again: there is nothing left to undo about it.
     world.copy(text("c"));
@@ -101,13 +98,13 @@ fn undo_gives_back_the_clipboard_unless_something_was_copied_since() {
     world.copy(text("two"));
     world.ask(Request::Take(card));
     assert_eq!(world.desktop.paste(TEXT), b"one");
-    world.ask(Request::Delete(card));
+    world.ask(Request::Delete(vec![card]));
     world.is_emptied();
     world.ask(Request::Undo);
     until("the card is offered again", || world.desktop.offered());
     assert_eq!(world.desktop.paste(TEXT), b"one");
 
-    world.ask(Request::Delete(card));
+    world.ask(Request::Delete(vec![card]));
     world.is_emptied();
     world.copy(text("three"));
     world.ask(Request::Undo);
@@ -123,10 +120,10 @@ fn undo_gives_back_the_clipboard_unless_something_was_copied_since() {
 fn a_card_that_was_waiting_is_erased_when_the_daemon_starts_again() {
     let mut world = World::new();
     let pinned = world.copy(text("pinned-marker")).id;
-    world.ask(Request::Pin(pinned));
+    world.ask(Request::Pin(vec![pinned]));
     let card = world.copy(text("erased-marker")).id;
-    world.ask(Request::Delete(card));
-    world.ask(Request::Delete(pinned));
+    world.ask(Request::Delete(vec![card]));
+    world.ask(Request::Delete(vec![pinned]));
     // This is a kill -9.
     world.stop();
     assert!(world.is_in_the_data("erased-marker"));
@@ -164,7 +161,7 @@ fn forgetting_takes_the_clipboard_and_leaves_what_is_older() {
 fn forgetting_leaves_the_clipboard_to_an_older_or_a_pinned_card() {
     let world = World::new();
     let card = world.copy(text("pinned")).id;
-    world.ask(Request::Pin(card));
+    world.ask(Request::Pin(vec![card]));
     let forgot = world.ask(forget(300, false)).forgot.unwrap();
     assert_eq!(
         (forgot.cards, forgot.clipboard),
@@ -237,7 +234,7 @@ fn a_text_that_is_written_again_is_not_a_deleted_card_any_more() {
     let world = World::new();
     let card = world.copy(text("same")).id;
     world.copy(text("other"));
-    world.ask(Request::Delete(card));
+    world.ask(Request::Delete(vec![card]));
     let status = world.ask(Request::Make("same".into()));
     assert_eq!((status.deleted, status.on_clipboard), (None, Some(card)));
     assert_eq!(world.texts(), ["same", "other"]);
@@ -253,7 +250,7 @@ fn a_daemon_killed_at_any_moment_of_a_move_keeps_every_card() {
         world.copy(vec![(TEXT, bytes(large))]);
     }
     let pinned = world.cards()[3].id;
-    world.ask(Request::Pin(pinned));
+    world.ask(Request::Pin(vec![pinned]));
     let count = |world: &World| world.cards().len();
     for round in 0..24 {
         let is_in_memory = round % 2 == 0;
@@ -285,7 +282,7 @@ fn the_last_minutes_can_be_erased_from_a_terminal_with_or_without_the_daemon() {
     let old = world.copy(text("old")).id;
     world.age(old, 3600);
     let pinned = world.copy(text("pinned")).id;
-    world.ask(Request::Pin(pinned));
+    world.ask(Request::Pin(vec![pinned]));
     world.copy(text("a"));
     let said = |world: &World, arguments: &[&str]| {
         let (code, said) = run(world, arguments);
@@ -448,7 +445,7 @@ fn a_history_in_memory_writes_no_copy_on_the_disk() {
     let mut world = World::new();
     world.copy(text("before-marker"));
     let pinned = world.copy(text("pinned")).id;
-    world.ask(Request::Pin(pinned));
+    world.ask(Request::Pin(vec![pinned]));
     world.preferences(r#"{"memory_only": true}"#);
     let status = world.ask(Request::Reload);
     assert!(status.has_history_in_memory && status.not_moved.is_none());
@@ -530,7 +527,7 @@ fn a_card_gets_a_name_and_a_pinned_one_a_place() {
     let world = World::new();
     let [a, b] = ["a", "b"].map(|letter| {
         let card = world.copy(text(letter)).id;
-        world.ask(Request::Pin(card));
+        world.ask(Request::Pin(vec![card]));
         card
     });
     world.ask(Request::Name(a, "  Une\nadresse ".into()));
@@ -557,7 +554,7 @@ fn a_lock_closes_the_hand_and_ends_the_time_of_the_deleted_cards() {
     world.start();
     world.copy(text("kept"));
     let card = world.copy(text("erased-marker")).id;
-    world.ask(Request::Delete(card));
+    world.ask(Request::Delete(vec![card]));
     let hand = world.open_hand();
     thread::sleep(LATER);
     bus.set_locked("_32", true);

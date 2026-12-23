@@ -192,6 +192,11 @@ impl Driver {
         self.wait(0.05);
     }
 
+    /// Something that only the controls hear.
+    pub fn tell(&mut self, event: keyboard::Event) {
+        self.act(&[Event::Keyboard(event)]);
+    }
+
     pub fn wheel(&mut self, lines: f32) {
         let delta = mouse::ScrollDelta::Lines { x: 0.0, y: lines };
         self.act(&[Event::Mouse(mouse::Event::WheelScrolled { delta })]);

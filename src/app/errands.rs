@@ -2,9 +2,11 @@
 //! comes back as a message, so that nothing holds the window.
 
 use super::deck::{Detail, READY, Small};
+use super::lift::Joint;
 use super::{Message, close_up};
 use crate::engine::change::Change;
 use crate::engine::control::{self, Answer, Refusal, Request};
+use crate::engine::files::FileList;
 use crate::engine::page::web_address;
 use crate::engine::save::{self, Folders};
 use crate::engine::search::Query;
@@ -280,6 +282,39 @@ pub fn save(places: &Places, card: CardId, name: String) -> Task<Message> {
             }
         })
     })
+}
+
+/// Makes one copy of several cards: texts, or lists of files.
+pub fn join(places: &Places, cards: Vec<CardId>, joint: Joint) -> Task<Message> {
+    let places = places.clone();
+    background::run(move || {
+        let read = |history: &History| {
+            let contents = cards.iter().map(|card| history.content(*card));
+            contents.collect::<Result<Vec<_>, _>>()
+        };
+        let contents = History::look(&places, read).map_err(|error| wording::storage(&error));
+        let contents = contents.map(Option::unwrap_or_default);
+        Message::Joined(contents.and_then(|contents| joined(contents, joint)))
+    })
+}
+
+fn joined(contents: Vec<Option<Content>>, joint: Joint) -> Result<Request, String> {
+    let mut texts = Vec::new();
+    let mut files = FileList::default();
+    for content in contents {
+        match content.ok_or_else(|| t("refusal_no_card").to_string())? {
+            Content::Text(text) => texts.push(String::from_utf8_lossy(&text).into_owned()),
+            Content::Files(list) => files.join(list.still_there()),
+            Content::Picture { .. } => {}
+        }
+    }
+    if !texts.is_empty() {
+        Ok(Request::Make(joint.join(&texts)))
+    } else if files.is_empty() {
+        Err(t("lift_no_file").to_string())
+    } else {
+        Ok(Request::MakeFiles(files.to_uri_list()))
+    }
 }
 
 /// The address of a link, whole.

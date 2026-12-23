@@ -2,10 +2,12 @@
 //! `screens::preferences`.
 
 use crate::NAME;
+use crate::app::lift::Joint;
 use crate::engine::Settings;
 use crate::i18n::{self, Locale};
 use colony_ui::paths;
 use colony_ui::preferences::StandardPreferences;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fs;
 use std::io::{self, Write};
@@ -20,8 +22,11 @@ const THEME: (&str, &str) = ("stellar_blade", "tachy");
 pub struct Prefs {
     #[serde(flatten)]
     pub standard: StandardPreferences,
-    #[serde(default, deserialize_with = "lenient_language")]
+    #[serde(default, deserialize_with = "lenient")]
     pub language: Language,
+    /// What stands between the texts that are taken together.
+    #[serde(default, deserialize_with = "lenient")]
+    pub joint: Joint,
     /// Read by the daemon too, when it is told that it changed.
     #[serde(default)]
     pub history: Settings,
@@ -36,6 +41,7 @@ impl Default for Prefs {
                 ..StandardPreferences::default()
             },
             language: Language::default(),
+            joint: Joint::default(),
             history: Settings::default(),
         }
     }
@@ -80,10 +86,12 @@ impl Language {
     }
 }
 
-/// A language this build does not know, or a value of the wrong type, falls
-/// back to Automatic instead of discarding the whole file, as the Colony keys
-/// next to it do.
-fn lenient_language<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Language, D::Error> {
+/// A choice this build does not know, or a value of the wrong type, falls back to
+/// the usual one instead of discarding the whole file, as the Colony keys next to
+/// it do.
+fn lenient<'de, D: Deserializer<'de>, T: Default + DeserializeOwned>(
+    deserializer: D,
+) -> Result<T, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
 }

@@ -62,6 +62,11 @@ impl Deck {
         self.cards.is_empty()
     }
 
+    /// Whether the search finds it or not.
+    pub fn get(&self, id: CardId) -> Option<&Card> {
+        self.cards.iter().find(|card| card.id == id)
+    }
+
     pub fn has(&self, id: CardId) -> bool {
         self.cards.iter().any(|card| card.id == id)
     }
@@ -266,8 +271,9 @@ impl Deck {
         self.chosen = place.min(self.found.len().saturating_sub(1));
     }
 
-    /// The cards whose details have to be read now. They count as asked for.
-    pub fn wanted(&mut self) -> Vec<CardId> {
+    /// The cards whose details have to be read now, `others` among them wherever
+    /// they are. They count as asked for.
+    pub fn wanted(&mut self, others: &[CardId]) -> Vec<CardId> {
         let around = |reach: usize| {
             let first = self.chosen.saturating_sub(reach);
             let last = (self.chosen + reach + 1).min(self.found.len());
@@ -275,8 +281,13 @@ impl Deck {
                 .iter()
                 .map(|place| &self.cards[*place])
         };
-        let kept: Vec<CardId> = around(KEPT).map(|card| card.id).collect();
+        let others = || others.iter().filter_map(|id| self.get(*id));
+        let kept = around(KEPT).chain(others());
+        let kept: Vec<CardId> = kept.map(|card| card.id).collect();
+        let near = around(READY).map(|card| card.id).collect::<Vec<_>>();
+        let far = others().filter(|card| !near.contains(&card.id));
         let wanted: Vec<CardId> = around(READY)
+            .chain(far)
             .filter(|card| matches!(card.face, Face::Picture { .. } | Face::Files { .. }))
             .map(|card| card.id)
             .filter(|id| !self.details.contains_key(id))
@@ -314,6 +325,10 @@ mod tests {
         deck.replace(cards.map(|(n, text)| demo::text(n as i64, text)).collect());
         deck.set_index(demo::index(texts));
         deck
+    }
+
+    fn first_of(deck: &Deck) -> CardId {
+        deck.card(0).unwrap().id
     }
 
     fn raised(deck: &Deck) -> i64 {
@@ -433,14 +448,17 @@ mod tests {
     fn pictures_are_asked_for_once_and_only_near_the_raised_card() {
         let mut deck = Deck::default();
         deck.replace((0..200).map(|id| demo::picture(id, None)).collect());
-        assert_eq!(deck.wanted().len(), READY + 1);
-        assert!(deck.wanted().is_empty(), "asked for already");
+        assert_eq!(deck.wanted(&[]).len(), READY + 1);
+        assert!(deck.wanted(&[]).is_empty(), "asked for already");
+        let far = deck.card(199).unwrap().id;
+        assert_eq!(deck.wanted(&[first_of(&deck), far]), [far]);
+        assert!(deck.wanted(&[far]).is_empty());
         let first = deck.card(0).unwrap().id;
         deck.set_details(vec![(first, Detail::Picture(None))]);
         assert!(deck.detail(first).is_some());
 
         deck.choose(150);
-        assert_eq!(deck.wanted().len(), 2 * READY + 1);
+        assert_eq!(deck.wanted(&[]).len(), 2 * READY + 1);
         assert!(deck.detail(first).is_none(), "out of reach, forgotten");
         deck.set_details(vec![(first, Detail::Picture(None))]);
         assert!(deck.detail(first).is_none(), "too late");

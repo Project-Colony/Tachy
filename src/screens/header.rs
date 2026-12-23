@@ -134,8 +134,10 @@ fn label(answer: Answer, is_short: bool) -> &'static str {
 impl Header {
     pub fn new(app: &App, look: &Look, width: f32) -> Self {
         let mut notice = app.state_line();
-        // These two have a button that is wanted now, and nowhere else.
-        let is_wanted = matches!(notice.action, Some(("edit_undo" | "forget_close", _)));
+        // These have a button that is wanted now, and nowhere else, or say what Enter
+        // does with several cards.
+        let is_wanted = matches!(notice.action, Some(("edit_undo" | "forget_close", _)))
+            || !app.lifted().is_empty();
         let is_hint = notice.tone == Tone::Quiet && app.notice.is_none() && !is_wanted;
         if is_hint && !app.page.open && width < look.px(plan::NARROW) {
             notice = app.why_absent().unwrap_or(notice);

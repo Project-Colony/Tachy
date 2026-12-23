@@ -166,7 +166,7 @@ fn the_same_copy_goes_to_the_front_and_keeps_its_pin() {
     assert_eq!(bench.copy("one"), first);
     assert_eq!(bench.texts(), ["one", "one\n", "two"]);
 
-    assert!(bench.history.pin(first).unwrap());
+    assert!(bench.history.pin(&[first]).unwrap());
     bench.copy("three");
     assert_eq!(bench.texts(), ["three", "one", "one\n", "two"]);
     assert_eq!(bench.copy("one"), first);
@@ -201,7 +201,7 @@ fn the_limits_take_the_oldest_and_leave_the_pins() {
     let mut bench = Bench::new();
     bench.limits.items = 3;
     let pinned = bench.copy("pinned");
-    bench.history.pin(pinned).unwrap();
+    bench.history.pin(&[pinned]).unwrap();
     for text in ["1", "2", "3", "4", "5"] {
         bench.copy(text);
     }
@@ -221,7 +221,7 @@ fn the_limits_take_the_oldest_and_leave_the_pins() {
 fn a_card_goes_when_its_time_is_over() {
     let mut bench = Bench::new();
     let pinned = bench.copy("pinned");
-    bench.history.pin(pinned).unwrap();
+    bench.history.pin(&[pinned]).unwrap();
     let old = bench.copy("old");
     let start = bench.history.cards().unwrap()[0].copied_at;
     let limits = bench.limits;
@@ -256,9 +256,9 @@ fn a_card_unpinned_after_a_long_time_does_not_vanish_at_once() {
         ..bench.limits
     };
     let card = bench.history.add(&draft, arrival, &long).unwrap();
-    assert!(bench.history.pin(card).unwrap());
+    assert!(bench.history.pin(&[card]).unwrap());
     let last = bench.copy("last");
-    assert!(bench.history.pin(card).unwrap(), "twice is not an error");
+    assert!(bench.history.pin(&[card]).unwrap(), "twice is not an error");
     let content = bench.history.content(card).unwrap();
     assert_eq!(content.as_ref(), Some(&draft.content));
     assert!(bench.history.unpin(card).unwrap());
@@ -271,7 +271,7 @@ fn a_card_unpinned_after_a_long_time_does_not_vanish_at_once() {
     );
     assert_eq!(bench.history.content(card).unwrap(), content);
     assert_eq!(bench.history.thumbnail(card).unwrap(), draft.thumbnail);
-    assert!(!bench.history.pin(CardId(12)).unwrap());
+    assert!(!bench.history.pin(&[CardId(12)]).unwrap());
     assert!(!bench.history.unpin(CardId(12)).unwrap());
 }
 
@@ -279,7 +279,7 @@ fn a_card_unpinned_after_a_long_time_does_not_vanish_at_once() {
 fn clearing_leaves_the_pins() {
     let mut bench = Bench::new();
     let pinned = bench.copy("pinned");
-    bench.history.pin(pinned).unwrap();
+    bench.history.pin(&[pinned]).unwrap();
     let gone = bench.copy("gone");
     bench.history.clear().unwrap();
     assert_eq!(bench.texts(), ["pinned"]);
@@ -325,7 +325,7 @@ fn a_pin_that_could_not_end_can_be_done_again() {
     // The two halves of a pin, without the end of it.
     fs::copy(bench.places.history(), bench.places.pins()).unwrap();
     bench.history.pins = Shelf::open(&bench.places.pins()).unwrap().unwrap();
-    assert!(bench.history.pin(card).unwrap());
+    assert!(bench.history.pin(&[card]).unwrap());
     let cards = bench.history.cards().unwrap();
     assert_eq!(cards.len(), 1);
     assert!(cards[0].pinned);
@@ -349,7 +349,7 @@ fn files_that_hold_nothing_yet_are_no_error() {
 fn a_history_whose_folder_was_deleted_starts_again() {
     let mut bench = Bench::new();
     let pinned = bench.copy("pinned");
-    bench.history.pin(pinned).unwrap();
+    bench.history.pin(&[pinned]).unwrap();
     bench.copy("before");
     fs::remove_dir_all(bench.places.history().parent().unwrap()).unwrap();
 
@@ -375,7 +375,7 @@ fn nothing_deleted_can_be_found_in_the_files() {
     assert!(bench.is_on_the_disk(sample));
     let size = fs::metadata(bench.places.history()).unwrap().len();
 
-    bench.history.pin(card).unwrap();
+    bench.history.pin(&[card]).unwrap();
     assert!(
         !fs::read(bench.places.history())
             .unwrap()
@@ -418,7 +418,7 @@ fn nobody_else_can_read_the_files() {
     }
     bench.restart();
     let card = bench.copy("a");
-    bench.history.pin(card).unwrap();
+    bench.history.pin(&[card]).unwrap();
     bench.copy("b");
 
     for file in bench.files() {
@@ -444,7 +444,7 @@ fn a_stop_in_the_middle_of_a_pin_leaves_one_card() {
 fn a_damaged_file_does_not_stop_the_program() {
     let mut bench = Bench::new();
     let pinned = bench.copy("pinned");
-    bench.history.pin(pinned).unwrap();
+    bench.history.pin(&[pinned]).unwrap();
     bench.copy("history");
     fs::write(bench.places.history(), "not a database at all").unwrap();
     bench.restart();
@@ -544,7 +544,7 @@ fn the_search_looks_at_everything_that_names_a_card() {
             Some("capture.png".into()),
         )
     });
-    bench.history.pin(text).unwrap();
+    bench.history.pin(&[text]).unwrap();
 
     let index = bench.history.index().unwrap();
     let find = |typed| {
@@ -572,7 +572,7 @@ fn the_number_of_cards_over_new_limits_is_the_number_that_goes() {
         bench.copy(&letter.repeat(100_000));
     }
     let pinned = bench.copy("kept");
-    bench.history.pin(pinned).unwrap();
+    bench.history.pin(&[pinned]).unwrap();
     let later = now() + 3 * 3600;
     let mut limits = bench.limits;
     for change in [
@@ -854,7 +854,7 @@ fn only_what_could_be_a_password_goes_when_its_program_takes_it_back() {
     let used = bench.copy("used");
     bench.history.renew(used).unwrap();
     let pinned = bench.copy("pinned");
-    bench.history.pin(pinned).unwrap();
+    bench.history.pin(&[pinned]).unwrap();
     let old = bench.copy("old");
     for (card, at) in [
         (two_lines, now()),
@@ -904,15 +904,15 @@ fn pinned_cards_have_a_limit_of_their_own() {
     let mut bench = Bench::new();
     for number in 0..MOST_PINS {
         let card = bench.copy(&number.to_string());
-        assert!(bench.history.pin(card).unwrap());
+        assert!(bench.history.pin(&[card]).unwrap());
     }
     let card = bench.copy("one more");
-    assert_eq!(bench.history.pin(card), Err(StorageProblem::PinsFull));
+    assert_eq!(bench.history.pin(&[card]), Err(StorageProblem::PinsFull));
     assert!(bench.history.has(card).unwrap());
     let first = bench.history.cards().unwrap().last().unwrap().id;
-    assert!(bench.history.pin(first).unwrap(), "it is pinned already");
+    assert!(bench.history.pin(&[first]).unwrap(), "it is pinned already");
     bench.history.unpin(first).unwrap();
-    assert!(bench.history.pin(card).unwrap());
+    assert!(bench.history.pin(&[card]).unwrap());
 
     // The room they take counts too.
     bench.history.unpin(card).unwrap();
@@ -920,7 +920,7 @@ fn pinned_cards_have_a_limit_of_their_own() {
         "UPDATE cards SET bytes = {} WHERE id = (SELECT MIN(id) FROM cards)",
         MOST_PINNED_BYTES - 10
     ));
-    assert_eq!(bench.history.pin(card), Err(StorageProblem::PinsFull));
+    assert_eq!(bench.history.pin(&[card]), Err(StorageProblem::PinsFull));
 }
 
 #[test]
@@ -938,7 +938,7 @@ fn the_page_of_a_copy_lives_and_dies_with_its_card() {
     assert_eq!(bench.history.cards().unwrap()[0].page, Some(page.clone()));
     // Copied again from elsewhere: the last page known stays.
     bench.copy("a word");
-    bench.history.pin(card).unwrap();
+    bench.history.pin(&[card]).unwrap();
     assert_eq!(bench.history.cards().unwrap()[0].page, Some(page));
     bench.erase(card);
     assert!(!bench.is_on_the_disk(b"a-page"));

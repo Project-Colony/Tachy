@@ -664,18 +664,32 @@ impl History {
         Ok(is_recent && may_go)
     }
 
-    /// `false` when there is no such card, for this and the next ones.
-    pub fn pin(&mut self, card: CardId) -> Result<bool> {
-        if self.pins.has(card)? {
-            return Ok(true);
+    /// Pins all of them, or none when there is no room for all. `false` when none of
+    /// them is there.
+    pub fn pin(&mut self, cards: &[CardId]) -> Result<bool> {
+        let (mut count, mut bytes) = (self.pins.count()?, self.pins.space()?);
+        let mut found = false;
+        let mut new = Vec::new();
+        for card in cards {
+            if self.pins.has(*card)? {
+                found = true;
+            } else if let Some(facts) = self.find(|shelf| shelf.facts(*card))? {
+                count += 1;
+                bytes += facts.bytes;
+                new.push(*card);
+            }
         }
-        let Some(facts) = self.find(|shelf| shelf.facts(card))? else {
-            return Ok(false);
-        };
-        let bytes = self.pins.space()? + facts.bytes;
-        if self.pins.count()? >= MOST_PINS || bytes > MOST_PINNED_BYTES {
+        if !new.is_empty() && (count > MOST_PINS || bytes > MOST_PINNED_BYTES) {
             return Err(StorageProblem::PinsFull);
         }
+        for card in new {
+            found |= self.pin_one(card)?;
+        }
+        Ok(found)
+    }
+
+    /// `false` when there is no such card, for this and the next ones.
+    fn pin_one(&mut self, card: CardId) -> Result<bool> {
         for shelf in [&mut self.recent].into_iter().chain(&mut self.unsaved) {
             if shelf.has(card)? {
                 shelf.move_to(&mut self.pins, card, None)?;

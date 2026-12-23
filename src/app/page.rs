@@ -210,7 +210,10 @@ impl App {
     /// again first, so that a file with a mistake in it is not replaced by the
     /// defaults without a word. A failure is shown, and the change still applies
     /// until the hand closes.
-    fn save(&mut self, change: impl FnOnce(&mut preferences::Prefs, &preferences::Prefs)) {
+    pub(super) fn save(
+        &mut self,
+        change: impl FnOnce(&mut preferences::Prefs, &preferences::Prefs),
+    ) {
         let Some(path) = &self.prefs_path else {
             return;
         };

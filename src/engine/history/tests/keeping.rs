@@ -34,7 +34,7 @@ impl Bench {
 
     fn pinned(&mut self, text: &str) -> CardId {
         let card = self.copy(text);
-        assert!(self.history.pin(card).unwrap());
+        assert!(self.history.pin(&[card]).unwrap());
         card
     }
 }
@@ -45,7 +45,7 @@ fn a_deleted_card_can_come_back_for_ten_seconds_and_not_one_more() {
         let mut bench = Bench::new();
         let card = bench.copy(MARKER);
         if is_pinned {
-            bench.history.pin(card).unwrap();
+            bench.history.pin(&[card]).unwrap();
         }
         let before = bench.history.cards().unwrap();
         let start = now();
@@ -57,7 +57,7 @@ fn a_deleted_card_can_come_back_for_ten_seconds_and_not_one_more() {
         );
         assert!(bench.history.cards().unwrap().is_empty());
         assert!(!bench.history.name(card, Some("a")).unwrap());
-        assert!(!bench.history.pin(card).unwrap());
+        assert!(!bench.history.pin(&[card]).unwrap());
         let next = bench.history.next_expiry(&limits).unwrap();
         assert_eq!(next, Some(start + HIDDEN));
 
@@ -206,7 +206,7 @@ fn the_last_minutes_go_and_nothing_before_them() {
 fn a_pinned_card_of_that_time_goes_only_when_it_is_said() {
     let mut bench = Bench::new();
     let old = bench.copied(&Draft::of_text("old".into()), 7200);
-    bench.history.pin(old).unwrap();
+    bench.history.pin(&[old]).unwrap();
     let pinned = bench.pinned("pinned");
     bench.copy("copy");
     let since = now() - 300;
@@ -306,7 +306,7 @@ fn pinned_cards_have_the_order_that_the_user_gives_them() {
 
     // Pinned again, it is new there.
     bench.history.unpin(b).unwrap();
-    bench.history.pin(b).unwrap();
+    bench.history.pin(&[b]).unwrap();
     assert_eq!(pins(&bench), ["c", "a", "b"]);
 }
 
@@ -317,7 +317,7 @@ fn a_name_follows_its_card_and_finds_it() {
     assert!(bench.history.name(card, Some("Adresse")).unwrap());
     let name = |bench: &Bench| bench.history.cards().unwrap()[0].name.clone();
     bench.copy("12 rue des Lilas");
-    bench.history.pin(card).unwrap();
+    bench.history.pin(&[card]).unwrap();
     bench.history.unpin(card).unwrap();
     bench.restart();
     assert_eq!(name(&bench).as_deref(), Some("Adresse"));
@@ -677,7 +677,7 @@ fn the_formatting_of_a_text_lives_and_dies_with_its_card() {
     assert_eq!(formats(&bench.history, card), html("second-one"));
     assert_eq!(bench.history.cards().unwrap()[0].bytes, 6 + 17);
 
-    assert!(bench.history.pin(card).unwrap());
+    assert!(bench.history.pin(&[card]).unwrap());
     bench.restart();
     assert_eq!(formats(&bench.history, card), html("second-one"));
     assert!(bench.erase(card));

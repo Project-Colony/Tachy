@@ -12,7 +12,7 @@ use colony_ui::contrast_on;
 use colony_ui::fonts::icon_font;
 use iced::alignment::Vertical;
 use iced::widget::{Column, column, container, image, row, space, text};
-use iced::{Color, ContentFit, Element, Length, Padding, border};
+use iced::{Color, ContentFit, Element, Length, Padding, Rectangle, border};
 
 const SIDE: f32 = 14.0;
 const DISC: f32 = 28.0;
@@ -27,7 +27,8 @@ pub fn view<'a>(news: &'a News, look: &Look) -> Element<'a, Message> {
 
     let is_empty = pile.left == 0;
     let fill = if is_empty { look.line } else { look.accent };
-    let count = bold(&look, pile.left.to_string(), 13.0, contrast_on(fill));
+    let size = if pile.left > 99 { 10.0 } else { 13.0 };
+    let count = bold(&look, pile.left.to_string(), size, contrast_on(fill));
     let disc = container(count.wrapping(one_line))
         .center(look.px(DISC))
         .style(move |_theme| filled(fill, look.px(DISC / 2.0)));
@@ -85,8 +86,18 @@ fn sign<'a>(news: &'a News, look: &Look) -> Element<'a, Message> {
     };
     match &news.card {
         Some((_, Some(small))) => {
+            // Cut here: the software renderer does not cut a picture that goes over
+            // its place.
+            let scale = (SIGN.width / small.size.width).max(SIGN.height / small.size.height);
+            let part = (SIGN.width / scale, SIGN.height / scale);
             let picture = image(small.picture.clone())
-                .content_fit(ContentFit::Cover)
+                .crop(Rectangle {
+                    x: ((small.size.width - part.0) / 2.0) as u32,
+                    y: 0,
+                    width: part.0 as u32,
+                    height: part.1 as u32,
+                })
+                .content_fit(ContentFit::Fill)
                 .border_radius(look.px(5.0))
                 .width(size.0)
                 .height(size.1);

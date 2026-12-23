@@ -871,8 +871,8 @@ fn a_card_is_taken_and_goes_to_the_front() {
     let nobody: CardId = serde_json::from_str("7").unwrap();
     for request in [
         Request::Take(nobody),
-        Request::Pin(nobody),
-        Request::Delete(nobody),
+        Request::Pin(vec![nobody]),
+        Request::Delete(vec![nobody]),
     ] {
         let answer = control::ask(&world.places, request);
         assert_eq!(answer, Err(Refusal::NoCard));
@@ -1057,7 +1057,7 @@ fn a_deleted_card_does_not_return_when_the_daemon_starts_again() {
     let mut world = World::new();
     let gone = (Vec::new(), Some(NotKept::Deleted));
     let card = world.copy(text("deleted")).id;
-    world.ask(Request::Delete(card));
+    world.ask(Request::Delete(vec![card]));
     assert_eq!(world.restart_and_look(), gone);
 
     world.copy(text("cleared"));
@@ -1159,11 +1159,11 @@ fn the_daemon_says_what_it_follows() {
 fn what_is_deleted_leaves_the_clipboard_too() {
     let world = World::new();
     let pinned = world.copy(text("pinned")).id;
-    world.ask(Request::Pin(pinned));
+    world.ask(Request::Pin(vec![pinned]));
     let card = world.copy(text("erased-marker")).id;
 
     // Offered by a living program: it is not for Tachy to take it away.
-    world.ask(Request::Delete(card));
+    world.ask(Request::Delete(vec![card]));
     assert!(!world.desktop.is_empty());
     assert_eq!(world.ask(Request::Status).on_clipboard, None);
     world.desktop.empty();
@@ -1273,7 +1273,7 @@ impl World {
 fn the_history_is_cleared_without_room_for_a_journal() {
     let mut world = World::new();
     let pinned = world.copy(text("pinned")).id;
-    world.ask(Request::Pin(pinned));
+    world.ask(Request::Pin(vec![pinned]));
     world.on_a_full_disk(2);
     world.ask(Request::Clear);
     assert_eq!(world.texts(), ["pinned"]);
@@ -1402,7 +1402,7 @@ fn a_script_can_ask_for_the_state_and_the_cards() {
     let first = world.copy(vec![(TEXT, Reply::Bytes(odd.clone()))]).id;
     let picture = png(30, 20);
     let second = world.copy(vec![("image/png", bytes(&picture))]).id;
-    world.ask(Request::Pin(second));
+    world.ask(Request::Pin(vec![second]));
 
     let status = json(&world, &["status", "--json"]);
     assert_eq!(status["daemon"], "running");
@@ -1706,7 +1706,7 @@ fn a_lock_clears_the_history_if_the_user_wants_it() {
     bus.add("_32", me);
     world.start();
     let pinned = world.copy(text("pinned")).id;
-    world.ask(Request::Pin(pinned));
+    world.ask(Request::Pin(vec![pinned]));
     world.copy(text("a"));
 
     // Off by default.
@@ -2122,10 +2122,13 @@ fn a_text_is_edited_with_a_french_keyboard() {
     until("it is on the clipboard", || world.desktop.offered());
     assert_eq!(world.desktop.paste(TEXT), "êëfin".as_bytes());
     assert_eq!(world.texts(), ["êëfin", "second", "fin"]);
-    // It is put back, then the hand closes.
+    // It is put back, then the hand closes. A busy computer can need longer to put
+    // it back.
     thread::sleep(LATER);
     world.press(screen::ESCAPE, false);
-    thread::sleep(LATER);
+    until("the card is put back", || {
+        world.hand().filter(|picture| picture.height < 400)
+    });
     world.press(screen::ESCAPE, false);
     ends_well(hand);
 }
