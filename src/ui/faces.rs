@@ -273,7 +273,7 @@ pub fn draw(renderer: &mut Renderer, look: &Look, leaf: &Leaf<'_>, pose: &Pose, 
         clip: seen,
     };
     pen.layer(|pen| {
-        pen.ground(leaf.face.is_outline());
+        pen.ground(&leaf.face);
         pen.face(leaf);
         pen.note(leaf);
     });
@@ -418,11 +418,16 @@ impl Pen<'_> {
         (self.pose.bounds.width - 2.0 * self.look.px(SIDE)).max(1.0)
     }
 
-    fn ground(&mut self, is_ghost: bool) {
+    fn ground(&mut self, face: &Face<'_>) {
         let (look, pose) = (self.look, self.pose);
         let radius = look.px(RADIUS);
-        if is_ghost {
-            let color = mix(look.line, look.accent, pose.risen * 0.6);
+        if face.is_outline() {
+            // One that has something to say stands out a little more.
+            let edge = match face {
+                Face::Absent { .. } => mix(look.line, self.ink.muted, 0.5),
+                _ => look.line,
+            };
+            let color = mix(edge, look.accent, pose.risen * 0.6);
             paint(self.renderer, pose.bounds, |frame| {
                 let size = frame.size();
                 let inner = Size::new(size.width - 2.0, size.height - 2.0);

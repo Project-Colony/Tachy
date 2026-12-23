@@ -237,7 +237,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("state_restarting", "Redémarrage…"),
     (
         "state_in_memory",
-        "{reason} Les nouvelles copies restent en mémoire jusqu’à la fin de la session, ou jusqu’à ce qu’il y ait de la place.",
+        "{reason} Les nouvelles restent en mémoire pour cette session.",
     ),
     (
         "state_rescued",

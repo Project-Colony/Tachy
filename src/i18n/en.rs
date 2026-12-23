@@ -229,7 +229,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("state_restarting", "Starting again…"),
     (
         "state_in_memory",
-        "{reason} New copies stay in memory until the end of the session, or until there is room.",
+        "{reason} New ones stay in memory for this session.",
     ),
     (
         "state_rescued",

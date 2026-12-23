@@ -833,6 +833,17 @@ impl App {
         keyboard::listen().map(Message::Key)
     }
 
+    /// Why the last copy has no card, for a screen where the outline that says
+    /// it does not fit beside the raised card.
+    pub fn why_absent(&self) -> Option<Notice> {
+        let words = wording::not_kept(self.status()?.last_refused()?)?;
+        Some(Notice {
+            words,
+            tone: Tone::Warning,
+            action: None,
+        })
+    }
+
     /// What the line on the right says: what just happened, or else what is
     /// wrong, or else what the keys do.
     pub fn state_line(&self) -> Notice {
@@ -895,9 +906,10 @@ impl App {
                     return quiet("state_skips", cancel);
                 }
                 // Otherwise the first place of the hand says it.
-                let not_kept = status.last_refused().filter(|_| self.shows_steps());
-                if let Some(words) = not_kept.and_then(wording::not_kept) {
-                    return warn(words, None);
+                if self.shows_steps()
+                    && let Some(notice) = self.why_absent()
+                {
+                    return notice;
                 }
                 if status.preferences_unread {
                     return warn(t("state_preferences_unread").to_string(), None);

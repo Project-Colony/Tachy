@@ -11,6 +11,8 @@ pub const MARGIN: f32 = 30.0;
 const GAP: f32 = 15.0;
 /// On both sides of the raised card.
 const WIDE_GAP: f32 = 20.0;
+/// Two cards and a part of the next one do not fit on less than this.
+pub const NARROW: f32 = 640.0;
 /// How much of the next card shows beside the raised one, so that the hand
 /// seems to go on.
 const PEEK: f32 = 0.45;

@@ -6,7 +6,7 @@ use crate::i18n::{t, t_with};
 use crate::ui::Look;
 use crate::ui::controls::{bold, cross, name, pill, words};
 use crate::ui::fit::{fit, measure};
-use crate::ui::plan::MARGIN;
+use crate::ui::plan::{self, MARGIN};
 use iced::alignment::Vertical;
 use iced::widget::{Row, column, container, row, space, text};
 use iced::{Element, Length, Padding};
@@ -38,6 +38,10 @@ pub struct Header {
 impl Header {
     pub fn new(app: &App, look: &Look, width: f32) -> Self {
         let mut notice = app.state_line();
+        let is_hint = notice.tone == Tone::Quiet && app.notice.is_none();
+        if is_hint && !app.page.open && width < look.px(plan::NARROW) {
+            notice = app.why_absent().unwrap_or(notice);
+        }
         let margin = look.px(MARGIN).min(width * 0.05);
         let room = width - 2.0 * margin;
         let long = |content: &str, font, size| {
