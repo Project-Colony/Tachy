@@ -22,8 +22,9 @@ manager marks as secret are not read.
 > on the clipboard. Hyprland, systemd, logind and the notifications are simulated
 > there. One more test does a complete trip on a real Sway without a screen. Not
 > tried yet: a real Hyprland, niri or KDE Plasma, the service in a live session,
-> pasting into another program, several monitors, fractional scaling, another
-> clipboard history at the same time.
+> pasting into another program, a real browser, several monitors, fractional
+> scaling, another clipboard history at the same time, and tesseract, Photogenic
+> or Tetrapod started by Tachy (scripts play them in the tests).
 
 ![Five cards at the bottom of the screen: a text, a raised picture, a link, a colour and three files](assets/screenshots/hand.png)
 
@@ -222,8 +223,10 @@ says so. A second clipboard history that runs beside Tachy keeps its own copies.
 On the first launch three cards come before the history. The first one starts the
 service, the second one copies the line that binds a key, for Hyprland, Sway or
 niri. Tachy proposes Super+Shift+V and never changes the configuration of the
-desktop itself. A line in the window mentions the shortcut until you have copied
-it, or until `tachy toggle` has opened the hand once.
+desktop itself. If a press on Super alone opens a launcher on your desktop, write the
+line the way your other Super shortcuts are written. Otherwise the launcher can open
+over the hand when you release Super. A line in the window mentions the shortcut until
+you have copied it, or until `tachy toggle` has opened the hand once.
 
 ![The first launch: start the service, copy the line of the shortcut, read about passwords](assets/screenshots/first-launch.png)
 
@@ -327,6 +330,9 @@ protocol for it.
 
 Limits:
 
+- The processor draws the hand, not the graphics card. On a screen of 2560 by 1440
+  each picture of a movement took about 30 ms on the computer of the tests, and a
+  larger screen needs more.
 - On Windows and macOS the program starts, and says that it does not follow the
   clipboard there yet.
 - Of the formatting, only HTML and RTF are kept. The own types of an office program
