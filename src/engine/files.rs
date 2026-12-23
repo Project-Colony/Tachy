@@ -1,5 +1,6 @@
 //! Copied files: a list of addresses, `file:///home/ada/a%20b.png`.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -54,11 +55,9 @@ impl FileList {
 
     /// Adds the files of another list that are not in this one.
     pub fn join(&mut self, other: Self) {
-        for address in other.0 {
-            if !self.0.contains(&address) {
-                self.0.push(address);
-            }
-        }
+        self.0.extend(other.0);
+        let mut known = HashSet::new();
+        self.0.retain(|address| known.insert(address.clone()));
     }
 
     /// Without those that are gone. What is on a server cannot be looked at, and
@@ -263,6 +262,19 @@ mod tests {
         assert_eq!(there.names().collect::<Vec<_>>(), ["a b", "dir", "y"]);
         assert_eq!(seen[0].folder, root.to_string());
         assert_eq!(seen[3].folder, "smb://nas/x");
+    }
+
+    #[test]
+    fn many_files_are_joined_at_once() {
+        let list = |range: std::ops::Range<u32>| {
+            FileList(range.map(|it| format!("file:///home/ada/{it}")).collect())
+        };
+        let start = std::time::Instant::now();
+        let mut all = list(0..50_000);
+        all.join(list(25_000..75_000));
+        assert_eq!(all, list(0..75_000));
+        // It took minutes when each one was looked for among all the others.
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[cfg(unix)]
