@@ -1,0 +1,157 @@
+//! `tachy daemon`: follows the clipboard for as long as the session lasts.
+//!
+//! One thread owns the databases and decides everything, [`Keeper`]. The others
+//! wait for something, a copy, a request, a lock, and send it here as an
+//! [`Event`].
+
+mod keeper;
+
+use super::clipboard::{self, Shared, Support, Watched};
+use super::control::{self, Answer, Refusal, Request};
+use super::history::{self, History, StorageProblem};
+use super::lock::{self, Lock};
+use super::places::{Places, create_private_file, create_private_folder_of};
+use super::settings::Settings;
+use keeper::Keeper;
+use std::fs::{File, TryLockError};
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel, sync_channel};
+use std::time::Duration;
+
+/// Why the daemon stops.
+#[derive(Debug)]
+pub enum Stop {
+    /// Another one runs already.
+    AlreadyRunning,
+    /// This desktop does not let a program follow the clipboard.
+    NotOffered,
+    /// There is no Wayland desktop.
+    NoDesktop,
+    /// The desktop has ended, most often.
+    DesktopGone(String),
+    Storage(StorageProblem),
+    /// Nothing says which folder is the one of the session.
+    NoSession,
+    /// The folder of the session cannot be used.
+    Session(io::Error),
+}
+
+impl Stop {
+    /// Whether starting again could work: systemd does it for these only.
+    pub fn is_worth_a_new_try(&self) -> bool {
+        !matches!(
+            self,
+            Self::AlreadyRunning | Self::NotOffered | Self::Storage(StorageProblem::TooRecent)
+        )
+    }
+}
+
+/// What the threads send to the keeper.
+enum Event {
+    Watched(Watched),
+    Lock(Lock),
+    Asked(Request, Asker),
+    /// The clipboard became empty, and it is known by now whether its copy
+    /// comes back. The number is the one of that copy.
+    Settled {
+        ticket: u64,
+        comes_back: bool,
+    },
+}
+
+/// Whoever waits for an answer.
+type Asker = std::sync::mpsc::SyncSender<Answer>;
+
+/// How the daemon reads the choices of the user, now and when they change.
+pub type ReadSettings = Box<dyn Fn() -> Result<Settings, String> + Send>;
+
+/// Runs until something stops it.
+pub fn run(places: &Places, read_settings: ReadSettings) -> Stop {
+    match start(places, read_settings) {
+        Ok(stop) | Err(stop) => stop,
+    }
+}
+
+fn start(places: &Places, read_settings: ReadSettings) -> Result<Stop, Stop> {
+    let _alone = be_alone(places)?;
+    let history = History::open(places).map_err(Stop::Storage)?;
+    let server = control::listen(places).map_err(Stop::Session)?;
+    let shared = Arc::new(Shared {
+        paused: AtomicBool::new(false),
+        item_bytes: AtomicU64::new(0),
+    });
+    let (sender, receiver) = channel();
+    // Before the watch starts: it has to know the pause and the limits.
+    let mut keeper = Keeper::new(
+        history,
+        places.clone(),
+        shared.clone(),
+        read_settings,
+        sender.clone(),
+    );
+
+    let events = sender.clone();
+    clipboard::start(shared, move |watched| {
+        let _ = events.send(Event::Watched(watched));
+    })
+    .map_err(|support| match support {
+        Support::NotOffered => Stop::NotOffered,
+        Support::Ready | Support::NoDesktop => Stop::NoDesktop,
+    })?;
+    let events = sender.clone();
+    lock::watch(move |lock| {
+        let _ = events.send(Event::Lock(lock));
+    });
+    server.answer_with(move |request| pass_on(&sender, request));
+    tracing::info!("following the clipboard");
+
+    loop {
+        let event = match receiver.recv_timeout(keeper.time_to_next()) {
+            Ok(event) => Some(event),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => unreachable!("the keeper holds a sender"),
+        };
+        match event {
+            Some(Event::Watched(Watched::Ended(reason))) => return Ok(Stop::DesktopGone(reason)),
+            Some(event) => keeper.take_in(event),
+            None => {}
+        }
+        keeper.do_what_is_due(history::now());
+    }
+}
+
+/// The locked file, until it is dropped or the process ends.
+fn be_alone(places: &Places) -> Result<File, Stop> {
+    let file = places.daemon_lock().ok_or(Stop::NoSession)?;
+    create_private_folder_of(&file).map_err(Stop::Session)?;
+    let file = create_private_file(&file).map_err(Stop::Session)?;
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => Stop::AlreadyRunning,
+        TryLockError::Error(error) => Stop::Session(error),
+    })?;
+    Ok(file)
+}
+
+/// What [`Request::Clear`] does, when no daemon is there to do it.
+pub fn clear_without_daemon(places: &Places) -> Result<(), Stop> {
+    let _alone = be_alone(places)?;
+    // A damaged one is opened below, which mends it.
+    if matches!(History::read(places), Ok(None)) {
+        return Ok(());
+    }
+    let mut history = History::open(places).map_err(Stop::Storage)?;
+    history.clear().map_err(Stop::Storage)
+}
+
+/// Brings a request to the keeper and waits for what it says.
+fn pass_on(events: &Sender<Event>, request: Request) -> Answer {
+    let (asker, answer) = sync_channel(1);
+    events
+        .send(Event::Asked(request, asker))
+        .map_err(|_| Refusal::NotRunning)?;
+    answer
+        .recv_timeout(Duration::from_secs(6))
+        .unwrap_or(Err(Refusal::NoAnswer))
+}

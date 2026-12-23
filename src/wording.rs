@@ -1,0 +1,155 @@
+//! What the engine says, in the language of the user: what happened, and what
+//! to do about it.
+
+use crate::NAME;
+use crate::engine::StorageProblem;
+use crate::engine::control::{NotKept, Refusal};
+use crate::i18n::{Locale, locale, t, t_with};
+
+/// Why something that was asked for is not done.
+pub fn refusal(refusal: &Refusal) -> String {
+    let key = match refusal {
+        Refusal::NotRunning => "refusal_not_running",
+        Refusal::NoAnswer => "refusal_no_answer",
+        Refusal::NoCard => "refusal_no_card",
+        Refusal::NotOnThisSystem => "refusal_not_on_this_system",
+        Refusal::Storage(problem) => return storage(problem),
+    };
+    t_with(key, &[("name", NAME)])
+}
+
+pub fn storage(problem: &StorageProblem) -> String {
+    match problem {
+        StorageProblem::DiskFull => t("storage_disk_full").to_string(),
+        StorageProblem::ReadOnly => t_with("storage_read_only", &[("name", NAME)]),
+        StorageProblem::TooRecent => t_with("storage_too_recent", &[("name", NAME)]),
+        StorageProblem::Lost => t_with("storage_lost", &[("name", NAME)]),
+        StorageProblem::Other(detail) => t_with("storage_other", &[("detail", detail)]),
+    }
+}
+
+/// Why `tachy daemon` stopped.
+#[cfg(target_os = "linux")]
+pub fn stop(stop: &crate::engine::daemon::Stop) -> String {
+    use crate::engine::daemon::Stop;
+    let key = match stop {
+        Stop::AlreadyRunning => "stop_already_running",
+        Stop::NotOffered => "stop_not_offered",
+        Stop::NoDesktop => "stop_no_desktop",
+        Stop::DesktopGone(_) => "stop_desktop_gone",
+        Stop::NoSession => "stop_no_session",
+        Stop::Storage(problem) => return storage(problem),
+        Stop::Session(error) => {
+            return t_with("stop_session", &[("detail", &error.to_string())]);
+        }
+    };
+    t_with(key, &[("name", NAME)])
+}
+
+/// Why the last copy has no card. `None` when there is nothing to tell: an
+/// empty copy is how a program forgets what it had copied.
+pub fn not_kept(reason: &NotKept) -> Option<String> {
+    let key = match reason {
+        NotKept::Blank => return None,
+        NotKept::Storage(problem) => return Some(storage(problem)),
+        NotKept::TooLarge(limit) => {
+            return Some(t_with("not_kept_too_large", &[("limit", &size(*limit))]));
+        }
+        NotKept::Secret => "not_kept_secret",
+        NotKept::Paused => "not_kept_paused",
+        NotKept::OtherKind => "not_kept_other_kind",
+        NotKept::NoAnswer => "not_kept_no_answer",
+    };
+    Some(t(key).to_string())
+}
+
+/// "1 day" or "12 hours".
+pub fn duration(hours: u32) -> String {
+    let (key, count) = if hours.is_multiple_of(24) {
+        ("duration_days", hours / 24)
+    } else {
+        ("duration_hours", hours)
+    };
+    if count == 1 {
+        t(&format!("{key}_one")).to_string()
+    } else {
+        t_with(key, &[("count", &count.to_string())])
+    }
+}
+
+/// How long ago, as short as a card needs it.
+pub fn age(seconds: i64) -> String {
+    let (key, count) = match seconds {
+        ..60 => return t("age_now").to_string(),
+        60..3600 => ("age_minutes", seconds / 60),
+        3600..86_400 => ("age_hours", seconds / 3600),
+        _ => ("age_days", seconds / 86_400),
+    };
+    t_with(key, &[("count", &count.to_string())])
+}
+
+/// A number of bytes, "3.4 MB" or "3,4 Mo".
+pub fn size(bytes: u64) -> String {
+    let (unit, key) = match bytes {
+        ..1_000 => (1, "size_bytes"),
+        1_000..1_000_000 => (1_000, "size_kilobytes"),
+        1_000_000..1_000_000_000 => (1_000_000, "size_megabytes"),
+        _ => (1_000_000_000, "size_gigabytes"),
+    };
+    // One decimal under ten, and none for a round number.
+    let tenths = (bytes * 10 + unit / 2) / unit;
+    let number = if unit == 1 || tenths >= 100 || tenths.is_multiple_of(10) {
+        (tenths / 10).to_string()
+    } else {
+        let mark = match locale() {
+            Locale::En => '.',
+            Locale::Fr => ',',
+        };
+        format!("{}{mark}{}", tenths / 10, tenths % 10)
+    };
+    t_with(key, &[("number", &number)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::demo::with_globals;
+    use crate::i18n::set_locale;
+
+    #[test]
+    fn ages_and_sizes_are_short_and_in_the_language_of_the_user() {
+        with_globals(|| {
+            let ages = [0, 59, 60, 3599, 3600, 86_399, 86_400, 900_000];
+            assert_eq!(
+                ages.map(age),
+                [
+                    "à l’instant",
+                    "à l’instant",
+                    "1 min",
+                    "59 min",
+                    "1 h",
+                    "23 h",
+                    "1 j",
+                    "10 j"
+                ]
+            );
+            // The clock went back.
+            assert_eq!(age(-5), "à l’instant");
+            let sizes = [0, 999, 1_000, 3_440_000, 20_000_000, 1_500_000_000];
+            assert_eq!(
+                sizes.map(|bytes| size(bytes).replace('\u{a0}', " ")),
+                [
+                    "0 octets",
+                    "999 octets",
+                    "1 ko",
+                    "3,4 Mo",
+                    "20 Mo",
+                    "1,5 Go"
+                ]
+            );
+            set_locale(Locale::En);
+            assert_eq!(size(3_440_000), "3.4 MB");
+            assert_eq!(age(180), "3 min");
+        });
+    }
+}

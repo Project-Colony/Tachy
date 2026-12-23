@@ -24,8 +24,8 @@ env:
   CARGO_TERM_COLOR: always
 
 # rustup is on every GitHub-hosted runner image, so there is no third-party
-# toolchain action to pin. No system packages on Linux: iced loads Wayland,
-# X11 and the graphics drivers at run time.
+# toolchain action to pin. On Linux the hand links to libxkbcommon. iced loads
+# the rest, Wayland, X11 and the graphics drivers, at run time.
 
 jobs:
   linux:
@@ -34,6 +34,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Install libxkbcommon
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev xkb-data
 
       - name: Install Rust
         shell: bash
@@ -127,6 +132,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Install libxkbcommon
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev xkb-data
 
       - name: Install the declared Rust version
         shell: bash

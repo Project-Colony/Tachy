@@ -1,0 +1,110 @@
+//! Puts a card on the clipboard. The daemon then holds the copy, as the program
+//! that made it did, until something else is copied.
+
+use super::MARK;
+use crate::engine::card::{Content, FILES, TEXT};
+use crate::engine::picture;
+use wl_clipboard_rs::copy::{self, MimeSource, MimeType, Options, Source};
+
+/// Offers `content`. The desktop has it once the watch reports the offer of
+/// this `number`: Wayland itself never says so.
+pub fn offer(content: Content, number: u64) -> Result<(), copy::Error> {
+    let mut types = types(content);
+    types.push((format!("{MARK}{number}"), Vec::new()));
+    let sources = types
+        .into_iter()
+        .map(|(mime_type, bytes)| MimeSource {
+            source: Source::Bytes(bytes.into()),
+            mime_type: MimeType::Specific(mime_type),
+        })
+        .collect();
+
+    Options::new().copy_multi(sources)
+}
+
+/// Offers a text that is no card, and returns once something else is copied.
+pub fn hold(text: String) -> Result<(), copy::Error> {
+    Options::new().foreground(true).clone().copy(
+        Source::Bytes(text.into_bytes().into()),
+        MimeType::Specific(TEXT.to_string()),
+    )
+}
+
+/// Empties the clipboard, for a card that has to be forgotten.
+pub fn clear() -> Result<(), copy::Error> {
+    copy::clear(copy::ClipboardType::Regular, copy::Seat::All)
+}
+
+/// What a program can ask for. The plain text comes first: wl-clipboard-rs
+/// offers the first text of the list under the other names of a text too.
+fn types(content: Content) -> Vec<(String, Vec<u8>)> {
+    match content {
+        Content::Text(text) => vec![(TEXT.to_string(), text)],
+        Content::Files(files) => vec![
+            (TEXT.to_string(), files.to_text()),
+            (FILES.to_string(), files.to_uri_list().into_bytes()),
+            (
+                "x-special/gnome-copied-files".to_string(),
+                files.to_gnome().into_bytes(),
+            ),
+        ],
+        Content::Picture { mime_type, bytes } => {
+            let png = (mime_type != picture::PNG)
+                .then(|| picture::to_png(&bytes))
+                .flatten()
+                .map(|png| (picture::PNG.to_string(), png));
+            [(mime_type, bytes)].into_iter().chain(png).collect()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::files::FileList;
+    use crate::engine::picture::tests::png;
+
+    fn names(content: Content) -> Vec<String> {
+        types(content).into_iter().map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn a_picture_that_is_not_a_png_is_offered_as_one_too() {
+        let mut bmp = std::io::Cursor::new(Vec::new());
+        image::load_from_memory(&png(3, 3, [1, 2, 3, 255]))
+            .unwrap()
+            .write_to(&mut bmp, image::ImageFormat::Bmp)
+            .unwrap();
+        let picture = |mime_type: &str, bytes| Content::Picture {
+            mime_type: mime_type.to_string(),
+            bytes,
+        };
+        assert_eq!(
+            names(picture("image/bmp", bmp.into_inner())),
+            ["image/bmp", "image/png"]
+        );
+        assert_eq!(names(picture("image/png", Vec::new())), ["image/png"]);
+        assert_eq!(names(picture("image/webp", vec![1])), ["image/webp"]);
+    }
+
+    #[test]
+    fn the_paths_come_before_the_addresses() {
+        let files = FileList::from_gnome(b"cut\nfile:///home/ada/a%20b");
+        let types = types(Content::Files(files));
+        let types: Vec<_> = types
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), str::from_utf8(bytes).unwrap()))
+            .collect();
+        assert_eq!(
+            types,
+            [
+                ("text/plain;charset=utf-8", "/home/ada/a b"),
+                ("text/uri-list", "file:///home/ada/a%20b\r\n"),
+                (
+                    "x-special/gnome-copied-files",
+                    "copy\nfile:///home/ada/a%20b"
+                ),
+            ]
+        );
+    }
+}

@@ -1,0 +1,176 @@
+//! The lines that bind a key to Tachy and that start its daemon, for the
+//! desktop in use. Tachy shows them and changes no configuration by itself.
+
+use colony_ui::paths::locate;
+use std::path::Path;
+
+/// The keys that the line binds, free on the desktops looked at.
+pub const KEYS: &str = "Super+Shift+V";
+/// The name of the surface of the hand, for the rules of a desktop.
+pub const NAMESPACE: &str = "tachy";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Desktop {
+    HyprlandLua,
+    /// Its older configuration file.
+    HyprlandConf,
+    Sway,
+    Niri,
+    /// One where shortcuts are set in a window: KDE Plasma, COSMIC.
+    Other,
+}
+
+impl Desktop {
+    pub fn current() -> Self {
+        let is_set = |name| std::env::var_os(name).is_some();
+        if is_set("HYPRLAND_INSTANCE_SIGNATURE") {
+            // `<config>/Colony/Tachy`, two folders below the config root.
+            let is_old = locate::config_dir(crate::NAME).is_ok_and(|config| {
+                config.ancestors().nth(2).is_some_and(|root| {
+                    let folder = root.join("hypr");
+                    folder.join("hyprland.conf").exists() && !folder.join("hyprland.lua").exists()
+                })
+            });
+            if is_old {
+                Self::HyprlandConf
+            } else {
+                Self::HyprlandLua
+            }
+        } else if is_set("SWAYSOCK") {
+            Self::Sway
+        } else if is_set("NIRI_SOCKET") {
+            Self::Niri
+        } else {
+            Self::Other
+        }
+    }
+
+    /// The file that holds the keys, as the user would write its name.
+    pub fn file(self) -> Option<&'static str> {
+        match self {
+            Self::HyprlandLua => Some("~/.config/hypr/hyprland.lua"),
+            Self::HyprlandConf => Some("~/.config/hypr/hyprland.conf"),
+            Self::Sway => Some("~/.config/sway/config"),
+            Self::Niri => Some("~/.config/niri/config.kdl"),
+            Self::Other => None,
+        }
+    }
+
+    /// What opens and closes the hand: a line for the file, or the command
+    /// alone.
+    pub fn toggle(self, program: &Path) -> String {
+        let command = format!("{} toggle", word(program));
+        match self {
+            Self::HyprlandLua => format!(
+                "hl.bind(\"SUPER + SHIFT + V\", hl.dsp.exec_cmd(\"{}\"))",
+                in_text(&command)
+            ),
+            // "#" starts a comment there, even inside a command.
+            Self::HyprlandConf => {
+                format!(
+                    "bind = SUPER SHIFT, V, exec, {}",
+                    command.replace('#', "##")
+                )
+            }
+            Self::Sway => format!("bindsym Mod4+Shift+v exec {command}"),
+            Self::Niri => format!(
+                "Mod+Shift+V {{ spawn \"{}\" \"toggle\"; }}",
+                in_text(&program.to_string_lossy())
+            ),
+            Self::Other => command,
+        }
+    }
+
+    /// What starts the daemon with the session, where systemd does not.
+    pub fn start(self, program: &Path) -> String {
+        let command = format!("{} daemon", word(program));
+        match self {
+            Self::HyprlandLua => format!(
+                "hl.on(\"hyprland.start\", function() hl.exec_cmd(\"{}\") end)",
+                in_text(&command)
+            ),
+            Self::HyprlandConf => format!("exec-once = {}", command.replace('#', "##")),
+            Self::Sway => format!("exec {command}"),
+            Self::Niri => format!(
+                "spawn-at-startup \"{}\" \"daemon\"",
+                in_text(&program.to_string_lossy())
+            ),
+            Self::Other => command,
+        }
+    }
+
+    /// What leaves the hand out of a shared screen, where the desktop can.
+    pub fn hide_from_sharing(self) -> Option<String> {
+        match self {
+            Self::HyprlandLua => Some(format!(
+                "hl.layer_rule({{ match = {{ namespace = \"{NAMESPACE}\" }}, no_screen_share = true }})"
+            )),
+            Self::Niri => Some(format!(
+                "layer-rule {{ match namespace=\"^{NAMESPACE}$\"; block-out-from \"screen-capture\"; }}"
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// A path as one word for a shell.
+fn word(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "/._-+".contains(letter);
+    if path.chars().all(is_plain) {
+        path.into_owned()
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
+    }
+}
+
+/// Inside the double quotes of a configuration file.
+fn in_text(text: &str) -> String {
+    text.replace('\\', r"\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [Desktop; 5] = [
+        Desktop::HyprlandLua,
+        Desktop::HyprlandConf,
+        Desktop::Sway,
+        Desktop::Niri,
+        Desktop::Other,
+    ];
+
+    #[test]
+    fn each_desktop_gets_its_own_lines() {
+        let program = Path::new("/apps/tachy");
+        assert_eq!(
+            ALL.map(|desktop| desktop.toggle(program)),
+            [
+                "hl.bind(\"SUPER + SHIFT + V\", hl.dsp.exec_cmd(\"/apps/tachy toggle\"))",
+                "bind = SUPER SHIFT, V, exec, /apps/tachy toggle",
+                "bindsym Mod4+Shift+v exec /apps/tachy toggle",
+                "Mod+Shift+V { spawn \"/apps/tachy\" \"toggle\"; }",
+                "/apps/tachy toggle",
+            ]
+        );
+        assert_eq!(
+            ALL.map(|desktop| desktop.start(program)),
+            [
+                "hl.on(\"hyprland.start\", function() hl.exec_cmd(\"/apps/tachy daemon\") end)",
+                "exec-once = /apps/tachy daemon",
+                "exec /apps/tachy daemon",
+                "spawn-at-startup \"/apps/tachy\" \"daemon\"",
+                "/apps/tachy daemon",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_with_spaces_and_quotes_is_still_one_word() {
+        let line = Desktop::HyprlandLua.toggle(Path::new("/home/ada/L'app \"une\"/tachy"));
+        assert!(line.contains(r#"exec_cmd("'/home/ada/L'\\''app \"une\"/tachy' toggle")"#));
+        let line = Desktop::HyprlandConf.start(Path::new("/a #1/tachy"));
+        assert_eq!(line, "exec-once = '/a ##1/tachy' daemon");
+    }
+}

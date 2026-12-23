@@ -6,25 +6,248 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     // Command line
     (
         "usage",
-        "Utilisation\u{a0}: {bin} [OPTION]\n\n\
-         Sans option, {name} ouvre sa fenêtre.\n\n\
+        "Utilisation\u{a0}: {bin} [COMMANDE]\n\n\
+         Commandes\u{a0}:\n\
+         \x20 toggle         Ouvre {name}, ou le ferme (comme sans commande)\n\
+         \x20 daemon         Suit le presse-papiers jusqu’à la fin de la session\n\
+         \x20 pause          Arrête l’enregistrement\n\
+         \x20 resume         Reprend l’enregistrement\n\
+         \x20 clear          Efface l’historique, sauf les cartes épinglées\n\n\
          Options\u{a0}:\n\
          \x20 -h, --help     Affiche cette aide et quitte\n\
          \x20 -V, --version  Affiche la version et quitte",
     ),
     ("unknown_argument", "Argument inconnu\u{a0}: {arg}"),
-    // Sidebar
-    ("nav_sections", "Sections"),
-    ("nav_home", "Accueil"),
+    ("cli_paused", "L’enregistrement est en pause."),
+    ("cli_resumed", "L’enregistrement reprend."),
     (
-        "nav_hint",
-        "Cliquez sur {name} pour ouvrir les préférences, Échap les ferme",
+        "cli_cleared",
+        "L’historique est vide. Les cartes épinglées sont toujours là.",
     ),
-    // Home
-    ("home_empty", "Rien ici pour l’instant."),
     (
-        "home_empty_desc",
-        "Cette version de {name} est une base vide\u{a0}: seules les préférences fonctionnent.",
+        "cli_not_running",
+        "{name} ne suit pas le presse-papiers\u{a0}: son service est arrêté. Démarrez-le dans les préférences, ou avec «\u{a0}{program} daemon\u{a0}».",
+    ),
+    // What the engine refuses
+    (
+        "refusal_not_running",
+        "{name} ne peut pas le faire\u{a0}: l’enregistrement est arrêté.",
+    ),
+    (
+        "refusal_no_answer",
+        "{name} n’a pas eu de réponse à temps. Réessayez dans un instant.",
+    ),
+    (
+        "refusal_no_card",
+        "Cette carte n’est plus dans l’historique.",
+    ),
+    (
+        "refusal_not_on_this_system",
+        "{name} ne suit le presse-papiers que sur Linux pour l’instant.",
+    ),
+    (
+        "storage_disk_full",
+        "Le disque est plein\u{a0}: rien de nouveau ne peut être gardé. Vos cartes ne risquent rien.",
+    ),
+    (
+        "storage_read_only",
+        "{name} n’a pas le droit d’écrire dans son dossier\u{a0}: les nouvelles copies ne sont pas gardées.",
+    ),
+    (
+        "storage_too_recent",
+        "Cet historique vient d’une version plus récente de {name}. Mettez le programme à jour pour le lire.",
+    ),
+    (
+        "storage_lost",
+        "Le fichier de l’historique est abîmé ou a disparu. {name} en commence un autre quand l’enregistrement démarre.",
+    ),
+    (
+        "storage_other",
+        "L’historique ne fonctionne pas comme prévu. Réessayez dans un instant. Détail\u{a0}: {detail}",
+    ),
+    // Why the daemon stops
+    (
+        "stop_already_running",
+        "{name} suit déjà le presse-papiers.",
+    ),
+    (
+        "stop_not_offered",
+        "Ce bureau ne laisse aucun programme suivre le presse-papiers. {name} fonctionne sur Hyprland, et sur les autres bureaux qui ont ext-data-control ou wlr-data-control. GNOME n’a ni l’un ni l’autre.",
+    ),
+    (
+        "stop_no_desktop",
+        "Aucun bureau Wayland n’a été trouvé. Démarrez {name} depuis la session.",
+    ),
+    ("stop_desktop_gone", "Le bureau a fermé la connexion."),
+    (
+        "stop_no_session",
+        "La session n’a pas de dossier à elle\u{a0}: XDG_RUNTIME_DIR n’est pas défini. Démarrez {name} depuis le bureau.",
+    ),
+    (
+        "stop_session",
+        "Le dossier de la session (XDG_RUNTIME_DIR) est inutilisable\u{a0}: {detail}",
+    ),
+    // The hand
+    ("key_shift", "Maj"),
+    ("search_hint", "Tapez pour chercher"),
+    ("search_hint_short", "Chercher"),
+    ("search_steps", "Trois étapes pour commencer"),
+    ("search_not_here", "Tachy ne fonctionne pas ici"),
+    ("search_verbatim", "La prochaine touche s’écrit ici"),
+    ("search_none", "aucune carte"),
+    ("search_one", "1 carte"),
+    ("search_many", "{count} cartes"),
+    ("hint_paste", "Entrée copie, Maj+Entrée colle"),
+    ("hint_copy", "Entrée copie"),
+    ("hint_steps", "Les flèches déplacent, Entrée valide"),
+    ("hint_button", "Entrée active le bouton"),
+    ("hint_close", "Échap ferme"),
+    ("hint_search_end", "Échap finit la recherche"),
+    ("hint_search", "Entrée copie, Alt+chiffre prend une carte"),
+    ("hand_empty", "Copiez quelque chose, sa carte apparaît ici."),
+    (
+        "hand_nothing_found",
+        "Aucune carte ne contient «\u{a0}{words}\u{a0}». Échap les montre toutes.",
+    ),
+    (
+        "hand_cannot_search",
+        "Les textes n’ont pas pu être lus\u{a0}: la recherche ne trouve rien. Échap montre toutes les cartes.",
+    ),
+    ("hand_no_answer", "Tachy est déjà ouvert et ne répond pas."),
+    (
+        "hand_cannot_open",
+        "Tachy n’a pas pu s’ouvrir\u{a0}: le bureau n’a pas affiché sa fenêtre. Réessayez, ou fermez puis rouvrez la session.",
+    ),
+    (
+        "no_data_folder",
+        "ce système n’a pas de dossier pour les données de l’utilisateur",
+    ),
+    ("retry", "Réessayer"),
+    ("start", "Démarrer"),
+    ("resume", "Reprendre"),
+    ("pause", "Mettre en pause"),
+    ("copy", "Copier"),
+    ("copy_line", "Copier la ligne"),
+    ("copy_command", "Copier la commande"),
+    ("copied", "Copié"),
+    ("copied_line", "C’est dans le presse-papiers."),
+    ("cancel", "Annuler"),
+    ("back_to_cards", "Revenir aux cartes (Échap)"),
+    ("clear", "Vider"),
+    ("delete", "Supprimer"),
+    ("delete_cards", "Supprimer {count} cartes"),
+    ("delete_cards_one", "Supprimer 1 carte"),
+    (
+        "delete_pinned",
+        "Cette carte est épinglée. Appuyez encore sur Maj+Suppr, ou sur la corbeille, pour la supprimer.",
+    ),
+    ("sign_delete_keys", "Supprimer (Maj+Suppr)"),
+    ("sign_pin", "Épingler"),
+    ("sign_pin_keys", "Épingler (Ctrl+P)"),
+    ("sign_unpin", "Détacher"),
+    ("sign_unpin_keys", "Détacher (Ctrl+P)"),
+    (
+        "paste_failed",
+        "La carte est dans le presse-papiers, mais n’a pas été collée\u{a0}: une autre fenêtre a le clavier. Collez-la vous-même.",
+    ),
+    // What the line on the right says
+    ("state_stopped", "L’enregistrement est arrêté."),
+    ("state_unread", "Les cartes n’ont pas pu être lues."),
+    ("state_paused", "En pause\u{a0}: rien n’est enregistré."),
+    (
+        "state_not_offered",
+        "Rien n’est enregistré\u{a0}: ce bureau ne le permet pas.",
+    ),
+    (
+        "state_preferences_unread",
+        "Les préférences sont illisibles\u{a0}: en attendant, Tachy garde davantage de cartes, et plus longtemps.",
+    ),
+    (
+        "state_lock_unknown",
+        "Rien n’indique le verrouillage de la session\u{a0}: l’historique ne sera pas vidé.",
+    ),
+    (
+        "state_overdue",
+        "Des cartes qui devaient être supprimées sont encore là. {reason}",
+    ),
+    ("state_no_shortcut", "Aucun raccourci n’ouvre encore Tachy."),
+    (
+        "not_kept_secret",
+        "La dernière copie n’est pas gardée\u{a0}: elle est marquée secrète.",
+    ),
+    (
+        "not_kept_paused",
+        "La dernière copie n’est pas gardée\u{a0}: elle date de la pause.",
+    ),
+    (
+        "not_kept_other_kind",
+        "La dernière copie n’est pas gardée\u{a0}: ni texte, ni image, ni fichiers.",
+    ),
+    (
+        "not_kept_too_large",
+        "La dernière copie n’est pas gardée\u{a0}: elle dépasse {limit}.",
+    ),
+    (
+        "not_kept_no_answer",
+        "La dernière copie n’est pas gardée\u{a0}: son programme ne l’a pas envoyée à temps.",
+    ),
+    // The cards
+    ("kind_text", "texte"),
+    ("kind_lines", "{count} lignes"),
+    ("kind_link", "lien"),
+    ("kind_colour", "couleur"),
+    ("kind_file", "fichier"),
+    ("kind_files", "{count} fichiers"),
+    ("files_lost", "introuvable"),
+    ("files_some_lost", "{count} introuvables"),
+    ("files_more", "et {count} autres"),
+    ("picture_without_name", "Image"),
+    ("picture_damaged", "abîmée"),
+    ("age_now", "à l’instant"),
+    ("age_minutes", "{count} min"),
+    ("age_hours", "{count} h"),
+    ("age_days", "{count} j"),
+    ("size_bytes", "{number}\u{a0}octets"),
+    ("size_kilobytes", "{number}\u{a0}ko"),
+    ("size_megabytes", "{number}\u{a0}Mo"),
+    ("size_gigabytes", "{number}\u{a0}Go"),
+    // The first steps
+    ("step_start", "Suivre le presse-papiers"),
+    (
+        "step_start_words",
+        "{name} démarre avec la session et garde vos copies {duration}, sur cet ordinateur seulement.",
+    ),
+    (
+        "step_start_line",
+        "Sans systemd\u{a0}: ajoutez cette ligne à {file}.",
+    ),
+    (
+        "step_start_command",
+        "Sans systemd\u{a0}: faites lancer cette commande au début de la session.",
+    ),
+    ("step_starting", "Démarrage…"),
+    ("step_started", "Tachy écoute"),
+    ("step_not_here", "Pas sur ce bureau"),
+    ("step_not_on_this_system", "Pas sur ce système"),
+    (
+        "step_shortcut_line",
+        "Ce raccourci ouvre Tachy. Copiez la ligne, puis collez-la dans {file}.",
+    ),
+    (
+        "step_shortcut_command",
+        "Donnez cette commande à un raccourci du bureau\u{a0}: elle ouvre et ferme Tachy.",
+    ),
+    ("step_secrets", "Mots de passe"),
+    (
+        "step_secrets_words",
+        "Tachy ne lit pas les mots de passe marqués comme secrets. Certains programmes ne les marquent pas.",
+    ),
+    ("step_secrets_action", "En savoir plus"),
+    ("start_failed", "Tachy n’a pas démarré. {reason}"),
+    ("start_see_log", "La raison est peut-être dans {path}."),
+    (
+        "service_failed",
+        "Impossible de changer le service\u{a0}: {error}",
     ),
     // Preferences, beyond the shared Colony labels
     ("preferences_section_language", "Langue"),
@@ -40,9 +263,175 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("preferences_language_auto", "Automatique"),
     ("preferences_language_en", "English"),
     ("preferences_language_fr", "Français"),
+    ("preferences_cat_history", "Historique"),
+    ("preferences_cat_privacy", "Confidentialité"),
+    ("preferences_cat_shortcuts", "Raccourcis"),
+    ("preferences_section_startup", "Démarrage"),
+    ("startup_session", "Démarrer avec la session"),
+    (
+        "startup_session_desc",
+        "{name} suit le presse-papiers par un service systemd. Le désactiver arrête aussi l’enregistrement.",
+    ),
+    (
+        "startup_once_line",
+        "Tachy tourne pour cette session. Ce bureau ne dit pas à systemd quand une session commence\u{a0}: ajoutez cette ligne à {file} pour les suivantes.",
+    ),
+    (
+        "startup_once_command",
+        "Tachy tourne pour cette session. Ce bureau ne dit pas à systemd quand une session commence\u{a0}: faites-lui lancer cette commande pour les suivantes.",
+    ),
+    ("startup_stopping", "Arrêt…"),
+    (
+        "history_desc",
+        "Ce qui est gardé, et combien de temps. Les cartes épinglées échappent à ces limites.",
+    ),
+    ("history_hours", "Durée de conservation"),
+    (
+        "history_hours_desc",
+        "Une carte plus ancienne est supprimée. La reprendre lui redonne tout ce temps.",
+    ),
+    ("history_items", "Nombre de cartes"),
+    ("history_items_desc", "Les plus anciennes partent d’abord."),
+    ("history_item_size", "Taille maximale d’une copie"),
+    (
+        "history_item_size_desc",
+        "Une copie plus grande n’est pas gardée, et Tachy le dit.",
+    ),
+    ("history_total_size", "Taille totale de l’historique"),
+    (
+        "history_total_size_desc",
+        "Les plus anciennes font de la place à une nouvelle.",
+    ),
+    (
+        "history_lowered",
+        "{count} cartes dépassent cette limite et seront supprimées.",
+    ),
+    (
+        "history_lowered_one",
+        "1 carte dépasse cette limite et sera supprimée.",
+    ),
+    (
+        "history_space",
+        "Sur le disque\u{a0}: {history} pour l’historique, {pins} pour les cartes épinglées.",
+    ),
+    ("duration_hours", "{count} heures"),
+    ("duration_hours_one", "1 heure"),
+    ("duration_days", "{count} jours"),
+    ("duration_days_one", "1 jour"),
+    (
+        "privacy_desc",
+        "Ce que Tachy lit, ce qu’il laisse et ce qu’il oublie.",
+    ),
+    (
+        "privacy_lock",
+        "Vider l’historique au verrouillage de la session",
+    ),
+    ("privacy_lock_desc", "Les cartes épinglées restent."),
+    ("privacy_pause", "Enregistrement"),
+    (
+        "privacy_pause_desc",
+        "Une pause dure jusqu’à ce que vous y mettiez fin, même après un redémarrage.",
+    ),
+    (
+        "privacy_paused",
+        "En pause\u{a0}: rien n’est enregistré jusqu’à la reprise.",
+    ),
+    (
+        "privacy_stopped",
+        "L’enregistrement est arrêté\u{a0}: il n’y a rien à mettre en pause.",
+    ),
+    ("privacy_clear", "Vider l’historique"),
+    (
+        "privacy_clear_desc",
+        "Supprime toutes les cartes qui ne sont pas épinglées.",
+    ),
+    (
+        "privacy_clear_sure",
+        "Supprimer {count} cartes\u{a0}? Elles ne pourront pas revenir.",
+    ),
+    (
+        "privacy_clear_sure_one",
+        "Supprimer 1 carte\u{a0}? Elle ne pourra pas revenir.",
+    ),
+    (
+        "privacy_secrets",
+        "{name} ne lit pas une copie que son programme marque secrète. KeePassXC et les fenêtres privées de Firefox posent cette marque. {name} ne peut pas reconnaître un mot de passe sans marque et le garde comme un texte\u{a0}: mettez l’enregistrement en pause avant, ou supprimez sa carte.",
+    ),
+    ("privacy_return", "Quand un programme se ferme"),
+    (
+        "privacy_return_desc",
+        "Ce qu’un programme a copié quitte le presse-papiers quand il se ferme. {name} y remet les images et les fichiers. Il y remet un texte seulement s’il voit que son programme s’est fermé, ce que seul Hyprland lui indique. Un texte qu’un programme ouvert retire, comme le font les gestionnaires de mots de passe, ne revient pas. Dans tous les cas, la carte reste dans l’historique.",
+    ),
+    ("privacy_disk", "Sur le disque"),
+    (
+        "privacy_disk_desc",
+        "Les cartes ne sont pas chiffrées. Les autres utilisateurs de l’ordinateur ne peuvent pas les lire, un programme lancé sous votre compte le peut. Avec btrfs, une carte supprimée peut rester sur le disque jusqu’à ce que sa place serve à nouveau. {name} n’envoie rien\u{a0}: il n’a aucun code de réseau.",
+    ),
+    (
+        "shortcuts_desc",
+        "Le raccourci qui ouvre Tachy, et les touches qui y servent.",
+    ),
+    ("shortcut_open", "Ouvrir et fermer Tachy"),
+    (
+        "shortcut_line",
+        "{keys}\u{a0}: cette ligne va dans {file}. Tachy ne modifie jamais ce fichier.",
+    ),
+    (
+        "shortcut_command",
+        "Donnez cette commande à un raccourci dans les réglages du bureau, {keys} par exemple.",
+    ),
+    ("shortcut_sharing", "Cacher Tachy d’un écran partagé"),
+    (
+        "shortcut_sharing_desc",
+        "Avec cette ligne, ceux qui regardent votre écran ne voient pas les cartes.",
+    ),
+    ("shortcut_keys", "Dans Tachy"),
+    ("keys_letters", "Lettres"),
+    ("keys_letters_do", "Chercher, sans majuscules ni accents"),
+    ("keys_move", "Gauche, Droite, molette"),
+    (
+        "keys_move_do",
+        "Lever la carte voisine. Page préc. et Page suiv. avancent de cinq",
+    ),
+    ("keys_ends", "Début, Fin"),
+    ("keys_ends_do", "La dernière copie, et la plus ancienne"),
+    ("keys_enter", "Entrée"),
+    ("keys_enter_do", "Copier la carte levée et fermer"),
+    ("keys_paste", "Maj+Entrée"),
+    (
+        "keys_paste_do",
+        "La même chose, puis coller dans la fenêtre du dessous",
+    ),
+    ("keys_digit", "1 à 9"),
+    (
+        "keys_digit_do",
+        "Prendre cette carte, selon la place de la touche, tant que rien n’est tapé. Sur un clavier français, é, è et ç prennent donc une carte\u{a0}: tapez sans accent, ou Ctrl+F avant",
+    ),
+    ("keys_alt_digit", "Alt+1 à Alt+9"),
+    (
+        "keys_alt_digit_do",
+        "Prendre cette carte, même pendant une recherche",
+    ),
+    ("keys_verbatim", "Ctrl+F"),
+    (
+        "keys_verbatim_do",
+        "Écrire la touche suivante dans la recherche, même un chiffre",
+    ),
+    ("keys_pin", "Ctrl+P"),
+    ("keys_pin_do", "Épingler la carte levée, ou la détacher"),
+    ("keys_delete", "Maj+Suppr"),
+    ("keys_delete_do", "Supprimer la carte levée"),
+    ("keys_word", "Ctrl+Retour arrière"),
+    ("keys_word_do", "Effacer le dernier mot de la recherche"),
+    ("keys_tab", "Tab"),
+    ("keys_tab_do", "Aller aux boutons. Entrée les active"),
+    ("keys_preferences", "Ctrl+,"),
+    ("keys_preferences_do", "Ouvrir les préférences"),
+    ("keys_escape", "Échap"),
+    ("keys_escape_do", "Finir la recherche, puis fermer"),
     (
         "preferences_about_desc",
-        "Une base vide pour l’instant\u{a0}: seules les préférences fonctionnent.",
+        "Historique du presse-papiers, pour les textes, les images et les fichiers.",
     ),
     ("preferences_about_version", "Version {version}"),
     (
@@ -54,6 +443,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "preferences_about_file",
         "Fichier de préférences\u{a0}: {path}",
     ),
+    ("preferences_about_data", "Cartes\u{a0}: {path}"),
     ("preferences_about_log", "Journal\u{a0}: {path}"),
     (
         "preferences_about_no_folder",

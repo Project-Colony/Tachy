@@ -9,30 +9,122 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
-Tachy will keep the text, images and files you copy, and show them in a
-small popup where you can search, pin an entry and paste it again. It will
-skip the copies that a password manager marks as secret.
+Tachy keeps the text, images and files you copy on a Wayland desktop. `tachy`
+shows them as a hand of cards at the bottom of the screen, over the other
+windows, and one key puts a card back on the clipboard. Copies that a password
+manager marks as secret are not read.
 
-> **Status:** an empty base. Nothing described above works yet, and there is no
-> release. The program opens a window that says so; the only working part is
-> Preferences.
+> **Status:** 0.1.0 is not released yet, and nobody has used it on a real desktop
+> so far. At each change, the tests draw every state of the window without a
+> screen, on Linux and Windows. On macOS they are started by hand. On Linux they
+> also run the program on a small Wayland desktop made for the tests: it
+> copies, opens the hand, presses keys, clicks beside it and reads what comes back
+> on the clipboard. Hyprland, systemd, logind and the notifications are simulated
+> there. Not tried yet: a real Hyprland, Sway, niri or KDE Plasma, the service in
+> a live session, pasting into another program, several monitors, fractional
+> scaling, another clipboard history at the same time.
+
+![Five cards at the bottom of the screen: a text, a raised picture, a link, a colour and three files](assets/screenshots/hand.png)
+
+The pictures on this page were drawn by the tests, with an invented desktop
+behind the hand.
+
+## Why Tachy
+
+On a wlroots desktop, a clipboard history is often
+[cliphist](https://github.com/sentriz/cliphist) with a menu such as rofi or
+fuzzel, where each copy is a line of text.
+
+- A card shows what was copied: the picture itself, the colour, the site of a
+  link, the names of the files.
+- When the last copy has no card, the hand says why: marked secret, too large,
+  made during a pause, sent too late by its program.
+- The history has a limit of age, number and size. A pinned card is outside all
+  of them, in a file of its own that a backup can keep.
 
 ## What it does
 
-For now, only this:
+`tachy` opens the hand, and the same command closes it. A click beside it closes
+it too.
 
-- A window with the program's name in the top-left corner. Click the name to
-  open or close Preferences; `Esc` closes it too.
-- Preferences: the Colony themes and accent colours, text size, high contrast,
-  a dyslexia-friendly font, reduced motion, and the interface language
-  (English, French or the system's). A change applies and is saved at once.
-- `tachy --version` and `tachy --help`, which print and exit without
-  opening a window. Any other argument is an error and exits with code 2.
+| Key | What it does |
+|---|---|
+| Letters | search, without case or accents |
+| Left, Right, wheel | raise the next card; Page Up and Page Down move by five |
+| Enter | put the raised card on the clipboard and close |
+| Shift+Enter | the same, then paste it in the window below (Hyprland only) |
+| 1 to 9 | take that card. The place of the key counts, so an AZERTY keyboard needs no Shift |
+| Alt+1 to Alt+9 | the same during a search |
+| Ctrl+F | write the next key in the search, even a digit |
+| Ctrl+P | pin the raised card, or unpin it |
+| Shift+Delete | delete it; a pinned card asks for the keys twice |
+| Ctrl+, | open Preferences, as a click on the program's name does |
+| Escape | end the search, then close |
+
+The hand opens on the second card, because the first one is what a paste gives
+already. It needs the `wlr-layer-shell` protocol to stand over the windows.
+Without it, the hand is an ordinary window.
+
+On the first launch three cards come before the history. The first one starts the
+service, the second one copies the line that binds a key, for Hyprland, Sway or
+niri. Tachy proposes Super+Shift+V and never changes the configuration of the
+desktop itself. A line in the window mentions the shortcut until you have copied
+it, or until `tachy toggle` has opened the hand once.
+
+![The first launch: start the service, copy the line of the shortcut, read about passwords](assets/screenshots/first-launch.png)
+
+If the service is stopped when you take a card, Tachy starts it first.
+
+### Following the clipboard
+
+`tachy daemon` follows the clipboard on Wayland desktops that have the
+`ext-data-control` or `wlr-data-control` protocol. Hyprland, Sway, niri, KDE
+Plasma and COSMIC list one of them; GNOME has neither, and Tachy says so there.
+Preferences can start it with the session through a systemd user service. A
+desktop that does not reach `graphical-session.target`, such as Hyprland without
+uwsm, needs a line in its own configuration instead, and Preferences show it.
+
+- The same content copied twice is one card, moved to the front.
+- A copy that carries `x-kde-passwordManagerHint` is not read at all. KeePassXC
+  sets this mark, and so do the private windows of Firefox. A program that does
+  not mark its secrets cannot be told from another one: its copies are kept.
+- A picture or a list of files stays on the clipboard after its program has
+  closed, because Tachy offers it again. It does not after a secret.
+- A text comes back only when Tachy sees that the program behind it has closed,
+  within two seconds. This needs Hyprland, which tells the window that had the
+  keyboard. If that program still runs, or had closed while the copy was still
+  there, the text was taken away on purpose, as password managers do. On other
+  desktops a text never comes back by itself. Its card is in the history.
+- By default the history keeps 200 cards for one day, 20 MB each and 200 MB in
+  all. Pinned cards are outside these limits.
+- `tachy pause` and `tachy resume` stop and start recording. A pause lasts until
+  you end it, even after a restart. `tachy clear` deletes everything but the
+  pinned cards.
+
+Preferences also have the Colony themes and accent colours, text size, high
+contrast, a dyslexia-friendly font, reduced motion, and the interface language
+(English, French or the system's).
+
+`tachy --version` and `--help` print and exit. A wrong argument exits with code
+2, a command that fails with code 1. `tachy daemon` exits with code 3 when a new
+start would change nothing: another one runs already, or the desktop has no
+protocol for it.
+
+Limits of 0.1.0:
+
+- On Windows and macOS the program starts, and says that it does not follow the
+  clipboard there yet.
+- Only plain text is kept. The formatting of a web page or a document is lost
+  when you take its card later.
+- The search reads the first 100 000 bytes of each text.
+- A deleted card cannot be brought back.
+- Pinned cards have no limit of size.
 
 ## Installation
 
 There is nothing to install yet, neither in
-[Colony](https://github.com/Project-Colony/Colony) nor on the releases page.
+[Colony](https://github.com/Project-Colony/Colony) nor on the releases page. Until
+the first release, build it from source.
 
 ### Build from source
 
@@ -45,8 +137,10 @@ cargo build --release
 Requires Rust 1.100 or newer. The binary is `target/release/tachy`
 (`tachy.exe` on Windows).
 
-On Linux you also need a C compiler (gcc or clang), and no development package:
-Wayland, X11 and the graphics drivers are loaded when the program starts.
+You also need a C compiler, which builds the SQLite inside the program, and on
+Linux the development files of libxkbcommon (`libxkbcommon-dev` on Debian and
+Ubuntu, `libxkbcommon` on Arch). Wayland, X11 and the graphics drivers are loaded
+when the program starts.
 
 Before you open a pull request, run what CI runs:
 
@@ -54,6 +148,13 @@ Before you open a pull request, run what CI runs:
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+```
+
+The tests draw every state of the hand without a display. To look at them, give
+the name of an existing folder:
+
+```bash
+TACHY_PICTURES=/tmp/pictures cargo test --locked
 ```
 
 The rest is in the
@@ -102,14 +203,26 @@ network code and connects to no server.
 
 | Data | Stored or sent | Where, and why |
 |---|---|---|
+| What you copy | stored on this computer | `history/history.db` in the data folder, until it passes the limits or you delete it |
+| Pinned cards | stored on this computer | `pins.db` in the data folder, until you delete them |
+| The program that had the keyboard when you copied | stored on this computer | with the card, on Hyprland only: its name and the class of its window, never its title |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
-| Log | stored on this computer | `tachy.log` in the data folder: the version, then warnings and errors from the program and its graphics libraries. Each launch starts the file over |
+| A pause, and whether the shortcut is known | stored on this computer | two empty files named `paused` and `shortcut` in the data folder |
+| The service | stored on this computer | `~/.config/systemd/user/tachy.service`, written when you start it from Tachy and removed when you turn it off |
+| Logs | stored on this computer | `tachy.log` and `daemon.log` in the data folder: the version, then warnings and errors. What you copy is never written there. Each launch starts its file over |
 
 | Platform | Config folder | Data folder |
 |---|---|---|
 | Linux | `~/.config/Colony/Tachy/` | `~/.local/share/Colony/Tachy/` |
 | Windows | `%LOCALAPPDATA%\Colony\Tachy\` | the same |
 | macOS | `~/Library/Application Support/Colony/Tachy/` | the same |
+
+The databases are not encrypted. Other users of the computer cannot read them;
+a program that runs under your account can. Deleted cards are overwritten in the
+file, but a file system that never writes in place, such as btrfs, can keep the
+old blocks until it needs the room. The `history` folder has a `CACHEDIR.TAG`, so
+that backup programs that know it, restic with `--exclude-caches` for one, leave
+the history out.
 
 The About category of Preferences shows both paths. Delete the preferences file
 to go back to the defaults.

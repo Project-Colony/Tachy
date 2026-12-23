@@ -1,0 +1,187 @@
+//! Where the cards stand. Lengths are those of the design, 1160 by 560, times
+//! the size of the texts.
+
+use super::look::Look;
+use iced::{Rectangle, Size};
+
+const CARD: Size = Size::new(190.0, 190.0);
+const RAISED: Size = Size::new(270.0, 222.0);
+/// Between the hand and the sides of the screen.
+pub const MARGIN: f32 = 30.0;
+const GAP: f32 = 15.0;
+/// On both sides of the raised card.
+const WIDE_GAP: f32 = 20.0;
+/// How much of the next card shows beside the raised one, so that the hand
+/// seems to go on.
+const PEEK: f32 = 0.45;
+
+/// How high the hand is when it has the room.
+pub fn height(look: &Look) -> f32 {
+    look.px(RAISED.height)
+}
+
+/// A row of cards, of which one is raised.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Plan {
+    card: Size,
+    raised: Size,
+    margin: f32,
+    gap: f32,
+    wide_gap: f32,
+    /// Of the screen.
+    width: f32,
+    count: usize,
+    chosen: usize,
+}
+
+impl Plan {
+    pub fn new(look: &Look, area: Size, count: usize, chosen: usize) -> Self {
+        let margin = look.px(MARGIN).min(area.width * 0.05);
+        let widest = (area.width - 2.0 * margin).max(1.0);
+        let taken_from_height = (look.px(RAISED.height) - area.height).max(0.0);
+        let fitted = |size: Size| {
+            Size::new(
+                look.px(size.width).min(widest),
+                (look.px(size.height) - taken_from_height).max(1.0),
+            )
+        };
+        Self {
+            card: fitted(CARD),
+            raised: fitted(RAISED),
+            margin,
+            gap: look.px(GAP),
+            wide_gap: look.px(WIDE_GAP),
+            width: area.width,
+            count,
+            chosen,
+        }
+    }
+
+    /// Every card as wide as the raised one.
+    pub fn with_wide_cards(mut self) -> Self {
+        self.card.width = self.raised.width;
+        self
+    }
+
+    pub fn chosen(&self) -> usize {
+        self.chosen
+    }
+
+    /// The left side of a card, from the left side of the first one.
+    pub fn left(&self, card: usize) -> f32 {
+        let step = self.card.width + self.gap;
+        let more_gap = self.wide_gap - self.gap;
+        let before = if self.chosen > 0 { more_gap } else { 0.0 };
+        let extra = match card.cmp(&self.chosen) {
+            std::cmp::Ordering::Less => 0.0,
+            std::cmp::Ordering::Equal => before,
+            std::cmp::Ordering::Greater => before + self.raised.width - self.card.width + more_gap,
+        };
+        card as f32 * step + extra
+    }
+
+    /// The size of a card that has risen by a part, from 0 to 1.
+    pub fn size(&self, risen: f32) -> Size {
+        let between = |low: f32, high: f32| low + (high - low) * risen;
+        Size::new(
+            between(self.card.width, self.raised.width),
+            between(self.card.height, self.raised.height),
+        )
+    }
+
+    /// How far the hand slides to show the raised card and a part of its
+    /// neighbours, moving as little as it can `from` where it is.
+    pub fn slide(&self, from: f32) -> f32 {
+        let room = self.width - 2.0 * self.margin;
+        let last = self.count.saturating_sub(1);
+        let whole = self.left(last) + self.width_of(last);
+        let peek = |is_end: bool| if is_end { 0.0 } else { self.card.width * PEEK };
+        let left = self.left(self.chosen);
+        let right = left + self.raised.width;
+        let furthest = left - peek(self.chosen == 0);
+        let nearest = right + peek(self.chosen >= last) - room;
+        let slide = if nearest > furthest {
+            // No room for the neighbours.
+            (left + right - room) / 2.0
+        } else {
+            from.clamp(nearest, furthest)
+        };
+        slide.clamp(0.0, (whole - room).max(0.0))
+    }
+
+    fn width_of(&self, card: usize) -> f32 {
+        self.size(f32::from(u8::from(card == self.chosen))).width
+    }
+
+    /// The place of a card in the area.
+    pub fn place(&self, left: f32, slide: f32, risen: f32) -> Rectangle {
+        let size = self.size(risen);
+        Rectangle {
+            x: self.margin + left - slide,
+            y: (self.raised.height - size.height) / 2.0,
+            width: size.width,
+            height: size.height,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::demo::with_globals;
+
+    fn plan(width: f32, count: usize, chosen: usize) -> Plan {
+        let look = Look::current(560.0);
+        Plan::new(&look, Size::new(width, 222.0), count, chosen)
+    }
+
+    #[test]
+    fn five_cards_fill_the_screen_of_the_design() {
+        with_globals(|| {
+            let plan = plan(1160.0, 5, 1);
+            assert_eq!(plan.slide(0.0), 0.0);
+            let place = |card: usize| {
+                let risen = f32::from(u8::from(card == 1));
+                plan.place(plan.left(card), 0.0, risen)
+            };
+            assert_eq!((place(0).x, place(0).y), (30.0, 16.0));
+            assert_eq!((place(1).x, place(1).y), (240.0, 0.0));
+            assert_eq!((place(1).width, place(1).height), (270.0, 222.0));
+            assert_eq!(place(2).x, 530.0);
+            assert_eq!(place(4).x + place(4).width, 1130.0);
+        });
+    }
+
+    #[test]
+    fn the_raised_card_is_always_whole_with_a_part_of_the_next() {
+        with_globals(|| {
+            for width in [240.0, 700.0, 1160.0, 3440.0] {
+                let mut slide = 0.0;
+                for chosen in (0..200).chain((0..200).rev()) {
+                    let plan = plan(width, 200, chosen);
+                    slide = plan.slide(slide);
+                    let raised = plan.place(plan.left(chosen), slide, 1.0);
+                    assert!(
+                        raised.x >= 0.0 && raised.x + raised.width <= width,
+                        "{chosen} of a screen of {width}: {raised:?}"
+                    );
+                    if chosen > 0 && width > 700.0 {
+                        let before = plan.place(plan.left(chosen - 1), slide, 0.0);
+                        assert!(before.x + before.width > 30.0, "{chosen} at {width}");
+                    }
+                }
+                assert_eq!(slide, 0.0, "back at the start");
+            }
+        });
+    }
+
+    #[test]
+    fn a_low_window_makes_the_cards_lower() {
+        with_globals(|| {
+            let look = Look::current(300.0);
+            let plan = Plan::new(&look, Size::new(500.0, 150.0), 3, 0);
+            assert_eq!(plan.size(1.0).height, 150.0);
+            assert_eq!(plan.size(0.0).height, 118.0);
+        });
+    }
+}
