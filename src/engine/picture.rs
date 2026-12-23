@@ -10,6 +10,17 @@ pub const PNG: &str = "image/png";
 /// makes the others from the first one it was given.
 pub const TYPES: [&str; 5] = [PNG, "image/webp", "image/jpeg", "image/gif", "image/bmp"];
 
+/// Of a file of this type.
+pub fn extension(mime_type: &str) -> &'static str {
+    match mime_type {
+        "image/webp" => "webp",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/bmp" => "bmp",
+        _ => "png",
+    }
+}
+
 /// Twice the picture of a card in the mock-up, for the screens that need it.
 const WIDTH: f64 = 480.0;
 const HEIGHT: f64 = 300.0;
@@ -60,7 +71,8 @@ fn reader(bytes: &[u8]) -> ImageReader<Cursor<&[u8]>> {
     reader
 }
 
-fn decode(bytes: &[u8]) -> ImageResult<DynamicImage> {
+/// Its size is looked at first: a small file can hold an enormous picture.
+pub fn decode(bytes: &[u8]) -> ImageResult<DynamicImage> {
     reader(bytes).decode()
 }
 

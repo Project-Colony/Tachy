@@ -6,15 +6,18 @@
 //! asks the daemon for everything else through [`control::ask`].
 
 pub mod card;
+pub mod change;
 pub mod control;
 pub mod files;
 pub mod history;
+pub mod notation;
 pub mod openings;
 pub mod page;
 pub mod picture;
 pub mod places;
 pub mod program;
 pub mod recognise;
+pub mod save;
 pub mod search;
 pub mod service;
 pub mod settings;

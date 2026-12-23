@@ -110,6 +110,19 @@ impl Choice {
     }
 }
 
+/// Whether a picture seems to come from a tool without a window, a capture of the
+/// screen most often: the window behind did not make it. Such a tool offers the
+/// picture under one type, and a program with a window has several.
+pub fn is_of_a_tool(types: &[String]) -> bool {
+    let is = |name: &String, known: &str| name.eq_ignore_ascii_case(known);
+    let mut pictures = 0;
+    types.iter().all(|name| {
+        let is_picture = picture::TYPES.iter().any(|known| is(name, known));
+        pictures += usize::from(is_picture);
+        is_picture || is(name, SUGGESTED_NAME)
+    }) && pictures == 1
+}
+
 /// Browsers copy a picture together with a text, its address, and with HTML
 /// that holds nothing but the picture. LibreOffice and others copy a text
 /// together with a picture of it, and HTML with the text.
@@ -283,6 +296,26 @@ mod tests {
             wanted(&["text/html", "text/plain", "image/png"]),
             ["text/html", "text/plain", "image/png"]
         );
+    }
+
+    #[test]
+    fn a_capture_of_the_screen_has_one_type() {
+        let is_of_a_tool = |types: &[&str]| {
+            let types: Vec<_> = types.iter().map(ToString::to_string).collect();
+            super::is_of_a_tool(&types)
+        };
+        assert!(is_of_a_tool(&["image/png"]));
+        assert!(is_of_a_tool(&["IMAGE/PNG", SUGGESTED_NAME]));
+        for types in [
+            &["image/png", "image/bmp"][..],
+            &["image/png", "text/html"],
+            &["image/png", "SAVE_TARGETS"],
+            &["text/plain"],
+            &[SUGGESTED_NAME],
+            &[],
+        ] {
+            assert!(!is_of_a_tool(types), "{types:?}");
+        }
     }
 
     #[test]

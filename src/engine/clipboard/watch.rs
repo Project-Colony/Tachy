@@ -4,7 +4,7 @@
 //! next copy. This thread therefore asks for the types and leaves the reading
 //! to another one, so that a slow program delays nobody.
 
-use super::choice::{Choice, Wanted, is_blank, is_only_a_picture};
+use super::choice::{Choice, Wanted, is_blank, is_of_a_tool, is_only_a_picture};
 use super::{Support, read, sorted, support_from};
 use crate::engine::card::Draft;
 use crate::engine::control::NotKept;
@@ -196,7 +196,7 @@ fn follow(
             let result = catch_unwind(AssertUnwindSafe(read))
                 .unwrap_or(Err(NotKept::OtherKind))
                 .map(|draft| Draft {
-                    source: origin.source,
+                    source: origin.source.filter(|_| !is_of_a_tool(&types)),
                     ..draft
                 });
             report(Watched::Read {

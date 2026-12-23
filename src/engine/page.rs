@@ -53,7 +53,7 @@ impl Page {
 
 /// Only an address that a browser can open again. `file:`, `about:` and
 /// `javascript:` say nothing of a page, or are dangerous to open.
-fn web_address(text: &str) -> Option<String> {
+pub fn web_address(text: &str) -> Option<String> {
     let address = text.trim_matches(|sign: char| sign.is_whitespace() || sign == '\0');
     let (scheme, rest) = address.split_once("://")?;
     let is_web = ["http", "https"]

@@ -2,6 +2,7 @@
 
 use super::card::Face;
 use super::files::decoded;
+use super::notation;
 
 /// Longer than any address or colour that someone would copy.
 const LONGEST: usize = 4096;
@@ -35,7 +36,7 @@ pub fn text(text: &str) -> Face {
 }
 
 /// A character of control has no picture, or changes the order of the others.
-fn is_shown(sign: char) -> bool {
+pub fn is_shown(sign: char) -> bool {
     matches!(sign, '\n' | '\t')
         || !(sign.is_control()
             || matches!(sign, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
@@ -70,7 +71,7 @@ fn link(word: &str) -> Option<Face> {
     })
 }
 
-/// A colour as CSS writes it. The name of a colour is a word like any other,
+/// A colour as CSS or iced writes it. The name of a colour is a word like any other,
 /// and so are digits without the "#".
 fn colour(word: &str) -> Option<[u8; 4]> {
     if let Some(digits) = word.strip_prefix('#') {
@@ -84,8 +85,8 @@ fn colour(word: &str) -> Option<[u8; 4]> {
     } else if !(word.contains('(') && word.ends_with(')')) {
         return None;
     }
-    let colour = csscolorparser::parse(word).ok()?;
-    Some(colour.to_rgba8())
+    let css = csscolorparser::parse(word).map(|colour| colour.to_rgba8());
+    css.ok().or_else(|| notation::from_iced(word))
 }
 
 #[cfg(test)]

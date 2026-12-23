@@ -1,6 +1,27 @@
 //! Copied files: a list of addresses, `file:///home/ada/a%20b.png`.
 
+use std::fs;
+use std::io;
 use std::path::PathBuf;
+
+/// A copied file, as the disk knows it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub name: String,
+    /// The folder that holds it, as an address when it is on a server.
+    pub folder: String,
+    pub state: State,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// With its size in bytes.
+    File(u64),
+    Folder,
+    Gone,
+    /// On a server, or in a folder that cannot be looked at.
+    Unknown,
+}
 
 /// The addresses as they were copied, whose percent signs keep any file name
 /// intact, even one that is not valid UTF-8.
@@ -62,6 +83,36 @@ impl FileList {
             };
             path_from(decoded(path))
         })
+    }
+
+    /// Looks at each one. A network folder can take its time to answer.
+    pub fn seen(&self) -> Vec<Seen> {
+        let files = self.0.iter().zip(self.names()).zip(self.paths());
+        files
+            .map(|((address, name), path)| {
+                let folder = match &path {
+                    Some(path) => path.parent().map(super::save::shown).unwrap_or_default(),
+                    None => {
+                        let address = address.trim_end_matches('/');
+                        address
+                            .rsplit_once('/')
+                            .map_or("", |(folder, _)| folder)
+                            .to_string()
+                    }
+                };
+                let state = match path.map(fs::metadata) {
+                    Some(Ok(file)) if file.is_dir() => State::Folder,
+                    Some(Ok(file)) => State::File(file.len()),
+                    Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => State::Gone,
+                    Some(Err(_)) | None => State::Unknown,
+                };
+                Seen {
+                    name,
+                    folder,
+                    state,
+                }
+            })
+            .collect()
     }
 
     pub fn to_uri_list(&self) -> String {
@@ -155,6 +206,30 @@ mod tests {
         assert!(!list("é\n").has_files());
         assert!(list("# copied\r\nfile:///a\r\n").has_files());
         assert_eq!(list("# copied\r\nfile:///a\r\n").len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_file_is_looked_at() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("a b"), "12345").unwrap();
+        fs::create_dir(folder.path().join("dir")).unwrap();
+        let root = folder.path().display();
+        let list =
+            format!("file://{root}/a%20b\nfile://{root}/dir/\nfile://{root}/gone\nsmb://nas/x/y\n");
+        let seen = FileList::from_uri_list(list.as_bytes()).seen();
+        let states: Vec<_> = seen.iter().map(|file| (&*file.name, file.state)).collect();
+        assert_eq!(
+            states,
+            [
+                ("a b", State::File(5)),
+                ("dir", State::Folder),
+                ("gone", State::Gone),
+                ("y", State::Unknown)
+            ]
+        );
+        assert_eq!(seen[0].folder, root.to_string());
+        assert_eq!(seen[3].folder, "smb://nas/x");
     }
 
     #[cfg(unix)]
