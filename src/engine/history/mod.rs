@@ -348,7 +348,11 @@ impl History {
             let found = Self::read(places)
                 .and_then(|history| history.map(|history| work(&history)).transpose());
             match found {
-                Err(StorageProblem::Lost) if start.elapsed() < STARTING => {
+                // Between the old file and the new one there is none for a moment,
+                // which SQLite calls a file that it may not open.
+                Err(StorageProblem::Lost | StorageProblem::ReadOnly)
+                    if start.elapsed() < STARTING =>
+                {
                     thread::sleep(Duration::from_millis(10));
                 }
                 found => return found,

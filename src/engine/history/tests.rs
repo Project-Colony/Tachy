@@ -318,6 +318,34 @@ fn a_reader_that_was_there_before_a_clearing_reads_again() {
     assert_eq!(reader.cards(), Err(StorageProblem::Lost));
 }
 
+/// The hand reads while the daemon erases: it waits for the new file. Windows
+/// removes no file that someone reads.
+#[cfg(unix)]
+#[test]
+fn a_reader_that_comes_during_a_clearing_waits_for_its_end() {
+    let mut bench = Bench::new();
+    let places = bench.places.clone();
+    let is_over = std::sync::atomic::AtomicBool::new(false);
+    let read = || {
+        while !is_over.load(std::sync::atomic::Ordering::Relaxed) {
+            History::look(&places, History::cards).unwrap();
+        }
+    };
+    std::thread::scope(|scope| {
+        let readers = [scope.spawn(read), scope.spawn(read), scope.spawn(read)];
+        // Between the old file and the new one there is a moment without any.
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            bench.copy("a text");
+            bench.history.forget(None, false).unwrap();
+        }
+        is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+        for reader in readers {
+            reader.join().unwrap();
+        }
+    });
+}
+
 #[test]
 fn a_pin_that_could_not_end_can_be_done_again() {
     let mut bench = Bench::new();
