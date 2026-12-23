@@ -1,8 +1,16 @@
 # Security Policy
 
-Tachy is an empty base for now. It has no network code. It reads one file,
-its own preferences, and writes that file and a log. A preferences file that
-crashes it, hangs it or makes it write anywhere else is in scope.
+Tachy has no network code. It keeps what you copy in two SQLite files that only
+your account can read, and answers on a socket in the folder of the session.
+
+In scope: a copy marked `x-kde-passwordManagerHint` that is read or kept, a
+content that reaches a log, a card that another user of the computer can read, a
+cleared card that stays in the files, and a copy, a preferences file or a message
+on the socket that crashes Tachy, hangs it or makes it write anywhere else.
+
+Known, and not a vulnerability: the files are not encrypted, so a program that
+runs under your account can read them, and a password that its program does not
+mark is kept like any text.
 
 ## Supported versions
 

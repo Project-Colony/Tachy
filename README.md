@@ -9,18 +9,43 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
-Tachy keeps the text, images and files you copy, so that you can take them
-again later. It skips the copies that a password manager marks as secret.
+Tachy keeps the text, images and files you copy on a Wayland desktop. `tachy`
+shows them as a hand of cards at the bottom of the screen, over the other
+windows, and one key puts a card back on the clipboard. Copies that a password
+manager marks as secret are not read.
 
-> **Status:** in development, no release yet. The history and the window that
-> shows it are written. They are tested on a small Wayland desktop made for the
-> tests, and have not been used on a real one so far.
+> **Status:** 0.1.0 is not released yet, and nobody has used it on a real desktop
+> so far. At each change, the tests draw every state of the window without a
+> screen, on Linux and Windows. On macOS they are started by hand. On Linux they
+> also run the program on a small Wayland desktop made for the tests: it
+> copies, opens the hand, presses keys, clicks beside it and reads what comes back
+> on the clipboard. Hyprland, systemd, logind and the notifications are simulated
+> there. Not tried yet: a real Hyprland, Sway, niri or KDE Plasma, the service in
+> a live session, pasting into another program, several monitors, fractional
+> scaling, another clipboard history at the same time.
+
+![Five cards at the bottom of the screen: a text, a raised picture, a link, a colour and three files](assets/screenshots/hand.png)
+
+The pictures on this page were drawn by the tests, with an invented desktop
+behind the hand.
+
+## Why Tachy
+
+On a wlroots desktop, a clipboard history is often
+[cliphist](https://github.com/sentriz/cliphist) with a menu such as rofi or
+fuzzel, where each copy is a line of text.
+
+- A card shows what was copied: the picture itself, the colour, the site of a
+  link, the names of the files.
+- When the last copy has no card, the hand says why: marked secret, too large,
+  made during a pause, sent too late by its program.
+- The history has a limit of age, number and size. A pinned card is outside all
+  of them, in a file of its own that a backup can keep.
 
 ## What it does
 
-`tachy` opens a hand of cards at the bottom of the screen, over the other
-windows. The same command closes it. Each card is one copy: a text, a link, a
-colour, a picture or a list of files.
+`tachy` opens the hand, and the same command closes it. A click beside it closes
+it too.
 
 | Key | What it does |
 |---|---|
@@ -38,13 +63,15 @@ colour, a picture or a list of files.
 
 The hand opens on the second card, because the first one is what a paste gives
 already. It needs the `wlr-layer-shell` protocol to stand over the windows.
-Without it, on GNOME for example, the hand is an ordinary window.
+Without it, the hand is an ordinary window.
 
 On the first launch three cards come before the history. The first one starts the
 service, the second one copies the line that binds a key, for Hyprland, Sway or
 niri. Tachy proposes Super+Shift+V and never changes the configuration of the
 desktop itself. A line in the window mentions the shortcut until you have copied
-it, or until `tachy toggle` has run once.
+it, or until `tachy toggle` has opened the hand once.
+
+![The first launch: start the service, copy the line of the shortcut, read about passwords](assets/screenshots/first-launch.png)
 
 If the service is stopped when you take a card, Tachy starts it first.
 
@@ -78,13 +105,26 @@ Preferences also have the Colony themes and accent colours, text size, high
 contrast, a dyslexia-friendly font, reduced motion, and the interface language
 (English, French or the system's).
 
-On Windows and macOS the program starts, and says that it does not follow the
-clipboard there yet.
+`tachy --version` and `--help` print and exit. A wrong argument exits with code
+2, a command that fails with code 1. `tachy daemon` exits with code 3 when a new
+start would change nothing: another one runs already, or the desktop has no
+protocol for it.
+
+Limits of 0.1.0:
+
+- On Windows and macOS the program starts, and says that it does not follow the
+  clipboard there yet.
+- Only plain text is kept. The formatting of a web page or a document is lost
+  when you take its card later.
+- The search reads the first 100 000 bytes of each text.
+- A deleted card cannot be brought back.
+- Pinned cards have no limit of size.
 
 ## Installation
 
 There is nothing to install yet, neither in
-[Colony](https://github.com/Project-Colony/Colony) nor on the releases page.
+[Colony](https://github.com/Project-Colony/Colony) nor on the releases page. Until
+the first release, build it from source.
 
 ### Build from source
 
@@ -167,7 +207,8 @@ network code and connects to no server.
 | Pinned cards | stored on this computer | `pins.db` in the data folder, until you delete them |
 | The program that had the keyboard when you copied | stored on this computer | with the card, on Hyprland only: its name and the class of its window, never its title |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
-| Whether the shortcut was proposed | stored on this computer | an empty file named `shortcut` in the data folder |
+| A pause, and whether the shortcut is known | stored on this computer | two empty files named `paused` and `shortcut` in the data folder |
+| The service | stored on this computer | `~/.config/systemd/user/tachy.service`, written when you start it from Tachy and removed when you turn it off |
 | Logs | stored on this computer | `tachy.log` and `daemon.log` in the data folder: the version, then warnings and errors. What you copy is never written there. Each launch starts its file over |
 
 | Platform | Config folder | Data folder |
