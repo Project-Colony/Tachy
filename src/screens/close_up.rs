@@ -3,6 +3,7 @@
 
 use crate::app::close_up::{CloseUp, EDITOR, View};
 use crate::app::draft::Draft;
+use crate::app::programs::Errand;
 use crate::app::{App, Message};
 use crate::engine::change::Change;
 use crate::engine::files::{Seen, State};
@@ -407,7 +408,12 @@ impl<'a> Sheet<'a> {
             _ => None,
         };
         let is_files = matches!(card.face, Face::Files { .. });
+        let is_picture = matches!(card.face, Face::Picture { .. });
         let app = self.app;
+        let tools = &app.tools;
+        let errand = |label, errand| (label, Some(Message::Errand(errand)));
+        // It says how to get tesseract when it is not there.
+        let read = (!app.is_reading_text()).then_some(Message::ReadText);
         let moves = |steps| app.can_move_pin(steps).then_some(Message::MovePin(steps));
         let others = [
             card.is_formatted
@@ -415,6 +421,14 @@ impl<'a> Sheet<'a> {
             is_text.then_some(("act_edit", Some(Message::EditText))),
             (!is_files).then_some(("act_save", Some(Message::Save))),
             open.map(|label| (label, Some(Message::Open))),
+            is_picture.then_some(("act_read_text", read)),
+            (is_picture && tools.photogenic.is_some())
+                .then(|| errand("act_annotate", Errand::Annotate)),
+            (is_files && tools.has_file_manager).then(|| errand("act_show", Errand::Show)),
+            tools
+                .tetrapod
+                .is_some()
+                .then(|| errand("act_send", Errand::Send)),
             Some(("act_name", Some(Message::Name))),
             card.pinned.then(|| ("act_pin_left", moves(-1))),
             card.pinned.then(|| ("act_pin_right", moves(1))),

@@ -34,6 +34,10 @@ pub const SECOND_DIGIT: u32 = 3;
 pub const TAB: u32 = 15;
 pub const E: u32 = 18;
 pub const O: u32 = 24;
+pub const R: u32 = 19;
+pub const T: u32 = 20;
+/// "a" on a French keyboard.
+pub const A: u32 = 16;
 /// "^", which writes nothing before the next letter. With Shift, "¨".
 pub const CIRCUMFLEX: u32 = 26;
 pub const ENTER: u32 = 28;

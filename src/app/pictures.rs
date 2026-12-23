@@ -871,6 +871,44 @@ fn pictures_of_the_lifted_cards() {
     });
 }
 
+#[test]
+fn pictures_of_the_other_programs() {
+    use crate::engine::tools::Tools;
+    with_globals(|| {
+        let tools = Tools {
+            photogenic: Some("/p".into()),
+            tetrapod: Some("/t".into()),
+            tesseract: Some("/r".into()),
+            has_file_manager: true,
+        };
+        let with_tools = |raised, width, height| {
+            let mut driver = close(demo::full_hand(), raised, width, height);
+            driver.app.tools = tools.clone();
+            driver.wait(0.2);
+            driver.draw_picture();
+            driver.wait(0.1);
+            driver
+        };
+        save(&mut with_tools(1, WIDTH, HEIGHT), "programs-picture");
+        save(&mut with_tools(11, WIDTH, HEIGHT), "programs-picture-page");
+        save(&mut with_tools(1, 1920.0, 1080.0), "programs-1920x1080");
+        save(&mut with_tools(1, 700.0, 600.0), "programs-700x600");
+        save(&mut with_tools(15, WIDTH, HEIGHT), "programs-files");
+        save(&mut with_tools(8, WIDTH, HEIGHT), "programs-link");
+        let mut reading = with_tools(1, WIDTH, HEIGHT);
+        reading.app.reading_text = Some(crate::app::errands::Leash::default());
+        reading.wait(0.1);
+        save(&mut reading, "programs-reading");
+        let command = "sudo pacman -S tesseract tesseract-data-fra".to_string();
+        let mut missing = with_tools(1, WIDTH, HEIGHT);
+        missing.app.tell_how_to_install(Some(command));
+        missing.wait(0.1);
+        save(&mut missing, "programs-no-tesseract");
+        set_locale(Locale::En);
+        save(&mut with_tools(1, WIDTH, HEIGHT), "programs-en");
+    });
+}
+
 fn driver_goes_left(driver: &mut Driver) {
     driver.named(Named::ArrowLeft, Code::ArrowLeft);
     driver.wait(0.5);

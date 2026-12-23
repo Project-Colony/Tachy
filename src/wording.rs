@@ -70,6 +70,21 @@ pub fn unwritten(error: &io::Error) -> String {
     t(key).to_string()
 }
 
+/// Why a picture gives no text.
+#[cfg(target_os = "linux")]
+pub fn unread(reason: &crate::engine::reader::Unread) -> String {
+    use crate::engine::reader::Unread;
+    let key = match reason {
+        Unread::NoLanguage => "unread_no_language",
+        Unread::NoText => "unread_no_text",
+        Unread::NoPicture => "unread_no_picture",
+        Unread::TooLong => "unread_too_long",
+        Unread::Stopped => "unread_stopped",
+        Unread::Failed(detail) => return t_with("unread_failed", &[("detail", detail)]),
+    };
+    t(key).to_string()
+}
+
 /// Why `tachy daemon` stopped.
 #[cfg(target_os = "linux")]
 pub fn stop(stop: &crate::engine::daemon::Stop) -> String {

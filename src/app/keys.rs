@@ -1,6 +1,7 @@
 //! The keyboard. Everything goes to the hand: letters to the search, the rest
 //! to the cards. Tab goes through the few buttons.
 
+use super::programs::Errand;
 use super::{App, How, Message, Tone};
 use crate::engine::control::Request;
 use crate::i18n::t;
@@ -65,6 +66,9 @@ enum Deed {
     Save,
     /// The link, or the page of origin.
     Open,
+    /// The text of a picture becomes a card.
+    ReadText,
+    Errand(Errand),
     Picture(Move),
     Write(String),
     EraseLetter,
@@ -155,6 +159,10 @@ fn deed(event: Event, is_searching: bool, verbatim: bool) -> Option<Deed> {
             Some('e') if !repeat => Some(Deed::Edit),
             Some('s') if !repeat => Some(Deed::Save),
             Some('o') if !repeat => Some(Deed::Open),
+            Some('t') if !repeat => Some(Deed::ReadText),
+            Some('a') if !repeat => Some(Deed::Errand(Errand::Annotate)),
+            Some('d') if !repeat => Some(Deed::Errand(Errand::Send)),
+            Some('r') if !repeat => Some(Deed::Errand(Errand::Show)),
             Some(',') if !repeat => Some(Deed::Preferences),
             _ => zoom_of(&key, physical_key).map(Deed::Picture),
         };
@@ -266,6 +274,8 @@ impl App {
             | Deed::Edit
             | Deed::Save
             | Deed::Open
+            | Deed::ReadText
+            | Deed::Errand(_)
                 if self.deck.is_waiting() =>
             {
                 Task::none()
@@ -322,6 +332,8 @@ impl App {
             Deed::Edit => return self.edit_text(),
             Deed::Save => self.save_card(),
             Deed::Open => self.open_page(),
+            Deed::ReadText => self.read_text(),
+            Deed::Errand(errand) => self.run_errand(errand),
             Deed::Picture(change) => self.zoom(change),
             Deed::Write(text) => self.search(format!("{}{text}", self.deck.typed())),
             Deed::EraseLetter => {
@@ -337,6 +349,7 @@ impl App {
             Deed::Preferences => self.toggle_page(),
             // It answers no to the question.
             Deed::Escape if had_question => Task::none(),
+            Deed::Escape if self.stop_reading() => Task::none(),
             Deed::Escape if self.close_up.is_some() => {
                 self.lower();
                 Task::none()
@@ -610,11 +623,15 @@ mod tests {
             ("e", Code::KeyE, Deed::Edit),
             ("s", Code::KeyS, Deed::Save),
             ("o", Code::KeyO, Deed::Open),
-            ("p", Code::KeyR, Deed::Pin),
             // Where an American keyboard has W.
             ("z", Code::KeyW, Deed::Undo),
             ("h", Code::KeyH, Deed::Forget),
             ("j", Code::KeyJ, Deed::Joint),
+            ("t", Code::KeyT, Deed::ReadText),
+            // Where an American keyboard has Q.
+            ("a", Code::KeyQ, Deed::Errand(Errand::Annotate)),
+            ("d", Code::KeyD, Deed::Errand(Errand::Send)),
+            ("r", Code::KeyR, Deed::Errand(Errand::Show)),
             (",", Code::KeyM, Deed::Preferences),
             (",", Code::Comma, Deed::Preferences),
         ] {

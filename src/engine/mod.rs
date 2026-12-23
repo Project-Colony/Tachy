@@ -22,11 +22,14 @@ pub mod save;
 pub mod search;
 pub mod service;
 pub mod settings;
+pub mod tools;
 
 #[cfg(target_os = "linux")]
 pub mod clipboard;
 #[cfg(target_os = "linux")]
 pub mod daemon;
+#[cfg(target_os = "linux")]
+pub mod helper;
 #[cfg(target_os = "linux")]
 mod hyprland;
 #[cfg(target_os = "linux")]
@@ -36,11 +39,15 @@ pub mod lock;
 #[cfg(target_os = "linux")]
 mod origin;
 #[cfg(target_os = "linux")]
+pub mod outbox;
+#[cfg(target_os = "linux")]
 pub mod paste;
 #[cfg(target_os = "linux")]
 mod pause;
 #[cfg(target_os = "linux")]
 mod pile;
+#[cfg(target_os = "linux")]
+pub mod reader;
 #[cfg(target_os = "linux")]
 pub mod registry;
 

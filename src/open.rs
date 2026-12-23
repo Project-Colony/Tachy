@@ -8,7 +8,7 @@ use crate::{NAME, background, cli, logging};
 #[cfg(target_os = "linux")]
 use crate::{
     desktop::backdrop::{Backdrop, Veil},
-    desktop::{browser, notification, overlay},
+    desktop::{hand_over, notification, overlay},
     engine::control::{self, Request},
     engine::{clipboard, daemon::Stop, paste::Target},
     wording,
@@ -248,11 +248,19 @@ impl Around {
             notification::show(t("paste_failed").to_string());
         }
         if let Some(address) = ending.page
-            && let Err(error) = browser::open(&address)
+            && let Err(error) = hand_over::browse(&address)
         {
             tracing::warn!("the page is not opened: {error}");
             notification::show(t("open_failed").to_string());
         }
+        // It can last as long as the other program.
+        let gift = ending.gift.map(|gift| {
+            thread::spawn(move || {
+                if let Err(words) = gift.give() {
+                    notification::show(words);
+                }
+            })
+        });
         // This line went with the window. The daemon does not give it back: it
         // cannot tell this from a program that takes its copy back. So the
         // program stays, without a window, until something else is copied.
@@ -260,6 +268,9 @@ impl Around {
             && let Err(error) = clipboard::hold(text)
         {
             tracing::warn!("the line is not on the clipboard any more: {error}");
+        }
+        if let Some(gift) = gift {
+            let _ = gift.join();
         }
     }
 }

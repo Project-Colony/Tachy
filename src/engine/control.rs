@@ -312,9 +312,9 @@ mod linux {
 
     /// For the other side to take a request or an answer.
     const PATIENCE: Duration = Duration::from_secs(8);
-    /// Nothing longer is read. [`Request::Make`] can hold a text of some megabytes,
-    /// of which each letter can take six bytes here.
-    const LONGEST: u64 = 32 * 1024 * 1024;
+    /// Nothing longer is read. [`Request::Make`] can hold several texts together, as
+    /// large as one card can be, and the end of each line takes two bytes here.
+    const LONGEST: u64 = 256 * 1024 * 1024;
 
     pub fn ask(places: &Places, request: Request) -> Answer {
         let socket = places.socket().ok_or(Refusal::NotRunning)?;

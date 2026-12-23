@@ -138,6 +138,11 @@ impl FileList {
             .collect()
     }
 
+    /// As they were copied.
+    pub fn into_addresses(self) -> Vec<String> {
+        self.0
+    }
+
     pub fn to_uri_list(&self) -> String {
         self.0.iter().flat_map(|uri| [uri, "\r\n"]).collect()
     }

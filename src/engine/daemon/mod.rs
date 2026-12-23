@@ -13,6 +13,7 @@ use super::history::{self, History, Home, StorageProblem};
 use super::hyprland;
 use super::left_out;
 use super::lock::{self, Lock};
+use super::outbox;
 use super::places::{Places, create_private_file, create_private_folder_of};
 use super::settings::Settings;
 use keeper::Keeper;
@@ -157,6 +158,7 @@ pub fn forget_without_daemon(
     with_pins: bool,
 ) -> Result<usize, Stop> {
     let _alone = be_alone(places)?;
+    outbox::clean(places, true);
     let count = History::forget_closed(places, since, with_pins).map_err(Stop::Storage)?;
     // The next daemon would find the last copy where it was.
     left_out::write(places, Some(&NotKept::Deleted));

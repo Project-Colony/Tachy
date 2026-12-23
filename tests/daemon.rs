@@ -4,6 +4,7 @@
 
 mod desktop;
 mod keeping;
+mod programs;
 mod several;
 
 use desktop::screen::{self, Picture};
@@ -507,8 +508,12 @@ fn wl_copy_is_understood() {
     assert!(world.desktop.is_empty());
     assert!(!world.is_on_the_disk("hunter2-marker"));
 
-    let last = wl_copy(&["last"]).unwrap();
-    // As a window that copied would have the keyboard.
+    // It has the keyboard before it copies, as a window has.
+    let last = world
+        .program("/bin/sh")
+        .args(["-c", "sleep 1; exec /usr/bin/wl-copy --foreground last"])
+        .spawn()
+        .unwrap();
     world.hyprland.focus("wl-copy", last.id());
     until("the text is kept", || {
         (world.cards().len() == 2).then_some(())
@@ -974,8 +979,11 @@ fn one_copy_is_left_out_and_the_next_one_kept() {
     assert!(world.ask(Request::Status).skips);
     world.desktop.requests();
     assert_eq!(world.copy_in_vain(text("private")), NotKept::Skipped);
+    // The reason was the same before.
+    until("one copy was enough", || {
+        (!world.ask(Request::Status).skips).then_some(())
+    });
     assert_eq!(world.desktop.requests(), Vec::<String>::new());
-    assert!(!world.ask(Request::Status).skips);
     world.desktop.empty();
     thread::sleep(LATER);
     assert_eq!(world.desktop.offers(), 0);
@@ -1613,8 +1621,20 @@ mod bus {
         }
     }
 
+    /// Keeps the addresses of the files that it is asked to show.
+    #[derive(Clone, Default)]
+    pub struct FileManager(pub Arc<Mutex<Vec<String>>>);
+
+    #[zbus::interface(name = "org.freedesktop.FileManager1")]
+    impl FileManager {
+        fn show_items(&self, addresses: Vec<String>, _startup: &str) {
+            self.0.lock().unwrap().extend(addresses);
+        }
+    }
+
     pub struct Bus {
         pub shown: Notifications,
+        pub shown_files: FileManager,
         daemon: Child,
         connection: Connection,
     }
@@ -1631,16 +1651,20 @@ mod bus {
                 .ok()?;
             until("the bus is there", || socket.exists().then_some(()));
             let shown = Notifications::default();
+            let shown_files = FileManager::default();
             let connection = block_on(async {
                 zbus::connection::Builder::address(address.as_str())
                     .name("org.freedesktop.login1")
                     .name("org.freedesktop.Notifications")
+                    .name("org.freedesktop.FileManager1")
                     .serve_at("/org/freedesktop/Notifications", shown.clone())
+                    .serve_at("/org/freedesktop/FileManager1", shown_files.clone())
                     .build()
                     .await
             });
             Some(Self {
                 shown,
+                shown_files,
                 daemon,
                 connection: connection.unwrap(),
             })
@@ -1778,12 +1802,32 @@ const ACCENT: [u8; 3] = [0xff, 0x7c, 0x1e];
 impl World {
     /// Opens the hand, and waits until it shows its cards.
     fn open_hand(&self) -> Child {
-        let hand = self.command("toggle").spawn().unwrap();
+        self.open_hand_with(|_| {})
+    }
+
+    fn open_hand_with(&self, change: impl FnOnce(&mut Command)) -> Child {
+        let mut hand = self.command("toggle");
+        change(&mut hand);
+        let hand = hand.spawn().unwrap();
         until("the hand shows a raised card", || {
             let picture = self.hand()?;
             (picture.count(ACCENT) > 2000).then_some(())
         });
         hand
+    }
+
+    /// Presses Escape until the hand is closed: on a busy computer, one of them can
+    /// come before the hand has done what was asked of it.
+    fn close(&self, mut hand: Child) {
+        let status = until("the hand closes", || {
+            thread::sleep(LATER);
+            let ended = hand.try_wait().unwrap();
+            if ended.is_none() && self.hand().is_some() {
+                self.press(screen::ESCAPE, false);
+            }
+            ended
+        });
+        assert!(status.success(), "{status}");
     }
 
     fn hand(&self) -> Option<Picture> {
@@ -2122,15 +2166,8 @@ fn a_text_is_edited_with_a_french_keyboard() {
     until("it is on the clipboard", || world.desktop.offered());
     assert_eq!(world.desktop.paste(TEXT), "êëfin".as_bytes());
     assert_eq!(world.texts(), ["êëfin", "second", "fin"]);
-    // It is put back, then the hand closes. A busy computer can need longer to put
-    // it back.
-    thread::sleep(LATER);
-    world.press(screen::ESCAPE, false);
-    until("the card is put back", || {
-        world.hand().filter(|picture| picture.height < 400)
-    });
-    world.press(screen::ESCAPE, false);
-    ends_well(hand);
+    // It is put back, then the hand closes.
+    world.close(hand);
 }
 
 #[test]

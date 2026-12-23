@@ -73,7 +73,7 @@ pub fn save(content: &Content, name: &str, folders: &Folders) -> Option<io::Resu
 }
 
 /// A name that every system takes, without its extension.
-fn file_name(name: &str, extension: &str) -> String {
+pub fn file_name(name: &str, extension: &str) -> String {
     let line = name.lines().map(str::trim).find(|line| !line.is_empty());
     let line = line.unwrap_or_default();
     let stem = match line.rsplit_once('.') {

@@ -149,7 +149,7 @@ pub enum Watched {
     /// The content that [`Watch::Reading`] announced.
     Read {
         ticket: Ticket,
-        result: Result<Draft, NotKept>,
+        result: Result<Box<Draft>, NotKept>,
         /// The program that had the keyboard at that time.
         owner: Option<Owner>,
     },
@@ -271,7 +271,8 @@ fn follow(
                 .map(|draft| Draft {
                     source: origin.source.filter(|_| !is_of_a_tool(&types)),
                     ..draft
-                });
+                })
+                .map(Box::new);
             report(Watched::Read {
                 ticket,
                 result,

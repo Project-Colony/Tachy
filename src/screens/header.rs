@@ -137,7 +137,8 @@ impl Header {
         // These have a button that is wanted now, and nowhere else, or say what Enter
         // does with several cards.
         let is_wanted = matches!(notice.action, Some(("edit_undo" | "forget_close", _)))
-            || !app.lifted().is_empty();
+            || !app.lifted().is_empty()
+            || app.is_reading_text();
         let is_hint = notice.tone == Tone::Quiet && app.notice.is_none() && !is_wanted;
         if is_hint && !app.page.open && width < look.px(plan::NARROW) {
             notice = app.why_absent().unwrap_or(notice);

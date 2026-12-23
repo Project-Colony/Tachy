@@ -71,6 +71,11 @@ impl Places {
         Some(self.session.as_ref()?.join("tab.lock"))
     }
 
+    /// The files that were made of a card for another program.
+    pub fn outbox(&self) -> Option<PathBuf> {
+        Some(self.session.as_ref()?.join("outbox"))
+    }
+
     /// How long the last hands took to open.
     pub fn openings(&self) -> PathBuf {
         self.data.join("openings")

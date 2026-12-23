@@ -406,6 +406,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("act_save", "Save (Ctrl+S)"),
     ("act_open_link", "Open the link (Ctrl+O)"),
     ("act_open_page", "Open its page (Ctrl+O)"),
+    ("act_read_text", "Copy its text (Ctrl+T)"),
+    ("act_annotate", "Annotate (Ctrl+A)"),
+    ("act_send", "Send (Ctrl+D)"),
+    ("act_show", "Show in its folder (Ctrl+R)"),
     ("act_name", "Name (F2)"),
     ("act_pin_left", "Move left"),
     ("act_pin_right", "Move right"),
@@ -443,6 +447,59 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "open_nothing",
         "This card comes from no page that Tachy knows.",
+    ),
+    (
+        "read_only_pictures",
+        "Only the text of a picture can be read.",
+    ),
+    ("read_going_on", "Reading the text of the picture…"),
+    ("read_stop", "Stop (Escape)"),
+    (
+        "read_install",
+        "tesseract, which reads the text of pictures, is missing: {command}",
+    ),
+    (
+        "read_install_yourself",
+        "tesseract reads the text of pictures, and is not installed. Install it with the language that you need, then open Tachy again.",
+    ),
+    (
+        "unread_no_language",
+        "tesseract has no language to read in. Install the data of yours, \"tesseract-data-eng\" for example.",
+    ),
+    ("unread_no_text", "No text was found in this picture."),
+    (
+        "unread_no_picture",
+        "This picture is damaged, or too large.",
+    ),
+    (
+        "unread_too_long",
+        "Reading took more than 20 seconds, so it was stopped.",
+    ),
+    ("unread_stopped", "Reading was stopped."),
+    (
+        "unread_failed",
+        "tesseract could not read this picture. Detail: {detail}",
+    ),
+    ("annotate_only_pictures", "Only a picture can be annotated."),
+    (
+        "show_only_files",
+        "Only copied files have a folder to show.",
+    ),
+    (
+        "show_nobody",
+        "This desktop has no file manager that Tachy can ask.",
+    ),
+    (
+        "show_failed",
+        "The file manager did not answer. The files are still in the card.",
+    ),
+    (
+        "program_missing",
+        "{program} was not found. Colony can install it.",
+    ),
+    (
+        "hand_over_failed",
+        "{program} did not take the card. It is still in the history.",
     ),
     (
         "open_failed",
@@ -826,6 +883,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "privacy_taken_back_desc",
         "Bitwarden and others clear the clipboard by copying nothing. If the copy before it was one short line, less than 5 minutes old, that you neither pinned nor used, {name} hides its card and erases it 10 seconds later. Until then, the hand has a button to keep it.",
     ),
+    ("privacy_formats", "Formatting of texts"),
+    (
+        "privacy_formats_desc",
+        "{name} keeps the HTML and RTF that come with a text, up to 1 MB each, to give them back with it. The HTML of a web page can hold things that the page does not show. {name} never draws it, and Ctrl+Enter copies the text without it.",
+    ),
     ("privacy_page", "Copies from a browser"),
     (
         "privacy_page_desc",
@@ -948,13 +1010,33 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "keys_open_do",
         "Open the link, or the page the copy comes from",
     ),
+    ("keys_read", "Ctrl+T"),
+    (
+        "keys_read_do",
+        "Read the text of a picture and make a card of it. This needs tesseract",
+    ),
+    ("keys_annotate", "Ctrl+A"),
+    (
+        "keys_annotate_do",
+        "Draw on a picture in Photogenic, if it is installed",
+    ),
+    ("keys_send", "Ctrl+D"),
+    (
+        "keys_send_do",
+        "Send to another device with Tetrapod, if it is installed. The lifted cards go together",
+    ),
+    ("keys_show", "Ctrl+R"),
+    ("keys_show_do", "Show copied files in the file manager"),
     ("keys_zoom", "Ctrl++, Ctrl+-, Ctrl+0"),
     (
         "keys_zoom_do",
         "In a picture seen from close: larger, smaller, whole or 100 %. The wheel does it too, and Ctrl+arrows move it",
     ),
     ("keys_pin", "Ctrl+P"),
-    ("keys_pin_do", "Pin the raised card, or unpin it"),
+    (
+        "keys_pin_do",
+        "Pin the raised card or the lifted ones, or unpin them",
+    ),
     ("keys_move_pin", "Ctrl+Shift+Left, Right"),
     ("keys_move_pin_do", "Move a pinned card among the others"),
     ("keys_name", "F2"),
@@ -965,12 +1047,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_delete", "Shift+Delete"),
     (
         "keys_delete_do",
-        "Delete the raised card. It is erased after 10 seconds",
+        "Delete the raised card or the lifted ones. They are erased after 10 seconds",
     ),
     ("keys_undo", "Ctrl+Z"),
     (
         "keys_undo_do",
-        "Bring back the card deleted last, for 10 seconds",
+        "Bring back what was deleted last, for 10 seconds",
     ),
     ("keys_forget", "Ctrl+H"),
     (
@@ -986,7 +1068,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_escape", "Escape"),
     (
         "keys_escape_do",
-        "Put the enlarged card back, end the search, then close",
+        "Put the enlarged card back, end the search, put the lifted cards down, then close",
     ),
     (
         "preferences_about_desc",

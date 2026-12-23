@@ -28,7 +28,7 @@ use iced::{Element, Length, Padding};
 pub const PAGE: &str = "page";
 
 /// The shortcuts, as pairs of string keys: what to press, what happens.
-const KEYS: [(&str, &str); 28] = [
+const KEYS: [(&str, &str); 32] = [
     ("keys_letters", "keys_letters_do"),
     ("keys_filters", "keys_filters_do"),
     ("keys_move", "keys_move_do"),
@@ -47,6 +47,10 @@ const KEYS: [(&str, &str); 28] = [
     ("keys_edit", "keys_edit_do"),
     ("keys_save", "keys_save_do"),
     ("keys_open", "keys_open_do"),
+    ("keys_read", "keys_read_do"),
+    ("keys_annotate", "keys_annotate_do"),
+    ("keys_send", "keys_send_do"),
+    ("keys_show", "keys_show_do"),
     ("keys_pin", "keys_pin_do"),
     ("keys_move_pin", "keys_move_pin_do"),
     ("keys_name", "keys_name_do"),
@@ -519,6 +523,10 @@ impl<'a> Page<'a> {
             .push(paragraph(
                 "privacy_taken_back",
                 t_with("privacy_taken_back_desc", &[("name", NAME)]),
+            ))
+            .push(paragraph(
+                "privacy_formats",
+                t_with("privacy_formats_desc", &[("name", NAME)]),
             ))
             .push(paragraph(
                 "privacy_page",

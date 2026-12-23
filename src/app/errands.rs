@@ -3,7 +3,10 @@
 
 use super::deck::{Detail, READY, Small};
 use super::lift::Joint;
+use super::programs::Errand;
 use super::{Message, close_up};
+#[cfg(target_os = "linux")]
+use crate::desktop::hand_over::Gift;
 use crate::engine::change::Change;
 use crate::engine::control::{self, Answer, Refusal, Request};
 use crate::engine::files::FileList;
@@ -11,6 +14,7 @@ use crate::engine::page::web_address;
 use crate::engine::save::{self, Folders};
 use crate::engine::search::Query;
 use crate::engine::service::{Service, State};
+use crate::engine::tools::Tools;
 use crate::engine::{Card, CardId, Content, Face, History, Places, StorageProblem, openings};
 use crate::i18n::{t, t_with};
 use crate::logging::{self, Log};
@@ -20,6 +24,7 @@ use crate::{background, cli, wording};
 use iced::widget::image::Handle;
 use iced::{Size, Task};
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -281,6 +286,171 @@ pub fn save(places: &Places, card: CardId, name: String) -> Task<Message> {
                 Err(wording::unwritten(&error))
             }
         })
+    })
+}
+
+/// Looks for the programs that can do something with a card.
+#[cfg(target_os = "linux")]
+pub fn look_at_tools() -> Task<Message> {
+    let programs = background::run(Tools::look);
+    programs.then(|tools| {
+        let known = Task::done(Message::Tools(tools.clone()));
+        // The desktop takes longer to answer.
+        let all = background::run(move || {
+            Message::Tools(Tools {
+                has_file_manager: crate::desktop::file_manager::is_there(),
+                ..tools
+            })
+        });
+        known.chain(all)
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn look_at_tools() -> Task<Message> {
+    Task::none()
+}
+
+#[cfg(target_os = "linux")]
+pub use crate::engine::helper::Leash;
+
+/// No program works for Tachy there.
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug, Clone, Default)]
+pub struct Leash(());
+
+#[cfg(not(target_os = "linux"))]
+impl Leash {
+    pub fn stop(&self) {}
+}
+
+/// The languages of tesseract.
+#[cfg(target_os = "linux")]
+fn language() -> &'static str {
+    match crate::i18n::locale() {
+        crate::i18n::Locale::En => "eng",
+        crate::i18n::Locale::Fr => "fra",
+    }
+}
+
+/// The command that installs tesseract here. `None` when nobody knows it.
+#[cfg(target_os = "linux")]
+pub fn how_to_install_a_reader() -> Option<String> {
+    crate::engine::reader::install_command(language())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn how_to_install_a_reader() -> Option<String> {
+    None
+}
+
+/// Reads the text of a picture.
+#[cfg(target_os = "linux")]
+pub fn read_text(places: &Places, card: CardId, tesseract: PathBuf, leash: Leash) -> Task<Message> {
+    use crate::engine::reader::{self, Unread};
+    let places = places.clone();
+    background::run(move || {
+        let read = |picture: Content| match picture {
+            Content::Picture { mime_type, bytes } => {
+                reader::read(&tesseract, &mime_type, bytes, language(), &leash)
+            }
+            _ => Err(Unread::NoPicture),
+        };
+        let text = content_of(&places, card)
+            .and_then(|picture| read(picture).map_err(|reason| wording::unread(&reason)));
+        Message::HasRead((!leash.is_stopped()).then_some(text))
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_text(_: &Places, _: CardId, _: PathBuf, _: Leash) -> Task<Message> {
+    Task::none()
+}
+
+#[cfg(target_os = "linux")]
+fn content_of(places: &Places, card: CardId) -> Result<Content, String> {
+    let content = History::look(places, |history| history.content(card));
+    let content = content.map_err(|problem| wording::storage(&problem))?;
+    content
+        .flatten()
+        .ok_or_else(|| t("refusal_no_card").to_string())
+}
+
+/// Reads what another program is to get, each card with what it is called.
+#[cfg(target_os = "linux")]
+pub fn prepare(
+    places: &Places,
+    errand: Errand,
+    cards: Vec<(CardId, String)>,
+    tools: Tools,
+) -> Task<Message> {
+    let places = places.clone();
+    background::run(move || Message::Ready(gift(&places, errand, &cards, tools)))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn prepare(_: &Places, _: Errand, _: Vec<(CardId, String)>, _: Tools) -> Task<Message> {
+    Task::none()
+}
+
+#[cfg(target_os = "linux")]
+fn gift(
+    places: &Places,
+    errand: Errand,
+    cards: &[(CardId, String)],
+    tools: Tools,
+) -> Result<Gift, String> {
+    use crate::engine::{outbox, picture};
+    let missing = || t("lift_no_file").to_string();
+    let mut files = FileList::default();
+    let mut made = Vec::new();
+    for (card, name) in cards {
+        let (extension, bytes) = match (errand, content_of(places, *card)?) {
+            (_, Content::Files(list)) => {
+                files.join(list.still_there());
+                continue;
+            }
+            (Errand::Annotate, Content::Picture { mime_type, bytes }) => {
+                // Photogenic reads these two and PNG.
+                let is_read = ["image/jpeg", "image/webp"].contains(&&*mime_type);
+                let picture = if is_read || mime_type == picture::PNG {
+                    Some(bytes)
+                } else {
+                    picture::to_png(&bytes)
+                };
+                return Ok(Gift::Annotate {
+                    photogenic: tools.photogenic.unwrap_or_default(),
+                    picture: picture.ok_or_else(|| t("unread_no_picture").to_string())?,
+                });
+            }
+            (_, Content::Picture { mime_type, bytes }) => (picture::extension(&mime_type), bytes),
+            (_, Content::Text(text)) => ("txt", text),
+        };
+        let name = format!("{}.{extension}", save::file_name(name, extension));
+        let file = outbox::write(places, &name, &bytes).map_err(|error| {
+            made.iter().for_each(|file: &PathBuf| outbox::remove(file));
+            t_with("save_failed", &[("reason", &wording::unwritten(&error))])
+        })?;
+        made.push(file);
+    }
+    if errand == Errand::Show {
+        let files = files.into_addresses();
+        return (!files.is_empty())
+            .then_some(Gift::Show(files))
+            .ok_or_else(missing);
+    }
+    let files: Vec<PathBuf> = files
+        .paths()
+        .flatten()
+        .chain(made.iter().cloned())
+        .collect();
+    if files.is_empty() {
+        return Err(missing());
+    }
+    Ok(Gift::Send {
+        tetrapod: tools.tetrapod.unwrap_or_default(),
+        files,
+        made,
     })
 }
 

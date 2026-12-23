@@ -15,6 +15,7 @@ use crate::engine::history::{self, Arrival, History, Home, StorageProblem};
 use crate::engine::left_out;
 use crate::engine::lock::Lock;
 use crate::engine::origin::Owner;
+use crate::engine::outbox;
 use crate::engine::pause::Pause;
 use crate::engine::pile::Pile;
 use crate::engine::places::Places;
@@ -171,6 +172,8 @@ pub struct Keeper {
     move_at: i64,
     /// When the disk is asked again to take the cards that are in memory.
     save_at: i64,
+    /// When the files that were made for other programs are looked at again.
+    tidy_at: i64,
     status: Status,
     lock_is_known: bool,
     /// The cards that wait to be pasted one after the other.
@@ -211,6 +214,7 @@ impl Keeper {
             pause_rests_until: None,
             move_at: 0,
             save_at: 0,
+            tidy_at: 0,
             status: Status {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 ..Status::default()
@@ -350,7 +354,7 @@ impl Keeper {
     }
 
     /// The end of a [`Watch::Reading`].
-    fn read(&mut self, ticket: u64, result: Result<Draft, NotKept>, owner: Option<Owner>) {
+    fn read(&mut self, ticket: u64, result: Result<Box<Draft>, NotKept>, owner: Option<Owner>) {
         // Not there any more: everything was cleared since.
         let Some(Coming { arrival, before }) = self.reading.remove(&ticket) else {
             return;
@@ -726,6 +730,8 @@ impl Keeper {
             self.status.last = None;
             empty_the_clipboard();
         }
+        // Nobody knows which cards they were made of.
+        outbox::clean(&self.places, true);
         let cards = self.with_history(|history| history.forget(since, with_pins))?;
         self.status.overdue = None;
         self.status.taken_back = None;
@@ -791,6 +797,7 @@ impl Keeper {
     fn clear(&mut self) -> Result<(), Refusal> {
         self.shared.catch_up();
         self.forget_what_arrives();
+        outbox::clean(&self.places, true);
         self.with_history(|history| history.forget(None, false))?;
         self.status.overdue = None;
         self.status.taken_back = None;
@@ -1022,6 +1029,10 @@ impl Keeper {
         let is_over = self.pause().end().is_some_and(|end| end <= now);
         if is_over || self.pause_rests_until.is_some() {
             self.forget_old_pause(now);
+        }
+        if self.tidy_at <= now {
+            self.tidy_at = now + ROUND.as_secs().cast_signed();
+            outbox::clean(&self.places, false);
         }
         if self.pile.as_ref().is_some_and(|pile| pile.until() <= now) {
             self.end_pile();

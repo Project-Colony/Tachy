@@ -260,6 +260,8 @@ impl App {
             return Task::none();
         }
         open.draft = Some(Draft::new(text.clone()));
+        // Its card would come in the middle of the writing.
+        self.stop_reading();
         iced::widget::operation::focus(EDITOR)
     }
 

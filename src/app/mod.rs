@@ -17,12 +17,14 @@ mod naming;
 mod page;
 #[cfg(test)]
 mod pictures;
+pub mod programs;
 #[cfg(test)]
 mod tests;
 
 pub use leaves::keys_label;
 pub use page::{Edit, HISTORY, PRIVACY, Page, SHORTCUTS};
 
+use crate::desktop::hand_over::Gift;
 use crate::desktop::shortcuts::Desktop;
 use crate::engine::change::Change;
 use crate::engine::control::{Answer, Forgot, Refusal, Request, Status};
@@ -30,6 +32,7 @@ use crate::engine::history::Space;
 use crate::engine::programs::Programs;
 use crate::engine::search::{self, Index};
 use crate::engine::service::State as Service;
+use crate::engine::tools::Tools;
 use crate::engine::{Card, CardId, Face, Places, StorageProblem, history};
 use crate::i18n::{t, t_with};
 use crate::preferences::{self, Prefs};
@@ -47,6 +50,7 @@ use iced::widget::text_editor;
 use iced::{Element, Size, Subscription, Task, Theme, keyboard, theme};
 use leaves::Step;
 use naming::Naming;
+use programs::Errand;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -70,6 +74,8 @@ pub struct Ending {
     pub paste: Option<Face>,
     /// The first card of a pile is to be pasted.
     pub deals: bool,
+    /// A card for another program.
+    pub gift: Option<Gift>,
     /// A line that the user copied here. It has to outlive the window.
     pub copied: Option<String>,
     /// The address of a page for the browser, which could not come before the
@@ -203,6 +209,10 @@ pub struct App {
     pub(crate) close_up: Option<CloseUp>,
     /// The cards that are read to be seen from close.
     queue: errands::Queue,
+    /// The other programs that are there.
+    pub(crate) tools: Tools,
+    /// The text of a picture is being read.
+    reading_text: Option<errands::Leash>,
     /// The band has the height that such a card needs. It keeps it until the card
     /// is back among the others.
     pub(crate) is_high: bool,
@@ -303,6 +313,17 @@ pub enum Message {
     Open,
     /// The address of a link. `None` when it cannot be read.
     Address(Option<String>),
+    Tools(Tools),
+    /// Makes a card of the text of the raised picture.
+    ReadText,
+    StopReading,
+    /// The text, or a sentence that says why there is none. `None` when it was
+    /// stopped.
+    HasRead(Option<Result<String, String>>),
+    Errand(Errand),
+    /// What the other program gets, once the hand is closed. Or a sentence that says
+    /// why not.
+    Ready(Result<Gift, String>),
 
     ClearSearch,
     /// Reads the cards once more.
@@ -378,7 +399,8 @@ impl App {
             }
             None => Task::batch([errands::read_cards(&places), errands::listen(&places)]),
         };
-        (app, Task::batch([first, errands::look_at_service()]))
+        let around = [errands::look_at_service(), errands::look_at_tools()];
+        (app, Task::batch([first, Task::batch(around)]))
     }
 
     fn new(prefs: Prefs, setup: Setup) -> Self {
@@ -417,6 +439,8 @@ impl App {
             pastes: false,
             close_up: None,
             queue: errands::Queue::default(),
+            tools: Tools::default(),
+            reading_text: None,
             is_high: false,
             awaited: None,
             leaves_after: false,
@@ -472,6 +496,9 @@ impl App {
                 | Message::Name
                 | Message::MovePin(_)
                 | Message::ChangeJoint
+                | Message::ReadText
+                | Message::StopReading
+                | Message::Errand(_)
                 | Message::Answer(_)
         ) {
             self.is_on_button = false;
@@ -582,6 +609,13 @@ impl App {
             Message::Address(None) => {
                 self.say(Tone::Error, t("refusal_no_card").to_string());
             }
+
+            Message::Tools(tools) => self.tools = tools,
+            Message::ReadText => return self.read_text(),
+            Message::StopReading => drop(self.stop_reading()),
+            Message::HasRead(text) => return self.has_read(text),
+            Message::Errand(errand) => return self.run_errand(errand),
+            Message::Ready(gift) => return self.hand_over(gift),
 
             Message::ClearSearch => return self.search(String::new()),
             Message::Retry => {
@@ -1240,6 +1274,7 @@ impl App {
             self.leaves_after = true;
             return Task::none();
         }
+        self.stop_reading();
         self.is_leaving = true;
         let copied = self.copied.take();
         self.ending().copied = copied;
@@ -1278,6 +1313,9 @@ impl App {
         }
         if let Some(notice) = &self.notice {
             return notice.clone();
+        }
+        if let Some(line) = self.reading_line() {
+            return line;
         }
         let warn = |words: String, action| Notice {
             words,

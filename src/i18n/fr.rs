@@ -432,6 +432,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("act_save", "Enregistrer (Ctrl+S)"),
     ("act_open_link", "Ouvrir le lien (Ctrl+O)"),
     ("act_open_page", "Ouvrir sa page (Ctrl+O)"),
+    ("act_read_text", "Copier son texte (Ctrl+T)"),
+    ("act_annotate", "Annoter (Ctrl+A)"),
+    ("act_send", "Envoyer (Ctrl+D)"),
+    ("act_show", "Montrer dans son dossier (Ctrl+R)"),
     ("act_name", "Nommer (F2)"),
     ("act_pin_left", "Vers la gauche"),
     ("act_pin_right", "Vers la droite"),
@@ -481,6 +485,65 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "open_nothing",
         "Cette carte ne vient d’aucune page connue de Tachy.",
+    ),
+    (
+        "read_only_pictures",
+        "Seul le texte d’une image peut être lu.",
+    ),
+    ("read_going_on", "Lecture du texte de l’image…"),
+    ("read_stop", "Arrêter (Échap)"),
+    (
+        "read_install",
+        "Il manque tesseract, qui lit le texte des images\u{a0}: {command}",
+    ),
+    (
+        "read_install_yourself",
+        "C’est tesseract qui lit le texte des images, et il n’est pas installé. Installez-le avec la langue dont vous avez besoin, puis rouvrez Tachy.",
+    ),
+    (
+        "unread_no_language",
+        "tesseract n’a aucune langue pour lire. Installez les données de la vôtre, « tesseract-data-fra » par exemple.",
+    ),
+    (
+        "unread_no_text",
+        "Aucun texte n’a été trouvé dans cette image.",
+    ),
+    (
+        "unread_no_picture",
+        "Cette image est abîmée, ou trop grande.",
+    ),
+    (
+        "unread_too_long",
+        "La lecture a dépassé 20 secondes, elle a été arrêtée.",
+    ),
+    ("unread_stopped", "La lecture a été arrêtée."),
+    (
+        "unread_failed",
+        "tesseract n’a pas pu lire cette image. Détail : {detail}",
+    ),
+    (
+        "annotate_only_pictures",
+        "Seule une image peut être annotée.",
+    ),
+    (
+        "show_only_files",
+        "Seuls des fichiers copiés ont un dossier à montrer.",
+    ),
+    (
+        "show_nobody",
+        "Ce bureau n’a pas de gestionnaire de fichiers à qui Tachy puisse le demander.",
+    ),
+    (
+        "show_failed",
+        "Le gestionnaire de fichiers n’a pas répondu. Les fichiers sont toujours dans la carte.",
+    ),
+    (
+        "program_missing",
+        "{program} n’a pas été trouvé. Colony peut l’installer.",
+    ),
+    (
+        "hand_over_failed",
+        "{program} n’a pas pris la carte. Elle est toujours dans l’historique.",
     ),
     (
         "open_failed",
@@ -876,6 +939,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "privacy_taken_back_desc",
         "Bitwarden et d’autres vident le presse-papiers en copiant du vide. Si la copie d’avant était une seule ligne courte, de moins de 5 minutes, ni épinglée ni utilisée, {name} cache sa carte et l’efface 10 secondes plus tard. D’ici là, un bouton permet de la garder.",
     ),
+    ("privacy_formats", "Mise en forme des textes"),
+    (
+        "privacy_formats_desc",
+        "{name} garde le HTML et le RTF qui accompagnent un texte, jusqu’à 1 Mo chacun, pour les rendre avec lui. Le HTML d’une page web peut contenir des choses que la page ne montre pas. {name} ne l’affiche jamais, et Ctrl+Entrée copie le texte sans lui.",
+    ),
     ("privacy_page", "Copies faites dans un navigateur"),
     (
         "privacy_page_desc",
@@ -1001,13 +1069,36 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "keys_open_do",
         "Ouvrir le lien, ou la page d’où vient la copie",
     ),
+    ("keys_read", "Ctrl+T"),
+    (
+        "keys_read_do",
+        "Lire le texte d’une image et en faire une carte. Il faut tesseract",
+    ),
+    ("keys_annotate", "Ctrl+A"),
+    (
+        "keys_annotate_do",
+        "Dessiner sur une image dans Photogenic, s’il est installé",
+    ),
+    ("keys_send", "Ctrl+D"),
+    (
+        "keys_send_do",
+        "Envoyer à un autre appareil avec Tetrapod, s’il est installé. Les cartes soulevées partent ensemble",
+    ),
+    ("keys_show", "Ctrl+R"),
+    (
+        "keys_show_do",
+        "Montrer des fichiers copiés dans le gestionnaire de fichiers",
+    ),
     ("keys_zoom", "Ctrl++, Ctrl+-, Ctrl+0"),
     (
         "keys_zoom_do",
         "Dans une image agrandie\u{a0}: plus grand, plus petit, entière ou 100\u{a0}%. La molette aussi, et Ctrl+flèches la déplacent",
     ),
     ("keys_pin", "Ctrl+P"),
-    ("keys_pin_do", "Épingler la carte levée, ou la détacher"),
+    (
+        "keys_pin_do",
+        "Épingler la carte levée ou les cartes soulevées, ou les détacher",
+    ),
     ("keys_move_pin", "Ctrl+Maj+Gauche, Droite"),
     (
         "keys_move_pin_do",
@@ -1021,12 +1112,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_delete", "Maj+Suppr"),
     (
         "keys_delete_do",
-        "Supprimer la carte levée. Elle est effacée après 10 secondes",
+        "Supprimer la carte levée ou les cartes soulevées. Elles sont effacées après 10 secondes",
     ),
     ("keys_undo", "Ctrl+Z"),
     (
         "keys_undo_do",
-        "Faire revenir la dernière carte supprimée, pendant 10 secondes",
+        "Faire revenir ce qui a été supprimé en dernier, pendant 10 secondes",
     ),
     ("keys_forget", "Ctrl+H"),
     (
@@ -1042,7 +1133,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_escape", "Échap"),
     (
         "keys_escape_do",
-        "Reposer la carte agrandie, finir la recherche, puis fermer",
+        "Reposer la carte agrandie, finir la recherche, reposer les cartes soulevées, puis fermer",
     ),
     (
         "preferences_about_desc",
