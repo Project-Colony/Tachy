@@ -39,8 +39,12 @@ impl World {
 
     /// Whether the program that wrote its number in this file still runs.
     fn still_runs(&self, name: &str) -> bool {
-        let number = String::from_utf8(self.written(name)).unwrap();
-        let status = fs::read_to_string(format!("/proc/{}/stat", number.trim()));
+        // The file is there a moment before the number.
+        let number: u32 = until(name, || {
+            let text = fs::read_to_string(self.path(name)).ok()?;
+            text.trim().parse().ok()
+        });
+        let status = fs::read_to_string(format!("/proc/{number}/stat"));
         status.is_ok_and(|status| !status.contains(") Z "))
     }
 }
@@ -116,7 +120,7 @@ fn reading_that_never_ends_is_stopped_by_escape_and_with_the_hand() {
 fn a_picture_goes_to_photogenic_and_comes_back_as_a_copy() {
     let world = World::new();
     let draw = "[ \"$1\" = - ] && cat > \"$HOME/part\" && mv \"$HOME/part\" \"$HOME/drawn\"
-                exec sleep 5";
+                exec sleep 20";
     world.install("data/Colony/apps/Photogenic/photogenic-linux", draw);
     let picture = png(900, 700);
     let hand = world.open_on(&picture);
@@ -125,7 +129,7 @@ fn a_picture_goes_to_photogenic_and_comes_back_as_a_copy() {
     ends_well(hand);
     assert_eq!(world.written("drawn"), picture);
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        start.elapsed() < Duration::from_secs(20),
         "it is not waited for"
     );
     assert_eq!(world.cards().len(), 2);

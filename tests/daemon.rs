@@ -15,6 +15,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use tachy::engine::control::{self, NotKept, Refusal, Request, Status};
@@ -386,8 +388,9 @@ fn a_copy_stays_after_its_program_has_ended() {
     for name in ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"] {
         assert_eq!(world.desktop.paste(name), b"  kept as it is\n", "{name}");
     }
-    let status = world.ask(Request::Status);
-    assert_eq!(status.on_clipboard, Some(card.id));
+    until("the daemon hears of its own offer", || {
+        (world.ask(Request::Status).on_clipboard == Some(card.id)).then_some(())
+    });
     assert_eq!(world.cards().len(), 1, "its own offer is not a new copy");
 
     // Someone empties the clipboard on purpose: Tachy does not insist.
@@ -670,11 +673,17 @@ fn a_copy_that_comes_empty_at_first_is_read_again() {
     // A secret that comes in between is not read in its place.
     world.desktop.copy(text(""));
     thread::sleep(Duration::from_millis(30));
-    world.desktop.requests();
-    let secret = vec![(TEXT, bytes("hunter2")), (SECRET, bytes(""))];
-    assert_eq!(world.copy_in_vain(secret), NotKept::Secret);
+    // Not the count of all requests: a busy computer can ask for the empty copy late.
+    let was_asked = Arc::new(AtomicBool::new(false));
+    let password = Reply::EmptyAtFirst(was_asked.clone(), b"hunter2".to_vec());
+    let secret = vec![(TEXT, password.clone()), (SECRET, password)];
+    world.desktop.copy(secret);
+    // The empty copy can be refused in between.
+    until("the secret is refused", || {
+        (world.last_refused() == Some(NotKept::Secret)).then_some(())
+    });
     thread::sleep(LATER);
-    assert_eq!(world.desktop.requests(), Vec::<String>::new());
+    assert!(!was_asked.load(Ordering::Relaxed));
     assert_eq!(world.cards().len(), 3);
 }
 
@@ -2066,8 +2075,8 @@ fn copy_the_line(world: &mut World, follows: bool) -> Child {
     thread::sleep(LATER);
     world.press(screen::ESCAPE, false);
     until("the hand is gone", || world.hand().is_none().then_some(()));
-    // The line went with the window.
-    world.desktop.empty();
+    // The line went with the window. The program can hold it already.
+    world.desktop.end_the_copy();
     hand
 }
 
