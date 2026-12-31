@@ -5,7 +5,7 @@ use crate::desktop::alone::{self, Claim};
 use crate::engine::Places;
 use crate::engine::places::Known;
 use crate::i18n::t;
-use crate::{NAME, background, cli, logging};
+use crate::{NAME, background, cli, icon, logging};
 #[cfg(target_os = "linux")]
 use crate::{
     desktop::backdrop::{Backdrop, Veil},
@@ -166,9 +166,10 @@ fn window(boot: impl Fn() -> (App, Task<Message>) + 'static) -> Result<(), Box<d
         .window(iced::window::Settings {
             size: Size::new(1160.0, 330.0),
             min_size: Some(Size::new(380.0, 260.0)),
+            icon: icon::of_the_window(),
             #[cfg(target_os = "linux")]
             platform_specific: iced::window::settings::PlatformSpecific {
-                application_id: cli::BINARY.to_string(),
+                application_id: icon::DESKTOP_ENTRY.to_string(),
                 ..Default::default()
             },
             ..iced::window::Settings::default()

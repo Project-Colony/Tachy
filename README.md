@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icons/icon.png" alt="" width="128">
+
 # Tachy
 
 **Clipboard history for text, images and files.**
@@ -7,24 +9,25 @@
 </div>
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Colony app](https://img.shields.io/badge/Colony-Utilities-purple)](https://github.com/Project-Colony/Colony)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
 Tachy keeps the text, images and files you copy on a Wayland desktop. `tachy`
 shows them as a hand of cards at the bottom of the screen, over the other
-windows, and one key puts a card back on the clipboard. Copies that a password
+windows. One key puts a card back on the clipboard. Copies that a password
 manager marks as secret are not read.
 
-> **Status:** 0.1.0 is not released yet, and nobody has used it on a real desktop
-> so far. At each change, the tests draw every state of the window without a
-> screen, on Linux and Windows. On macOS they are started by hand. On Linux they
-> also run the program on a small Wayland desktop made for the tests: it
-> copies, opens the hand, presses keys, clicks beside it and reads what comes back
-> on the clipboard. Hyprland, systemd, logind and the notifications are simulated
-> there. One more test does a complete trip on a real Sway without a screen. Not
-> tried yet: a real Hyprland, niri or KDE Plasma, the service in a live session,
-> pasting into another program, a real browser, several monitors, fractional
-> scaling, another clipboard history at the same time, and tesseract, Photogenic
-> or Tetrapod started by Tachy (scripts play them in the tests).
+> **Status:** 0.1.0 is the first release. At each change, the tests draw every state
+> of the window without a screen, on Linux and Windows. On macOS they run after each
+> merge. On Linux they also run the program on a small Wayland desktop made for the
+> tests: it copies, opens the hand, presses keys, clicks beside it and reads what comes
+> back on the clipboard. Hyprland, systemd, logind and the notifications are simulated
+> there. One more test does a complete trip on a real Sway without a screen. The
+> service has run in a real Hyprland session since 23 December 2026. There is no
+> report yet from niri, KDE Plasma or COSMIC, from a screen with fractional scaling, or
+> of tesseract, Photogenic and Tetrapod started by Tachy (scripts play them in the
+> tests). An [issue](https://github.com/Project-Colony/Tachy/issues) with what you see
+> there helps.
 
 ![Five cards at the bottom of the screen: a text, a raised picture, a link, a colour and three files](assets/screenshots/hand.png)
 
@@ -48,7 +51,7 @@ fuzzel, where each copy is a line of text.
 
 ## What it does
 
-`tachy` opens the hand, and the same command closes it. A click beside it closes
+`tachy` opens the hand and the same command closes it. A click beside it closes
 it too.
 
 | Key | What it does |
@@ -85,7 +88,7 @@ it too.
 | Escape | put the card back, then end the search, then clear the selection, then close |
 
 On Hyprland, "Enter pastes" in the Shortcuts category of Preferences swaps Enter
-and Shift+Enter. A digit and a click then paste too, and the lines of the hand name
+and Shift+Enter. A digit and a click then paste too. The lines of the hand name
 the new keys.
 
 The hand opens on the second card, because the first one is what a paste gives
@@ -108,22 +111,22 @@ then go from one card to the next.
 - A text is shown whole and scrolls with the wheel, Page Up, Page Down, Home and
   End. It opens where the searched word is.
 - A picture is shown whole, or at one pixel for one. The wheel zooms, the pointer
-  drags. Ctrl with +, - and 0 does the same, and Ctrl with the arrows moves it.
+  drags. Ctrl with +, - and 0 does the same. Ctrl with the arrows moves it.
 - Files are listed with their size. Those that are gone are crossed out.
 - A colour is written in five ways: hexadecimal, `rgb()`, `hsl()`, `oklch()` and
   `Color::from_rgb8` of iced.
 - The page that a browser gave with the copy is named under it.
 
-Small changes make a new card, on the clipboard, and leave the first one as it
+Small changes make a new card on the clipboard and leave the first one as it
 is: a text on one line, without blanks at its ends, or quoted for a shell, a link
 without its tracking parameters (a fixed list, such as `utm_source` and
 `fbclid`), a colour in another notation. Editing does the same: Ctrl+Enter makes
-the card, and Escape asks once before it drops what you wrote. The wheel or a
+the card. Escape asks once before it drops what you wrote. The wheel or a
 click on another card never drops it. A click beside the hand asks nothing and
 makes the card. Undo and redo are there. A text over 1 MB
 can be read and not edited.
 
-Saving writes in a `Tachy` folder of your pictures or your documents, and never
+Saving writes in a `Tachy` folder of your pictures or your documents. It never writes
 over a file that exists.
 
 ### Several cards at once
@@ -145,14 +148,14 @@ on that card alone.
 
 ### A pile, to paste one by one
 
-![The tab of a pile: three cards are left, and the next one is shown](assets/screenshots/pile.png)
+![The tab of a pile: three cards are left and the next one is shown](assets/screenshots/pile.png)
 
 `tachy collect` opens a pile and every copy joins it, in order, a text copied twice
 included. `tachy next` pastes the next one in the window that has the keyboard. It
 is made for a form with several fields: copy five times, then paste five times.
 Preferences show the lines that bind both commands to Super+Ctrl+B and
 Super+Ctrl+N. Without them, Ctrl+N in the hand pastes the next card.
-`tachy next --plain` leaves the formatting out, and so does a pile made with
+`tachy next --plain` leaves the formatting out. So does a pile made with
 Ctrl+Enter.
 
 When you press `next` several times in a row, each card waits until the window has
@@ -170,11 +173,11 @@ only; elsewhere `next` puts the card on the clipboard and you paste it.
 
 ### With other programs
 
-These actions are buttons on a card seen from close, and keys everywhere else.
+These actions are buttons on a card seen from close and keys everywhere else.
 
 - The text of a picture: [tesseract](https://github.com/tesseract-ocr/tesseract)
   reads it with the languages you have installed, five at most, yours first. It has
-  20 seconds and a low priority, and Escape stops it. The result is a new card. When
+  20 seconds and a low priority. Escape stops it. The result is a new card. When
   tesseract is missing, Tachy shows the command that installs it on Arch, Debian,
   Ubuntu or Fedora.
 - Annotate: the picture opens in
@@ -205,15 +208,15 @@ card rises before the others that are found.
 
 Shift+Delete hides a card at once. Ctrl+Z brings it back for 10 seconds, on the
 clipboard too if it was there; then it is erased from the file. Closing the hand
-does not shorten this. A daemon that starts, and a lock of the
-session, erase what was waiting.
+does not shorten this. A daemon that starts and a lock of the
+session erase what was waiting.
 
 ![The line of Ctrl+H: the three cards of the last hour have a red edge](assets/screenshots/forget.png)
 
 Ctrl+H erases what was copied, or taken from the hand, in the last 5 minutes, 15
 minutes or hour, or everything. The cards that would go are marked and counted
-first. There is no undo. A copy that is still arriving goes too, and so do the
-cards that Ctrl+Z could bring back, and the clipboard when its copy is of that
+first. There is no undo. A copy that is still arriving goes too. So do the
+cards that Ctrl+Z could bring back. The clipboard is emptied when its copy is of that
 time. Pinned cards stay unless you answer otherwise. When the service is stopped
 nobody knows how old the copy on the clipboard is, so it stays there and Tachy
 says so. A second clipboard history that runs beside Tachy keeps its own copies.
@@ -236,10 +239,10 @@ If the service is stopped when you take a card, Tachy starts it first.
 
 `tachy daemon` follows the clipboard on Wayland desktops that have the
 `ext-data-control` or `wlr-data-control` protocol. Hyprland, Sway, niri, KDE
-Plasma and COSMIC list one of them; GNOME has neither, and Tachy says so there.
+Plasma and COSMIC list one of them; GNOME has neither and Tachy says so there.
 Preferences can start it with the session through a systemd user service. A
 desktop that does not reach `graphical-session.target`, such as Hyprland without
-uwsm, needs a line in its own configuration instead, and Preferences show it.
+uwsm, needs a line in its own configuration instead. Preferences show it.
 
 - On Hyprland a card names the window that had the keyboard when you copied. That
   is a guess, so the card says "probably from". A picture offered under a single
@@ -247,10 +250,10 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
   did not make it.
 - The same content copied twice is one card, moved to the front.
 - The formatting of a text (`text/html` and `text/rtf`) is kept beside it, up to 1 MB
-  each, and given back with it. A small letter near the number of the card says so.
+  each. It is given back with the text. A small letter near the number of the card says so.
   Tachy never draws the HTML.
 - A copy that carries `x-kde-passwordManagerHint` is not read at all. KeePassXC
-  sets this mark, and so do the private windows of Firefox. A program that does
+  sets this mark. So do the private windows of Firefox. A program that does
   not mark its secrets cannot be told from another one: its copies are kept.
 - A picture or a list of files stays on the clipboard after its program has
   closed, because Tachy offers it again. It does not after a secret.
@@ -263,7 +266,7 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
   If the copy before it was one line shorter than 1 KB, less than 5 minutes old,
   neither pinned nor taken from the hand, Tachy hides its card and erases it 10
   seconds later. Until then a dashed outline counts the seconds in its first
-  place, and a button keeps the card.
+  place and a button keeps the card.
 - A copy that was left out, or whose card you deleted, is still on the clipboard.
   Tachy remembers that until the next copy, so that it does not record it when
   the service starts again.
@@ -274,7 +277,7 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
   that a program sets on its secrets. A service that has no
   `HYPRLAND_INSTANCE_SIGNATURE`, or an old one, finds Hyprland by the display. If
   Hyprland cannot be reached or does not answer, no copy is read as long as a
-  program is on the list, and Preferences say so.
+  program is on the list. Preferences say so.
 - By default the history keeps 200 cards for one day, 20 MB each and 200 MB in
   all. Texts, pictures and lists of files can each have their own duration.
   Pinned cards are outside these limits and have their own: 100 cards or
@@ -287,9 +290,9 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
   on the disk. A change of mode copies the cards, checks them, then erases the old
   file. If Tachy is stopped halfway, the next start keeps the whole file and
   finishes erasing the other one.
-- When the session is locked the hand closes, and nothing is pasted. Preferences
+- When the session is locked the hand closes and nothing is pasted. Preferences
   can also have the history cleared then.
-- A damaged database is renamed, and the cards that can still be read go into a
+- A damaged database is renamed. The cards that can still be read go into a
   new one.
 
 ### Command line
@@ -299,7 +302,7 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
 | `tachy`, `tachy toggle` | open the hand, or close it |
 | `tachy daemon` | follow the clipboard until the session ends |
 | `tachy pause`, `tachy pause 10m` | stop recording, until `resume` or for a time (`30s`, `10m`, `2h`, `1d`). A pause outlives a restart |
-| `tachy skip` | leave the next copy out, and no other. An empty copy counts too, and some programs make one to clear the clipboard |
+| `tachy skip` | leave the next copy out and no other. An empty copy counts too: some programs make one to clear the clipboard |
 | `tachy resume` | record again |
 | `tachy status` | what is followed, what became of the last copy, the space used, how long the last 20 openings took |
 | `tachy list` | the cards with their number, age, size, kind and program. What they hold is left out unless you add `--content` |
@@ -309,7 +312,7 @@ uwsm, needs a line in its own configuration instead, and Preferences show it.
 | `tachy next`, `tachy next --plain` | paste the next card of the pile, with or without its formatting |
 | `tachy back` | go one step back in the pile |
 | `tachy clear` | delete everything but the pinned cards. The clipboard keeps its copy if another program made it |
-| `tachy forget 15m` | erase what was copied in that time, and the clipboard if its copy is of that time. `--pins` takes the pinned cards of that time too. Without the daemon the clipboard stays as it is, and the answer says so |
+| `tachy forget 15m` | erase what was copied in that time. The clipboard is emptied if its copy is of that time. `--pins` takes the pinned cards of that time too. Without the daemon the clipboard stays as it is and the answer says so |
 
 `pause`, `skip`, `resume` and `forget` also answer with a notification when you add
 `--notify`, for a shortcut that has no terminal. `collect`, `next` and `back` do it only
@@ -320,7 +323,7 @@ bind Super+Ctrl+V to `skip` and Super+Alt+V to `pause 10m`.
 nothing follows the clipboard.
 
 Preferences also have the Colony themes and accent colours, text size, high
-contrast, a dyslexia-friendly font, reduced motion, and the interface language
+contrast, a dyslexia-friendly font, reduced motion and the interface language
 (English, French or the system's).
 
 `tachy --version` and `--help` print and exit. A wrong argument exits with code
@@ -331,9 +334,9 @@ protocol for it.
 Limits:
 
 - The processor draws the hand, not the graphics card. On a screen of 2560 by 1440
-  each picture of a movement took about 30 ms on the computer of the tests, and a
+  each picture of a movement took about 30 ms on the computer of the tests. A
   larger screen needs more.
-- On Windows and macOS the program starts, and says that it does not follow the
+- On Windows and macOS the program starts and says that it does not follow the
   clipboard there yet.
 - Of the formatting, only HTML and RTF are kept. The own types of an office program
   are not, so a range of cells comes back as a table and not as a formula.
@@ -342,13 +345,41 @@ Limits:
 - The search reads texts to their end up to 20 MB of long texts in all, the last
   copied first. After that it reads the first 100 000 bytes of each one. When it
   finds nothing and left something out, it says so.
-- A deleted card can be brought back for 10 seconds, and not after that.
+- A deleted card can be brought back for 10 seconds and not after that.
 
 ## Installation
 
-There is nothing to install yet, neither in
-[Colony](https://github.com/Project-Colony/Colony) nor on the releases page. Until
-the first release, build it from source.
+### Via Colony (recommended)
+
+Install [Colony](https://github.com/Project-Colony/Colony), open the **Utilities**
+category and install Tachy. Colony checks the signature before it installs, then brings
+the updates.
+
+### Direct download
+
+Take the file for your system from the
+[latest release](https://github.com/Project-Colony/Tachy/releases/latest). Each one
+comes with a `.sig`, a `.meta` and a `.meta.sig`.
+
+| System | File |
+|---|---|
+| Linux (x86_64) | `tachy-linux` |
+| Windows (x86_64) | `tachy-windows.exe` |
+| macOS (Apple Silicon) | `tachy-macos` |
+| macOS (Intel) | `tachy-macos-x86` |
+
+There is no installer. The file for Linux needs glibc 2.39 or newer, as in Ubuntu 24.04
+and Debian 13. It also needs libxkbcommon. Put it where it will stay before you start the
+service, which keeps its path. The clipboard is followed on Linux only for now.
+
+The files are not signed by Apple or Microsoft, so both systems warn at the first start.
+
+- Linux: `chmod +x tachy-linux && ./tachy-linux`
+- macOS: `chmod +x tachy-macos`, then `xattr -d com.apple.quarantine tachy-macos` and
+  `./tachy-macos`. Without the second command, macOS 15 blocks the first start until you
+  allow it in **System Settings > Privacy & Security > Open Anyway**.
+- Windows: if SmartScreen shows "Windows protected your PC", click **More info > Run
+  anyway**.
 
 ### Build from source
 
@@ -361,8 +392,8 @@ cargo build --release
 Requires Rust 1.100 or newer. The binary is `target/release/tachy`
 (`tachy.exe` on Windows).
 
-You also need a C compiler, which builds the SQLite inside the program, and on
-Linux the development files of libxkbcommon (`libxkbcommon-dev` on Debian and
+You also need a C compiler, which builds the SQLite inside the program. On
+Linux you need the development files of libxkbcommon too (`libxkbcommon-dev` on Debian and
 Ubuntu, `libxkbcommon` on Arch). Wayland, X11 and the graphics drivers are loaded
 when the program starts.
 
@@ -390,9 +421,8 @@ that every Project Colony repository shares.
 
 ## Code signing policy
 
-No release exists yet. When one does, every asset on its page is signed by the
-Project Colony organisation in CI, never on a developer machine, and comes with
-three more files:
+Every asset of a release is signed by the Project Colony organisation in CI, never on
+a developer machine. It comes with three more files:
 
 | File | What it is |
 |---|---|
@@ -403,7 +433,7 @@ three more files:
 The private key is an organisation secret, used only by the shared
 [sign-and-publish workflow](https://github.com/Project-Colony/Project-Colony-Resources/blob/main/.github/workflows/sign-and-publish.yml)
 in a job that builds nothing; the jobs that compile Tachy never see it.
-Colony checks all three files before it installs or updates Tachy, and
+Colony checks all three files before it installs or updates Tachy. It
 refuses a release older than the one installed. To check a download yourself
 with OpenSSL 3 (the same commands work for every asset):
 
@@ -426,17 +456,17 @@ How releases are built, signed and published:
 ## Privacy
 
 Tachy sends no telemetry, no analytics and no crash reports. It has no
-network code and connects to no server. Ctrl+O gives an address to `xdg-open`, and
+network code and connects to no server. Ctrl+O gives an address to `xdg-open` and
 your browser does the rest. Ctrl+D gives files to Tetrapod, which sends them to the
 device that you choose there.
 
-| Data | Stored or sent | Where, and why |
+| Data | Stored or sent | Where and why |
 |---|---|---|
 | What you copy | stored on this computer | `history/history.db` in the data folder, until it passes the limits or you delete it. With "in memory only": `$XDG_RUNTIME_DIR/tachy/history.db`, until the session ends |
 | The formatting of a text | stored on this computer | with the card. The HTML of a web page can hold things that the page does not show |
 | Pinned cards | stored on this computer | `pins.db` in the data folder, until you delete them. The names that you give to cards are stored with them |
 | The program that had the keyboard when you copied | stored on this computer | with the card, on Hyprland only: its name and the class of its window, never its title |
-| The page of a browser | stored on this computer | with the card, when the browser gives it: its full address, and the words of a copied link. The card shows it from close, and your browser opens it when you press Ctrl+O |
+| The page of a browser | stored on this computer | with the card, when the browser gives it: its full address and the words of a copied link. The card shows it from close. Your browser opens it when you press Ctrl+O |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
 | A pause, whether you know the shortcuts and the selection of several cards, how long the last 20 openings took | stored on this computer | small files named `paused`, `shortcut`, `next-shortcut`, `several` and `openings` in the data folder |
 | Why the present copy must not be read | stored in memory | `$XDG_RUNTIME_DIR/tachy/left-out`, until the next copy: one word such as `"skipped"` |
@@ -455,7 +485,7 @@ device that you choose there.
 The databases are not encrypted. Other users of the computer cannot read them;
 a program that runs under your account can. Deleted cards are overwritten in the
 file, but a file system that never writes in place, such as btrfs, can keep the
-old blocks until it needs the room, and a snapshot keeps them until it is deleted.
+old blocks until it needs the room. A snapshot keeps them until it is deleted.
 Memory can go to the swap, which is on the disk unless it is zram. A damaged history file stays beside the new
 one for as long as the cards in it would have, or until you clear the history; a
 damaged file of pinned cards stays until you delete it. The `history` folder has a `CACHEDIR.TAG`, so
