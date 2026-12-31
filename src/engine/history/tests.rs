@@ -336,10 +336,12 @@ fn a_reader_that_comes_during_a_clearing_waits_for_its_end() {
         // Between the old file and the new one there is a moment without any.
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(3) {
+            let begun = Instant::now();
             bench.copy("a text");
             bench.history.forget(None, false).unwrap();
-            // Without a pause, nobody would find a moment to read.
-            thread::sleep(Duration::from_millis(10));
+            // Without a pause, nobody would find a moment to read. A slow disk makes
+            // the reader slow too.
+            thread::sleep(begun.elapsed().max(Duration::from_millis(10)));
         }
         is_over.store(true, std::sync::atomic::Ordering::Relaxed);
         for reader in readers {
