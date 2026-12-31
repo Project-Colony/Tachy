@@ -41,6 +41,11 @@ wl-clipboard-rs = "0.9.5"
 # Says when the session is locked.
 zbus = "6.11.1"
 
+# The icon and the version of tachy.exe, from build.rs. Not in a section for Windows,
+# which would look at the computer that builds.
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
 [dev-dependencies]
 # Draws the window without a display, and clicks in it.
 iced_test = "0.14.0"

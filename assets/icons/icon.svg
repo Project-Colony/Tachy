@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Tachy">
+<g transform="translate(14.1 26) scale(.89)">
+<g transform="rotate(-26 128 250)"><rect x="76" y="34" width="104" height="164" rx="16" fill="#3fbfa8" stroke="#171a24" stroke-width="8"/></g>
+<g transform="rotate(26 128 250)"><rect x="76" y="34" width="104" height="164" rx="16" fill="#5a6a94" stroke="#171a24" stroke-width="8"/></g>
+<g transform="rotate(-13 128 250)"><rect x="76" y="34" width="104" height="164" rx="16" fill="#f2bc4e" stroke="#171a24" stroke-width="8"/></g>
+<g transform="rotate(13 128 250)"><rect x="76" y="34" width="104" height="164" rx="16" fill="#ff7c1e" stroke="#171a24" stroke-width="8"/></g>
+
+<g transform="rotate(0 128 250)"><rect x="76" y="34" width="104" height="164" rx="16" fill="#232a3c" stroke="#ff7c1e" stroke-width="9"/><rect x="94" y="54" width="68" height="50" rx="7" fill="#ff7c1e"/><path fill="#171a24" d="M94 104 v-14 l20 -20 l18 18 l10 -9 l20 20 v5 Z"/><circle cx="146" cy="68" r="7" fill="#ffe3b0"/><rect x="94" y="118" width="68" height="11" rx="5" fill="#f2bc4e"/><rect x="94" y="138" width="42" height="11" rx="5" fill="#a58136"/><rect x="94" y="158" width="56" height="11" rx="5" fill="#a58136"/></g>
+</g>
+</svg>

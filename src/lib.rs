@@ -10,6 +10,7 @@ pub mod cli;
 pub mod desktop;
 pub mod engine;
 pub mod i18n;
+pub mod icon;
 pub mod logging;
 pub mod open;
 pub mod preferences;

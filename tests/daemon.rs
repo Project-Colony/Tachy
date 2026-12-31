@@ -1621,9 +1621,11 @@ mod bus {
             _title: &str,
             words: String,
             _actions: Vec<String>,
-            _hints: HashMap<String, zbus::wire::OwnedVariant>,
+            hints: HashMap<String, zbus::wire::OwnedVariant>,
             _lasts: i32,
         ) -> u32 {
+            let icon = &hints["image-data"];
+            assert_eq!(icon.value_signature().to_string(), "(iiibiiay)");
             self.0.lock().unwrap().push(words);
             1
         }
