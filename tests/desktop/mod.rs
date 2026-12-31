@@ -134,6 +134,15 @@ impl Desktop {
         self.state().select(Selection::Empty);
     }
 
+    /// The program that made the copy of the test ends. What the program under test
+    /// offers since stays there.
+    pub fn end_the_copy(&self) {
+        let mut state = self.state();
+        if matches!(state.selection, Selection::Test(_)) {
+            state.select(Selection::Empty);
+        }
+    }
+
     /// The types that the program under test asked for since the last call.
     pub fn requests(&self) -> Vec<String> {
         std::mem::take(&mut self.state().requests)

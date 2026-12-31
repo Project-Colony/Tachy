@@ -78,7 +78,6 @@ pub fn run(
     let hand = iced_exwlshell::layershell::application(boot, NAMESPACE, App::update, App::view)
         .theme(|_: &App| theme())
         .style(|_: &App, _| style())
-        .subscription(App::subscription)
         .wl_settings(ExWlSettings {
             layer_settings: LayerShellSettings {
                 anchor: EDGE,

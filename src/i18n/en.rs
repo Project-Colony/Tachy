@@ -9,9 +9,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 toggle         Open {name}, or close it (the same as no command)\n\
          \x20 daemon         Follow the clipboard until the session ends\n\
          \x20 pause [TIME]   Stop recording, for 30s, 10m or 2h, or until resume\n\
-         \x20 skip           Leave the next copy out, and no other\n\
+         \x20 skip           Leave the next copy out and no other\n\
          \x20 resume         Record again\n\
-         \x20 status         Tell what is recorded, and why the last copy was not\n\
+         \x20 status         Tell what is recorded and why the last copy was not\n\
          \x20 list           List the cards, the last copied first\n\
          \x20 show ID        Write what a card holds, as it was copied\n\
          \x20 take ID        Put a card on the clipboard\n\
@@ -207,7 +207,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "stop_not_offered",
-        "This desktop does not let a program follow the clipboard. {name} works on Hyprland, and on the other desktops that have ext-data-control or wlr-data-control. GNOME has neither.",
+        "This desktop does not let a program follow the clipboard. {name} works on Hyprland and on the other desktops that have ext-data-control or wlr-data-control. GNOME has neither.",
     ),
     (
         "stop_no_desktop",
@@ -496,7 +496,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "read_install_yourself",
-        "tesseract reads the text of pictures, and is not installed. Install it with the language that you need, then open Tachy again.",
+        "tesseract reads the text of pictures. It is not installed. Install it with the language that you need, then open Tachy again.",
     ),
     (
         "unread_no_language",
@@ -591,7 +591,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "state_preferences_unread",
-        "The preferences cannot be read. In the meantime Tachy keeps more cards, and for longer.",
+        "The preferences cannot be read. In the meantime Tachy keeps more cards for longer.",
     ),
     (
         "state_lock_unknown",
@@ -690,7 +690,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("absent_behind", "Not recorded"),
     (
         "absent_behind_words",
-        "Something was copied, and Tachy did not hear of it.",
+        "Something was copied and Tachy did not hear of it.",
     ),
     // The cards
     ("kind_text", "text"),
@@ -783,7 +783,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("startup_stopping", "Stopping…"),
     (
         "history_desc",
-        "What is kept, and for how long. Pinned cards are outside these limits.",
+        "What is kept and for how long. Pinned cards are outside these limits.",
     ),
     ("history_hours", "Keep texts for"),
     (
@@ -802,7 +802,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("history_item_size", "Largest size of a copy"),
     (
         "history_item_size_desc",
-        "A larger copy is not kept, and Tachy says so.",
+        "A larger copy is not kept. Tachy says so.",
     ),
     ("history_total_size", "Total size of the history"),
     (
@@ -812,11 +812,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("history_memory", "Keep the history in memory only"),
     (
         "history_memory_desc",
-        "Nothing of it is written on the disk, and it is gone when the session ends. Pinned cards stay on the disk.",
+        "Nothing of it is written on the disk. It is gone when the session ends. Pinned cards stay on the disk.",
     ),
     (
         "history_memory_old",
-        "What was on the disk before is erased. On btrfs the old blocks can stay until their room is used again, and a snapshot keeps them until you delete it. Memory itself can go to the swap, which is on the disk unless it is zram.",
+        "What was on the disk before is erased. On btrfs the old blocks can stay until their room is used again. A snapshot keeps them until you delete it. Memory itself can go to the swap, which is on the disk unless it is zram.",
     ),
     (
         "memory_later",
@@ -907,7 +907,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "privacy_secrets",
-        "{name} does not read a copy that its program marks as secret. KeePassXC and the private windows of Firefox set this mark. {name} cannot recognise a password that is not marked, and keeps it like any text: choose “{skip}” before you copy it, put its program on the list above, or erase the last minutes afterwards.",
+        "{name} does not read a copy that its program marks as secret. KeePassXC and the private windows of Firefox set this mark. {name} cannot recognise a password that is not marked. It keeps it like any text: choose “{skip}” before you copy it, put its program on the list above, or erase the last minutes afterwards.",
     ),
     ("privacy_return", "When a program closes"),
     (
@@ -922,12 +922,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("privacy_formats", "Formatting of texts"),
     (
         "privacy_formats_desc",
-        "{name} keeps the HTML and RTF that come with a text, up to 1 MB each, to give them back with it. The HTML of a web page can hold things that the page does not show. {name} never draws it, and Ctrl+Enter takes the text without it.",
+        "{name} keeps the HTML and RTF that come with a text, up to 1 MB each, to give them back with it. The HTML of a web page can hold things that the page does not show. {name} never draws it. Ctrl+Enter takes the text without it.",
     ),
     ("privacy_page", "Copies from a browser"),
     (
         "privacy_page_desc",
-        "Firefox and the browsers built on Chromium give the full address of the page with a copy. {name} keeps it with the card and deletes it with the card. The card shows it from close, and Ctrl+O opens it in your browser.",
+        "Firefox and the browsers built on Chromium give the full address of the page with a copy. {name} keeps it with the card and deletes it with the card. The card shows it from close. Ctrl+O opens it in your browser.",
     ),
     ("privacy_disk", "On the disk"),
     (
@@ -936,7 +936,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "shortcuts_desc",
-        "The shortcuts of your desktop for Tachy, and the keys that work in it.",
+        "The shortcuts of your desktop for Tachy and the keys that work in it.",
     ),
     ("shortcut_open", "Open and close Tachy"),
     (
@@ -955,7 +955,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "shortcut_pile_desc",
-        "For a form with several fields: the first shortcut opens a pile, and every copy joins it. The second one pastes the next card into the window that has the keyboard. A tab at the bottom of the screen shows what is left. Cards that you select in Tachy make a pile too when they cannot be joined. The pile ends when it is empty, or after 5 minutes without use.",
+        "For a form with several fields: the first shortcut opens a pile and every copy joins it. The second one pastes the next card into the window that has the keyboard. A tab at the bottom of the screen shows what is left. Cards that you select in Tachy make a pile too when they cannot be joined. The pile ends when it is empty, or after 5 minutes without use.",
     ),
     (
         "shortcut_pile_elsewhere",
@@ -986,7 +986,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Raise the next card. Page Up and Page Down move by five. The pinned cards are on the left of the last copy",
     ),
     ("keys_ends", "Home, End"),
-    ("keys_ends_do", "The last copy, and the oldest one"),
+    ("keys_ends_do", "The last copy and the oldest one"),
     ("keys_enter", "Enter"),
     ("keys_enter_do", "Copy the raised card and close"),
     ("keys_paste", "Shift+Enter"),
@@ -1048,12 +1048,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_closer", "Up, Down, right click"),
     (
         "keys_closer_do",
-        "Bring the raised card closer to see all of it, and put it back",
+        "Bring the raised card closer to see all of it and put it back",
     ),
     ("keys_edit", "Ctrl+E"),
     (
         "keys_edit_do",
-        "Edit a text. It makes a new card, and the first one stays",
+        "Edit a text. It makes a new card and the first one stays",
     ),
     ("keys_save", "Ctrl+S"),
     (
@@ -1085,7 +1085,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("keys_zoom", "Ctrl++, Ctrl+-, Ctrl+0"),
     (
         "keys_zoom_do",
-        "In a picture seen from close: larger, smaller, whole or 100 %. The wheel does it too, and Ctrl+arrows move it",
+        "In a picture seen from close: larger, smaller, whole or 100 %. The wheel does it too. Ctrl+arrows move it",
     ),
     ("keys_pin", "Ctrl+P"),
     (

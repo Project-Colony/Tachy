@@ -33,8 +33,10 @@ const MOMENT: Duration = Duration::from_millis(100);
 const FAREWELL: Duration = Duration::from_secs(2);
 /// For a large picture to be made into the type that every program takes.
 const PREPARING: Duration = Duration::from_secs(5);
-/// For the desktop to show an offer of Tachy.
-const OFFERING: Duration = Duration::from_secs(1);
+/// For the desktop to show an offer of Tachy. It can take more than a second on a busy
+/// computer. After this time the hand says that nobody answered, although the card can
+/// still come.
+const OFFERING: Duration = Duration::from_secs(4);
 /// Between two tries to take the cards in memory to a disk that refuses them, in
 /// seconds.
 const NEXT_TRY: i64 = 30;

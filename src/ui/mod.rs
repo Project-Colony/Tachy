@@ -7,6 +7,7 @@ pub mod fit;
 pub mod focus;
 pub mod glide;
 pub mod hand;
+pub mod hear;
 pub mod lens;
 pub mod look;
 pub mod paper;

@@ -240,20 +240,7 @@ impl Screen {
     }
 
     pub fn click(&mut self, name: &str) {
-        let surface = self.named(name).and_then(|shown| shown.role.as_ref());
-        let surface = surface
-            .unwrap()
-            .0
-            .data::<wl_surface::WlSurface>()
-            .unwrap()
-            .clone();
-        let owner = surface.client().map(|client| client.id());
-        let pointers: Vec<_> = self
-            .pointers
-            .iter()
-            .filter(|it| of(*it, &owner))
-            .cloned()
-            .collect();
+        let (surface, pointers) = self.pointers_of(name);
         for pointer in pointers {
             use wl_pointer::ButtonState::{Pressed, Released};
             const LEFT: u32 = 0x110;
@@ -262,6 +249,33 @@ impl Screen {
             pointer.button(self.serial(), 0, LEFT, Released);
             pointer.frame();
         }
+    }
+
+    /// Moves the pointer this many times over the surface, faster than it can draw.
+    pub fn rush(&mut self, name: &str, moves: u16) {
+        let (surface, pointers) = self.pointers_of(name);
+        for pointer in pointers {
+            pointer.enter(self.serial(), &surface, 20.0, 5.0);
+            for step in 0..moves {
+                pointer.motion(0, 20.0 + f64::from(step % 100), 5.0);
+                pointer.frame();
+            }
+        }
+    }
+
+    /// The surface of this name, and the pointers of its program.
+    fn pointers_of(&self, name: &str) -> (wl_surface::WlSurface, Vec<wl_pointer::WlPointer>) {
+        let surface = self.named(name).and_then(|shown| shown.role.as_ref());
+        let surface = surface
+            .unwrap()
+            .0
+            .data::<wl_surface::WlSurface>()
+            .unwrap()
+            .clone();
+        let owner = surface.client().map(|client| client.id());
+        let pointers = self.pointers.iter().filter(|it| of(*it, &owner));
+        let pointers = pointers.cloned().collect();
+        (surface, pointers)
     }
 
     /// The program has said everything about its surface: it gets a size, or

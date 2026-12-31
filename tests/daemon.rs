@@ -15,6 +15,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use tachy::engine::control::{self, NotKept, Refusal, Request, Status};
@@ -386,8 +388,9 @@ fn a_copy_stays_after_its_program_has_ended() {
     for name in ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"] {
         assert_eq!(world.desktop.paste(name), b"  kept as it is\n", "{name}");
     }
-    let status = world.ask(Request::Status);
-    assert_eq!(status.on_clipboard, Some(card.id));
+    until("the daemon hears of its own offer", || {
+        (world.ask(Request::Status).on_clipboard == Some(card.id)).then_some(())
+    });
     assert_eq!(world.cards().len(), 1, "its own offer is not a new copy");
 
     // Someone empties the clipboard on purpose: Tachy does not insist.
@@ -670,11 +673,17 @@ fn a_copy_that_comes_empty_at_first_is_read_again() {
     // A secret that comes in between is not read in its place.
     world.desktop.copy(text(""));
     thread::sleep(Duration::from_millis(30));
-    world.desktop.requests();
-    let secret = vec![(TEXT, bytes("hunter2")), (SECRET, bytes(""))];
-    assert_eq!(world.copy_in_vain(secret), NotKept::Secret);
+    // Not the count of all requests: a busy computer can ask for the empty copy late.
+    let was_asked = Arc::new(AtomicBool::new(false));
+    let password = Reply::EmptyAtFirst(was_asked.clone(), b"hunter2".to_vec());
+    let secret = vec![(TEXT, password.clone()), (SECRET, password)];
+    world.desktop.copy(secret);
+    // The empty copy can be refused in between.
+    until("the secret is refused", || {
+        (world.last_refused() == Some(NotKept::Secret)).then_some(())
+    });
     thread::sleep(LATER);
-    assert_eq!(world.desktop.requests(), Vec::<String>::new());
+    assert!(!was_asked.load(Ordering::Relaxed));
     assert_eq!(world.cards().len(), 3);
 }
 
@@ -728,6 +737,27 @@ fn programs_that_are_stuck_do_not_stop_the_hand() {
     let start = Instant::now();
     world.ask(Request::Take(first));
     assert!(start.elapsed() < Duration::from_millis(500));
+    assert_eq!(world.desktop.paste(TEXT), b"first");
+}
+
+/// The card was on the clipboard, and the hand said that nobody had answered.
+#[test]
+fn a_desktop_that_is_busy_for_two_seconds_still_gets_the_card() {
+    let world = World::new();
+    let first = world.copy(text("first")).id;
+    world.copy(text("second"));
+    let desktop = world.desktop.clone();
+    let (begins, has_begun) = std::sync::mpsc::channel();
+    let busy = thread::spawn(move || {
+        desktop.on_screen(|_| {
+            begins.send(()).unwrap();
+            thread::sleep(Duration::from_secs(2));
+        });
+    });
+    has_begun.recv().unwrap();
+    let status = world.ask(Request::Take(first));
+    assert_eq!(status.on_clipboard, Some(first));
+    busy.join().unwrap();
     assert_eq!(world.desktop.paste(TEXT), b"first");
 }
 
@@ -1817,6 +1847,10 @@ impl World {
     fn open_hand_with(&self, change: impl FnOnce(&mut Command)) -> Child {
         let mut hand = self.command("toggle");
         change(&mut hand);
+        self.wait_for_hand(hand)
+    }
+
+    fn wait_for_hand(&self, mut hand: Command) -> Child {
         let hand = hand.spawn().unwrap();
         until("the hand shows a raised card", || {
             let picture = self.hand()?;
@@ -1995,6 +2029,33 @@ fn the_hand_closes_with_its_shortcut_with_escape_and_with_a_click_beside_it() {
     assert!(world.desktop.offered().is_none(), "nothing was taken");
 }
 
+/// A fast mouse moves a thousand times a second, and all of it comes at once after a
+/// moment without an answer. On a busy computer, here one processor for all of the
+/// hand, the key behind it was lost, Escape too.
+#[test]
+fn a_key_behind_thousands_of_moves_is_heard() {
+    use rustix::process::{Pid, Signal, kill_process};
+    let world = World::new();
+    world.copy(text("first"));
+    for _ in 0..3 {
+        let mut hand = world.program("taskset");
+        hand.args(["--cpu-list", "0", env!("CARGO_BIN_EXE_tachy"), "toggle"]);
+        let hand = world.wait_for_hand(hand);
+        let process = Pid::from_child(&hand);
+        kill_process(process, Signal::STOP).unwrap();
+        world.desktop.on_screen(|screen| {
+            screen.rush("tachy", 3000);
+            screen.press(screen::ESCAPE, None);
+        });
+        thread::sleep(LATER);
+        kill_process(process, Signal::CONT).unwrap();
+        ends_well(hand);
+        // Of the hand that has just closed.
+        let log = fs::read_to_string(world.path("data/Colony/Tachy/tachy.log")).unwrap();
+        assert!(!log.contains("Error sending event"), "{log}");
+    }
+}
+
 #[test]
 fn the_name_opens_preferences_in_a_higher_band() {
     let world = World::new();
@@ -2035,8 +2096,8 @@ fn copy_the_line(world: &mut World, follows: bool) -> Child {
     thread::sleep(LATER);
     world.press(screen::ESCAPE, false);
     until("the hand is gone", || world.hand().is_none().then_some(()));
-    // The line went with the window.
-    world.desktop.empty();
+    // The line went with the window. The program can hold it already.
+    world.desktop.end_the_copy();
     hand
 }
 
