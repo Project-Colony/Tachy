@@ -7,7 +7,6 @@ use iced::advanced::renderer::{Headless, Style};
 use iced::advanced::widget::Id;
 use iced::advanced::widget::operation;
 use iced::advanced::widget::operation::{Focusable, Operation, Outcome, focusable};
-use iced::event::Status;
 use iced::futures::executor::block_on;
 use iced::keyboard::{self, Key, Location, Modifiers, key};
 use iced::time::{Duration, Instant};
@@ -138,22 +137,18 @@ impl Driver {
         })
     }
 
-    /// Sends events to the controls, then does what they ask for. The tasks are
-    /// left out: they would touch the computer. Whether a control took the last
-    /// event.
-    fn act(&mut self, events: &[Event]) -> bool {
+    /// Sends events to the hand, then does what it asks for. The tasks are left
+    /// out: they would touch the computer.
+    fn act(&mut self, events: &[Event]) {
         let cursor = self.cursor;
         let mut messages = Vec::new();
-        let taken = self.interface(|interface, renderer| {
+        self.interface(|interface, renderer| {
             let clipboard = &mut clipboard::Null;
-            let (_, statuses) =
-                interface.update(events, cursor, renderer, clipboard, &mut messages);
-            statuses.last() == Some(&Status::Captured)
+            let _ = interface.update(events, cursor, renderer, clipboard, &mut messages);
         });
         for message in messages {
             let _ = self.app.update(message);
         }
-        taken
     }
 
     /// Lets time go by, frame after frame.
@@ -192,7 +187,7 @@ impl Driver {
         self.wait(0.05);
     }
 
-    /// Something that only the controls hear.
+    /// Something else that the keyboard says.
     pub fn tell(&mut self, event: keyboard::Event) {
         self.act(&[Event::Keyboard(event)]);
     }
@@ -202,7 +197,7 @@ impl Driver {
         self.act(&[Event::Mouse(mouse::Event::WheelScrolled { delta })]);
     }
 
-    /// Presses a key: the controls first, then the hand.
+    /// Presses a key: a control can take it, or else it is for the hand.
     pub fn press(&mut self, key: Key, code: key::Code, modifiers: Modifiers) {
         let text = match &key {
             Key::Character(text) => Some(text.clone()),
@@ -218,9 +213,7 @@ impl Driver {
             text,
             repeat: false,
         };
-        if !self.act(&[Event::Keyboard(event.clone())]) {
-            let _ = self.app.update(Message::Key(event));
-        }
+        self.act(&[Event::Keyboard(event)]);
     }
 
     pub fn named(&mut self, key: key::Named, code: key::Code) {

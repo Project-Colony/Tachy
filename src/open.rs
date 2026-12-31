@@ -162,7 +162,6 @@ fn window(boot: impl Fn() -> (App, Task<Message>) + 'static) -> Result<(), Box<d
         .title(NAME)
         .theme(|_: &App| app::theme())
         .style(|_: &App, _| app::style())
-        .subscription(App::subscription)
         .window(iced::window::Settings {
             size: Size::new(1160.0, 330.0),
             min_size: Some(Size::new(380.0, 260.0)),

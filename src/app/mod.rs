@@ -38,6 +38,7 @@ use crate::engine::{Card, CardId, Face, Places, StorageProblem, history};
 use crate::i18n::{t, t_with};
 use crate::preferences::{self, Prefs};
 use crate::ui::hand::Touch;
+use crate::ui::hear::Hear;
 use crate::ui::zoom::{Move, Part};
 use crate::{screens, wording};
 use absent::erased_in;
@@ -48,7 +49,7 @@ use deck::{Deck, Detail};
 use forget::Forgetting;
 use iced::time::{Duration, Instant};
 use iced::widget::text_editor;
-use iced::{Element, Size, Subscription, Task, Theme, keyboard, theme};
+use iced::{Element, Event, Size, Task, Theme, event, keyboard, theme};
 use leaves::Step;
 use naming::Naming;
 use programs::Errand;
@@ -1336,10 +1337,6 @@ impl App {
         self.daemon.as_ref()?.as_ref().ok()
     }
 
-    pub fn subscription(&self) -> Subscription<Message> {
-        keyboard::listen().map(Message::Key)
-    }
-
     /// Why the last copy has no card, for a screen where the outline that says
     /// it does not fit beside the raised card.
     pub fn why_absent(&self) -> Option<Notice> {
@@ -1532,7 +1529,16 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        iced::widget::responsive(move |size| screens::view(self, size)).into()
+        let hand = iced::widget::responsive(move |size| screens::view(self, size));
+        Hear::new(hand, heard).into()
+    }
+}
+
+/// A key is for the hand when no control took it.
+fn heard(event: &Event, status: event::Status) -> Option<Message> {
+    match event {
+        Event::Keyboard(key) if status == event::Status::Ignored => Some(Message::Key(key.clone())),
+        _ => None,
     }
 }
 

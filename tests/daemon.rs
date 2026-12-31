@@ -1817,6 +1817,10 @@ impl World {
     fn open_hand_with(&self, change: impl FnOnce(&mut Command)) -> Child {
         let mut hand = self.command("toggle");
         change(&mut hand);
+        self.wait_for_hand(hand)
+    }
+
+    fn wait_for_hand(&self, mut hand: Command) -> Child {
         let hand = hand.spawn().unwrap();
         until("the hand shows a raised card", || {
             let picture = self.hand()?;
@@ -1993,6 +1997,33 @@ fn the_hand_closes_with_its_shortcut_with_escape_and_with_a_click_beside_it() {
         .on_screen(|screen| screen.click("tachy-backdrop"));
     ends_well(hand);
     assert!(world.desktop.offered().is_none(), "nothing was taken");
+}
+
+/// A fast mouse moves a thousand times a second, and all of it comes at once after a
+/// moment without an answer. On a busy computer, here one processor for all of the
+/// hand, the key behind it was lost, Escape too.
+#[test]
+fn a_key_behind_thousands_of_moves_is_heard() {
+    use rustix::process::{Pid, Signal, kill_process};
+    let world = World::new();
+    world.copy(text("first"));
+    for _ in 0..3 {
+        let mut hand = world.program("taskset");
+        hand.args(["--cpu-list", "0", env!("CARGO_BIN_EXE_tachy"), "toggle"]);
+        let hand = world.wait_for_hand(hand);
+        let process = Pid::from_child(&hand);
+        kill_process(process, Signal::STOP).unwrap();
+        world.desktop.on_screen(|screen| {
+            screen.rush("tachy", 3000);
+            screen.press(screen::ESCAPE, None);
+        });
+        thread::sleep(LATER);
+        kill_process(process, Signal::CONT).unwrap();
+        ends_well(hand);
+        // Of the hand that has just closed.
+        let log = fs::read_to_string(world.path("data/Colony/Tachy/tachy.log")).unwrap();
+        assert!(!log.contains("Error sending event"), "{log}");
+    }
 }
 
 #[test]
