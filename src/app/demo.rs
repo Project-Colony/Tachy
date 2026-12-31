@@ -299,7 +299,7 @@ fn mountains(width: u32, height: u32) -> Small {
                 let ((x0, y0), (x1, y1)) = (part[0], part[1]);
                 (x0..=x1)
                     .contains(&x)
-                    .then(|| y0 + (y1 - y0) * (x - x0) / (x1 - x0))
+                    .then_some(y0 + (y1 - y0) * (x - x0) / (x1 - x0))
             });
             let is_sun = (x - 180.0).hypot(y - 44.0) < 20.0;
             let color = if top.is_some_and(|top| y > top) {
