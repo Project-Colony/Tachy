@@ -740,6 +740,27 @@ fn programs_that_are_stuck_do_not_stop_the_hand() {
     assert_eq!(world.desktop.paste(TEXT), b"first");
 }
 
+/// The card was on the clipboard, and the hand said that nobody had answered.
+#[test]
+fn a_desktop_that_is_busy_for_two_seconds_still_gets_the_card() {
+    let world = World::new();
+    let first = world.copy(text("first")).id;
+    world.copy(text("second"));
+    let desktop = world.desktop.clone();
+    let (begins, has_begun) = std::sync::mpsc::channel();
+    let busy = thread::spawn(move || {
+        desktop.on_screen(|_| {
+            begins.send(()).unwrap();
+            thread::sleep(Duration::from_secs(2));
+        });
+    });
+    has_begun.recv().unwrap();
+    let status = world.ask(Request::Take(first));
+    assert_eq!(status.on_clipboard, Some(first));
+    busy.join().unwrap();
+    assert_eq!(world.desktop.paste(TEXT), b"first");
+}
+
 #[test]
 fn a_copy_over_the_limit_is_refused_at_once() {
     let world = World::new();

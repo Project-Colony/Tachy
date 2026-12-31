@@ -83,7 +83,8 @@ impl Request {
             Self::Forget { .. } | Self::Clear | Self::Reload => 600,
             // Others can come before it, each with a large picture.
             Self::Next { .. } => 20,
-            _ => 6,
+            // A card has 5 seconds to be prepared and 4 to be on the clipboard.
+            _ => 10,
         })
     }
 }
